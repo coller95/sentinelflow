@@ -75,6 +75,7 @@ class OrchestratorServices:
         self._clusters: Dict[UUID, ClusterRecord] = {}
         self._configBundles: Dict[UUID, ConfigBundleRecord] = {}
         self._configAssignments: Dict[UUID, ConfigAssignmentRecord] = {}
+        self._roleAssignments: Dict[UUID, str] = {}
         self._automation_config_uuid: Optional[UUID] = None
         self._displayLayouts: Dict[UUID, DisplayLayoutRecord] = {}
         self._displayAssignments: Dict[UUID, DisplayAssignmentRecord] = {}
@@ -507,6 +508,21 @@ class OrchestratorServices:
         with self._lock:
             return list(self._configAssignments.values())
 
+    def SetClusterRole(self, clusterUuid: UUID, role: Optional[str]) -> None:
+        with self._lock:
+            if role is None or not role.strip():
+                self._roleAssignments.pop(clusterUuid, None)
+            else:
+                self._roleAssignments[clusterUuid] = role.strip()
+
+    def GetClusterRole(self, clusterUuid: UUID) -> Optional[str]:
+        with self._lock:
+            return self._roleAssignments.get(clusterUuid)
+
+    def ListRoleAssignments(self) -> Dict[UUID, str]:
+        with self._lock:
+            return dict(self._roleAssignments)
+
     def _normalize_screens(self, screens: Optional[List[Dict[str, Any]]]) -> List[DisplayScreenRecord]:
         out: List[DisplayScreenRecord] = []
         seen: set[str] = set()
@@ -663,6 +679,7 @@ class OrchestratorServices:
             clusters = list(self._clusters.values())
             config_bundles = list(self._configBundles.values())
             config_assignments = list(self._configAssignments.values())
+            role_assignments = dict(self._roleAssignments)
             automation_uuid = self._automation_config_uuid
             display_layouts = list(self._displayLayouts.values())
             display_assignments = list(self._displayAssignments.values())
@@ -736,6 +753,7 @@ class OrchestratorServices:
                 }
                 for a in display_assignments
             ],
+            "roleAssignments": [{"clusterUuid": str(cu), "role": r} for cu, r in role_assignments.items()],
         }
 
     def ImportStateDict(self, obj: Dict[str, Any]) -> None:
@@ -948,6 +966,27 @@ class OrchestratorServices:
                     assignedAtUnix=assigned_at,
                 )
 
+        role_assignments_any: Any = obj.get("roleAssignments", [])
+        role_assignments: Dict[UUID, str] = {}
+        if isinstance(role_assignments_any, list):
+            for item_any in cast(List[Any], role_assignments_any):
+                if not isinstance(item_any, dict):
+                    continue
+                item = cast(Dict[str, Any], item_any)
+                cu: Optional[UUID] = None
+                try:
+                    cu = UUID(str(item.get("clusterUuid", "")))
+                except Exception:
+                    cu = None
+                if cu is not None and cu in cluster_uuid_map:
+                    cu = cluster_uuid_map[cu]
+                if cu is None or cu not in clusters:
+                    continue
+                role_raw = str(item.get("role", "") or "").strip()
+                if not role_raw:
+                    continue
+                role_assignments[cu] = role_raw
+
         layouts_any: Any = obj.get("displayLayouts", [])
         layouts: Dict[UUID, DisplayLayoutRecord] = {}
         if isinstance(layouts_any, list):
@@ -1056,6 +1095,7 @@ class OrchestratorServices:
             self._clusters = clusters
             self._configBundles = bundles
             self._configAssignments = assignments
+            self._roleAssignments = role_assignments
             self._automation_config_uuid = automation_uuid
             self._displayLayouts = layouts
             self._displayAssignments = display_assignments
