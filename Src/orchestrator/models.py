@@ -212,6 +212,11 @@ class ConditionSetFromLiveRequest(BaseModel):
     clusterUuid: Optional[UUID] = None
 
 
+class ConditionsRecalibrateFromLiveRequest(BaseModel):
+    clusterUuid: UUID
+    uuids: Optional[List[UUID]] = None   # None/empty => ALL ImageMatchRoi conditions with a valid ROI
+
+
 class ConditionUpsertRequest(BaseModel):
     name: str
     type: ConditionTypeDto
