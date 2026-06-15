@@ -33,12 +33,19 @@ class CvComputerVision(IComputerVision):
         # Guard against empty images
         if img_arr.size == 0 or tmpl_arr.size == 0:
             return 0.0
-            
-        # Helper logic: ensure template is smaller than image
+
         h, w = img_arr.shape[:2]
         th, tw = tmpl_arr.shape[:2]
-        if th > h or tw > w:
+
+        # cv2.resize requires a positive target size
+        if h < 1 or w < 1:
             return 0.0
+
+        # Template and crop represent the same ROI captured at possibly different
+        # resolutions — rescale the template to the crop's pixel dimensions so
+        # matchTemplate always performs a whole-region compare.
+        if (th, tw) != (h, w):
+            tmpl_arr = cv2.resize(tmpl_arr, (w, h), interpolation=cv2.INTER_AREA)
 
         result = cv2.matchTemplate(img_arr, tmpl_arr, cv2.TM_SQDIFF_NORMED)
         minVal, _, _, _ = cv2.minMaxLoc(result)
