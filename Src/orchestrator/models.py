@@ -20,6 +20,7 @@ class CommissionClusterRequest(BaseModel):
 class CommissionClusterFromUrlRequest(BaseModel):
     baseUrl: str
     label: Optional[str] = None
+    autoPush: bool = True
 
 
 class ClusterItemDto(BaseModel):

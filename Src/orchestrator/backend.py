@@ -526,10 +526,19 @@ async def CommissionClusterFromUrl(req: CommissionClusterFromUrlRequest) -> Dict
         record = svc.GetCluster(server_uuid) or record
     dup_counts = _duplicate_server_uuid_counts(svc.ListClusters(includeDecommissioned=True))
     _try_save_state(svc)
+    push_result = None
+    if req.autoPush:
+        # Best-effort: a push failure (including a bad bundle read) must never
+        # abort commissioning — the node is already recorded.
+        try:
+            push_result = await _push_automation_to_cluster(svc, _get_automation_content(svc), record.uuid)
+        except Exception as exc:  # noqa: BLE001 - surfaced in response, not raised
+            push_result = {"clusterUuid": str(record.uuid), "ok": False, "error": str(exc)}
     return {
         "ok": True,
         "cluster": _to_dto(record, dup_counts.get(record.uuid, 0)).model_dump(),
         "discovered": {"serverUuid": str(server_uuid)},
+        "autoPush": push_result,
     }
 
 
