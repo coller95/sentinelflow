@@ -17,7 +17,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from .services import OrchestratorServices, ClusterRecord
 from .models import (
     ActionItemDto, ActionMoveRequest, ActionRunRequest, ActionUpsertRequest, ActionUuidRequest,
-    ApplyConfigRequest, AutomationStateImportRequest, ClusterItemDto, CommissionClusterFromUrlRequest,
+    ApplyConfigRequest, AutomationStateImportRequest, ClusterItemDto, ClusterRoleRequest,
+    CommissionClusterFromUrlRequest,
     CommissionClusterRequest, ConditionItemDto, ConditionMoveRequest, ConditionRoiDto,
     ConditionSetFromLiveRequest, ConditionsRecalibrateFromLiveRequest, ConditionTypeDto,
     ConditionUpsertRequest, ConditionUuidRequest,
@@ -453,7 +454,7 @@ async def CctvWebSocket(websocket: WebSocket):
 
 
 
-def _to_dto(record: Any, duplicate_count: int = 0) -> ClusterItemDto:
+def _to_dto(record: Any, duplicate_count: int = 0, role: Optional[str] = None) -> ClusterItemDto:
     return ClusterItemDto(
         uuid=str(record.uuid),
         serverUuid=str(record.serverUuid),
@@ -463,6 +464,7 @@ def _to_dto(record: Any, duplicate_count: int = 0) -> ClusterItemDto:
         decommissionedAtUnix=(None if record.decommissionedAtUnix is None else float(record.decommissionedAtUnix)),
         duplicateCount=int(duplicate_count),
         isDuplicate=bool(duplicate_count > 1),
+        role=role,
     )
 
 
@@ -551,7 +553,7 @@ async def ListClusters(includeDecommissioned: bool = False, refreshServerUuid: b
     clusters = svc.ListClusters(includeDecommissioned=bool(includeDecommissioned))
 
     dup_counts = _duplicate_server_uuid_counts(clusters)
-    return {"clusters": [_to_dto(c, dup_counts.get(c.uuid, 0)).model_dump() for c in clusters]}
+    return {"clusters": [_to_dto(c, dup_counts.get(c.uuid, 0), role=svc.GetClusterRole(c.uuid)).model_dump() for c in clusters]}
 
 
 @app.get("/api/orchestrator/clusters/{clusterUuid}")
@@ -561,7 +563,7 @@ def GetCluster(clusterUuid: UUID) -> Dict[str, Any]:
     if record is None:
         raise HTTPException(status_code=404, detail="cluster not found")
     dup_counts = _duplicate_server_uuid_counts(svc.ListClusters(includeDecommissioned=True))
-    return {"cluster": _to_dto(record, dup_counts.get(record.uuid, 0)).model_dump()}
+    return {"cluster": _to_dto(record, dup_counts.get(record.uuid, 0), role=svc.GetClusterRole(record.uuid)).model_dump()}
 
 
 @app.post("/api/orchestrator/clusters/{clusterUuid}/update")
@@ -617,6 +619,18 @@ def RemoveCluster(clusterUuid: UUID) -> Dict[str, Any]:
 
     _try_save_state(svc)
     return {"ok": True}
+
+
+@app.post("/api/orchestrator/clusters/{clusterUuid}/role")
+async def AssignClusterRole(clusterUuid: UUID, req: ClusterRoleRequest) -> Dict[str, Any]:
+    svc = _get_services()
+    if svc.GetCluster(clusterUuid) is None:
+        raise HTTPException(status_code=404, detail="cluster not found")
+    svc.SetClusterRole(clusterUuid, req.role)
+    _try_save_state(svc)
+    content = _get_automation_content(svc)
+    results = await _push_automation_to_clusters(svc, content)
+    return {"ok": True, "role": svc.GetClusterRole(clusterUuid), "pushResults": results}
 
 
 # -----------------------------------------------------------------------------
@@ -1005,7 +1019,38 @@ async def _fetch_cluster_latest_frame(svc: OrchestratorServices, clusterUuid: UU
     return cv2.imdecode(arr, cv2.IMREAD_COLOR)
 
 
+_NO_MATCH_CLUSTER_UUID = "00000000-0000-0000-0000-000000000000"
+
+
+def _expand_trigger_roles(svc: OrchestratorServices, content: Dict[str, Any]) -> Dict[str, Any]:
+    triggers = content.get("triggers", [])
+    if not isinstance(triggers, list):
+        return content
+    role_map = svc.ListRoleAssignments()          # {clusterUuid: role}
+    by_role: Dict[str, List[str]] = {}
+    for cu, r in role_map.items():
+        by_role.setdefault(r, []).append(str(cu))
+    new_triggers: List[Any] = []
+    changed = False
+    for t in triggers:
+        if isinstance(t, dict) and t.get("role"):
+            members = list(by_role.get(str(t.get("role")), []))
+            # roled-but-unmanned must match NO node (empty list would mean ALL nodes)
+            t2 = dict(t)
+            t2["targetClusterUuids"] = members if members else [_NO_MATCH_CLUSTER_UUID]
+            new_triggers.append(t2)
+            changed = True
+        else:
+            new_triggers.append(t)
+    if not changed:
+        return content
+    new_content = dict(content)
+    new_content["triggers"] = new_triggers
+    return new_content
+
+
 async def _push_automation_to_clusters(svc: OrchestratorServices, content: Dict[str, Any]) -> List[Dict[str, Any]]:
+    content = _expand_trigger_roles(svc, content)
     clusters = svc.ListClusters(includeDecommissioned=False)
     config = svc.EnsureAutomationConfig()
     sem = asyncio.Semaphore(_PUSH_CONCURRENCY)
@@ -1074,6 +1119,7 @@ async def _push_automation_to_cluster(
     content: Dict[str, Any],
     clusterUuid: UUID,
 ) -> Dict[str, Any]:
+    content = _expand_trigger_roles(svc, content)
     config = svc.EnsureAutomationConfig()
     try:
         base = _require_cluster_base_url(svc, clusterUuid)
@@ -1751,6 +1797,7 @@ def GetAutomationTriggers() -> List[TriggerItemDto]:
                 criteriaMode=mode,
                 action=str(item.get("action", "")),
                 targetClusterUuids=[UUID(str(u)) for u in item.get("targetClusterUuids", []) if u],
+                role=item.get("role"),
             )
         )
     return items
@@ -1798,6 +1845,7 @@ async def UpsertAutomationTrigger(req: TriggerUpsertRequest) -> Dict[str, Any]:
         "criteriaMode": criteria_mode,
         "action": str(req.action),
         "targetClusterUuids": target_uuids,
+        "role": req.role,
     }
 
     triggers_any = content.get("triggers", [])

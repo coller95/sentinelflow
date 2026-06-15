@@ -32,11 +32,16 @@ class ClusterItemDto(BaseModel):
     decommissionedAtUnix: Optional[float] = None
     duplicateCount: int = 0
     isDuplicate: bool = False
+    role: Optional[str] = None
 
 
 class UpdateClusterRequest(BaseModel):
     label: Optional[str] = None
     baseUrl: Optional[str] = None
+
+
+class ClusterRoleRequest(BaseModel):
+    role: Optional[str] = None
 
 
 # -----------------------------------------------------------------------------
@@ -141,6 +146,7 @@ class TriggerItemDto(BaseModel):
     criteriaMode: TriggerCriteriaModeDto = TriggerCriteriaModeDto.All
     action: str
     targetClusterUuids: List[UUID] = []
+    role: Optional[str] = None
 
 
 class TriggerUpsertRequest(BaseModel):
@@ -153,6 +159,7 @@ class TriggerUpsertRequest(BaseModel):
     criteriaMode: Optional[TriggerCriteriaModeDto] = None
     action: UUID
     targetClusterUuids: List[UUID] = []
+    role: Optional[str] = None
 
 
 class TriggerUuidRequest(BaseModel):
