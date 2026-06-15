@@ -40,6 +40,8 @@ _cluster_monitor_task: Optional[asyncio.Task[Any]] = None
 _stop_event: Optional[asyncio.Event] = None
 # Condition variable to broadcast automation config changes to SSE listeners
 _automation_cond: Optional[asyncio.Condition] = None
+# Maximum number of cluster push workers running concurrently
+_PUSH_CONCURRENCY = 8
 
 @app.on_event("startup")
 async def startup_event():
@@ -994,39 +996,50 @@ async def _fetch_cluster_latest_frame(svc: OrchestratorServices, clusterUuid: UU
 
 
 async def _push_automation_to_clusters(svc: OrchestratorServices, content: Dict[str, Any]) -> List[Dict[str, Any]]:
-    results: List[Dict[str, Any]] = []
     clusters = svc.ListClusters(includeDecommissioned=False)
     config = svc.EnsureAutomationConfig()
-    for cluster in clusters:
-        cu = cluster.uuid
-        try:
-            base = _require_cluster_base_url(svc, cu)
-            defaults_any = content.get("app", None)
-            if not isinstance(defaults_any, dict) or not defaults_any:
-                defaults_any = await _proxy_json("GET", base, "/api/app/defaults")
-            if not isinstance(defaults_any, dict):
-                raise HTTPException(status_code=502, detail="cluster /api/app/defaults returned invalid payload")
+    sem = asyncio.Semaphore(_PUSH_CONCURRENCY)
 
-            state_payload = {
-                "version": 1,
-                "savedAtUnix": float(time.time()),
-                "app": defaults_any,
-                "actions": list(content.get("actions", [])) if isinstance(content.get("actions", []), list) else [],
-                "conditions": list(content.get("conditions", [])) if isinstance(content.get("conditions", []), list) else [],
-                "triggers": list(content.get("triggers", [])) if isinstance(content.get("triggers", []), list) else [],
-            }
-            await _proxy_json(
-                "POST",
-                base,
-                "/api/state/import",
-                body={"state": state_payload, "keepServerUuid": True},
-            )
-            svc.AssignConfigBundle(cu, config.uuid)
-            results.append({"clusterUuid": str(cu), "ok": True})
-        except HTTPException as exc:
-            results.append({"clusterUuid": str(cu), "ok": False, "error": exc.detail})
-        except Exception as exc:
-            results.append({"clusterUuid": str(cu), "ok": False, "error": str(exc)})
+    async def _push_one(cluster: ClusterRecord) -> Dict[str, Any]:
+        cu = cluster.uuid
+        async with sem:
+            try:
+                base = _require_cluster_base_url(svc, cu)
+                defaults_any = content.get("app", None)
+                if not isinstance(defaults_any, dict) or not defaults_any:
+                    defaults_any = await _proxy_json("GET", base, "/api/app/defaults")
+                if not isinstance(defaults_any, dict):
+                    raise HTTPException(status_code=502, detail="cluster /api/app/defaults returned invalid payload")
+
+                state_payload = {
+                    "version": 1,
+                    "savedAtUnix": float(time.time()),
+                    "app": defaults_any,
+                    "actions": list(content.get("actions", [])) if isinstance(content.get("actions", []), list) else [],
+                    "conditions": list(content.get("conditions", [])) if isinstance(content.get("conditions", []), list) else [],
+                    "triggers": list(content.get("triggers", [])) if isinstance(content.get("triggers", []), list) else [],
+                }
+                await _proxy_json(
+                    "POST",
+                    base,
+                    "/api/state/import",
+                    body={"state": state_payload, "keepServerUuid": True},
+                )
+                svc.AssignConfigBundle(cu, config.uuid)
+                return {"clusterUuid": str(cu), "ok": True}
+            except HTTPException as exc:
+                return {"clusterUuid": str(cu), "ok": False, "error": exc.detail}
+            except Exception as exc:
+                return {"clusterUuid": str(cu), "ok": False, "error": str(exc)}
+
+    raw = await asyncio.gather(*(_push_one(c) for c in clusters), return_exceptions=True)
+
+    results: List[Dict[str, Any]] = []
+    for cluster, item in zip(clusters, raw):
+        if isinstance(item, BaseException):
+            results.append({"clusterUuid": str(cluster.uuid), "ok": False, "error": str(item)})
+        else:
+            results.append(item)  # type: ignore[arg-type]
 
     _try_save_state(svc)
     return results
