@@ -19,7 +19,8 @@ from .models import (
     ActionItemDto, ActionMoveRequest, ActionRunRequest, ActionUpsertRequest, ActionUuidRequest,
     ApplyConfigRequest, AutomationStateImportRequest, ClusterItemDto, CommissionClusterFromUrlRequest,
     CommissionClusterRequest, ConditionItemDto, ConditionMoveRequest, ConditionRoiDto,
-    ConditionSetFromLiveRequest, ConditionTypeDto, ConditionUpsertRequest, ConditionUuidRequest,
+    ConditionSetFromLiveRequest, ConditionsRecalibrateFromLiveRequest, ConditionTypeDto,
+    ConditionUpsertRequest, ConditionUuidRequest,
     ConfigBundleCreateRequest, ConfigBundleFromClusterRequest, ConfigBundleUpdateRequest,
     DisplayApplyRequest, DisplayAssignmentRequest, DisplayLayoutCreateRequest, DisplayLayoutUpdateRequest,
     DisplayUnassignRequest, MacroStepDto, MacroTypeDto, OrchestratorImportRequest,
@@ -1498,6 +1499,72 @@ async def SetAutomationCondition(req: ConditionSetFromLiveRequest) -> Dict[str, 
     _update_automation_content(svc, content)
     results = await _push_automation_to_clusters(svc, content)
     return {"ok": True, "results": results}
+
+
+@app.post("/api/orchestrator/automation/conditions/recalibrate_from_live")
+async def RecalibrateAutomationConditionsFromLive(req: ConditionsRecalibrateFromLiveRequest) -> Dict[str, Any]:
+    svc = _get_services()
+    content = _get_automation_content(svc)
+    conditions_any = content.get("conditions", [])
+    conditions: List[Dict[str, Any]] = list(conditions_any) if isinstance(conditions_any, list) else []
+
+    # Fetch the frame exactly once
+    frame = await _fetch_cluster_latest_frame(svc, req.clusterUuid)
+    if frame is None:
+        raise HTTPException(status_code=404, detail="No captured frame available. Start capture first.")
+
+    # Build the target set
+    want: Optional[set[str]] = None
+    if req.uuids:
+        want = {str(u) for u in req.uuids}
+        existing_uuids = {str(item.get("uuid", "")) for item in conditions if isinstance(item, dict)}
+        missing = want - existing_uuids
+        if missing:
+            raise HTTPException(status_code=404, detail=f"condition uuid(s) not found: {', '.join(sorted(missing))}")
+
+    results: List[Dict[str, Any]] = []
+    changed = False
+
+    for idx, item in enumerate(conditions):
+        if not isinstance(item, dict):
+            continue
+        uuid_str = str(item.get("uuid", ""))
+        if not uuid_str:
+            continue
+        if want is not None and uuid_str not in want:
+            continue
+
+        name_str = str(item.get("name", ""))
+
+        if str(item.get("type", "ImageMatchRoi")) != "ImageMatchRoi":
+            results.append({"uuid": uuid_str, "name": name_str, "ok": False, "reason": "not ImageMatchRoi"})
+            continue
+
+        roi_dict = item.get("roi", {})
+        roi_dict = roi_dict if isinstance(roi_dict, dict) else {}
+        if float(roi_dict.get("widthNormalized", 0)) <= 0 or float(roi_dict.get("heightNormalized", 0)) <= 0:
+            results.append({"uuid": uuid_str, "name": name_str, "ok": False, "reason": "invalid roi"})
+            continue
+
+        crop = crop_frame_normalized(frame, roi_dict)
+        template_b64 = encode_png_b64(crop)
+        if not template_b64:
+            results.append({"uuid": uuid_str, "name": name_str, "ok": False, "reason": "crop/encode failed"})
+            continue
+
+        new_item = dict(item)
+        new_item["templateImageBase64"] = template_b64
+        conditions[idx] = new_item
+        changed = True
+        results.append({"uuid": uuid_str, "name": name_str, "ok": True})
+
+    push_results: List[Any] = []
+    if changed:
+        content["conditions"] = conditions
+        _update_automation_content(svc, content)
+        push_results = await _push_automation_to_clusters(svc, content)
+
+    return {"ok": True, "recalibrated": results, "pushResults": push_results}
 
 
 async def _automation_conditions_status_payload(
