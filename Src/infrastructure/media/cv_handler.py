@@ -43,9 +43,13 @@ class CvComputerVision(IComputerVision):
 
         # Template and crop represent the same ROI captured at possibly different
         # resolutions — rescale the template to the crop's pixel dimensions so
-        # matchTemplate always performs a whole-region compare.
+        # matchTemplate always performs a whole-region compare. INTER_AREA is a
+        # shrink-only filter: using it to ENLARGE a template (live crop larger than
+        # the stored template) blurs it and depresses true-match scores at large
+        # upscales. Choose the interpolation by resize direction.
         if (th, tw) != (h, w):
-            tmpl_arr = cv2.resize(tmpl_arr, (w, h), interpolation=cv2.INTER_AREA)
+            interp = cv2.INTER_AREA if (w * h) < (tw * th) else cv2.INTER_LINEAR
+            tmpl_arr = cv2.resize(tmpl_arr, (w, h), interpolation=interp)
 
         result = cv2.matchTemplate(img_arr, tmpl_arr, cv2.TM_SQDIFF_NORMED)
         minVal, _, _, _ = cv2.minMaxLoc(result)
