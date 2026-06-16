@@ -10,7 +10,7 @@
 set -euo pipefail
 
 : "${DISP:=:2}"
-: "${RES:=1024x768}"
+: "${RES:=800x600}"
 : "${PREFIX:=$HOME/.wine}"
 # source-built wine (see bootstrap.sh) installs to /opt/wine; fall back to a
 # system `wine` if that's not present.
