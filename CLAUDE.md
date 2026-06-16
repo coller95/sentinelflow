@@ -1,53 +1,73 @@
 # SentinelFlow
 
-Headless automation/recon for Warcraft III custom maps (current target: the
-**Dark** survival map). The stack drives the game with no human in the loop:
-launch a wine instance on a headless display, screenshot it, detect the game
-phase, and replay click sequences.
+Headless recon/automation for Warcraft III custom maps (target: the **Dark**
+survival map). No human in the loop. One idea, one loop:
 
-## The headless WC3 stack (three layers)
+> **launch wine on a headless display → screenshot → detect game phase → send
+> input (click/key) → repeat.**
 
-1. **`deploy/`** — launches & supervises wine app instances (Warcraft III via the
-   `war3` app profile). `bootstrap.sh` sets up the wine prefix; `launch.sh -p
-   <PREFIX> --xvfb -a war3` brings the game up on a per-instance Xvfb and tears
-   everything down on exit. See `deploy/CLAUDE.md`.
-2. **`Scripts/replay/`** — drives the live game by screenshot → cv2 detect →
-   `xdotool` click, WITHOUT the orchestrator. Ordered boot chain (`00-launch` →
-   `01-goto-lan` → `02-join-game`), lobby tweaks (`lobby-*`), in-game behaviours
-   (`ingame-*`). See `Scripts/replay/CLAUDE.md`.
-3. **`Scripts/replay/phase.sh`** — the trigger-point layer: `wait_for_phase` /
-   `gate_phase` detect the game phase by positive anchor template-match
-   (`anchors/<phase>.png`) so each script fires only when its precondition phase
-   is on screen. Match loop: `menu → lan → lobby → loading → ingame →
-   defeat/victory → score → (OK) → lan`.
+Lightweight and orchestrator-free: a screenshot-and-drive layer, not a
+game-state server.
 
-`Src/` is the Python orchestrator + CV stack (resolution-independent template
-matching, HUD ROIs); `Scripts/RunNode.sh` rides a node into a launched instance.
-The replay layer is the lighter, orchestrator-free path used for recon.
+## Status: clean start
 
-## Critical: launching wine on a Wayland-only host
+Rebuilding from scratch. The earlier `deploy/` (wine launcher) and
+`Scripts/replay/` (click driver) are being removed — only the idea and the
+hard-won environment facts below carry over.
 
-This host is GNOME-on-Wayland and the agent shell is a detached tty (`DISPLAY`
-empty). With no X11 `DISPLAY`, wine grabs `winewayland.drv`, renders as a native
-Wayland client, and `xdotool`/`wait_for_window` never see the window → 30s
-timeout → teardown (the game ran fine, just invisible to the X11 search). Disable
-the wayland driver so wine falls back to x11/Xwayland:
+Plan, in order:
 
-- Headless (preferred): `WINEDLLOVERRIDES='winewayland.drv=d' ./Scripts/replay/00-launch.sh`
-  (Xvfb auto-picks `:2`, matching the replay `DISP=:2` default).
-- Visible on the real screen: also export `DISPLAY=:0` and the mutter
-  `XAUTHORITY=/run/user/1000/.mutter-Xwaylandauth.*`, or pass
-  `-e WINEDLLOVERRIDES='winewayland.drv=d'` to `launch.sh`.
+1. **Wine env** — bring headless WC3 up reliably on a per-instance Xvfb, tear
+   down clean.
+2. **Control examples** — prove input actually lands: a few scripted clicks/keys
+   that reliably drive the menus.
+3. **Automate** — add phase detection + behaviour scripts, then build out the
+   recon loop.
 
-WC3 is installed only in `~/.wine`; `--own-prefix` boots a clean empty prefix
-(no game) so isolated runs need a `bootstrap.sh --save ~/.wine` snapshot restored
-in. Root screenshots (`import -window root`) race wine's GL blit and intermittently
-fail — retry import→scrot (`lib.sh:shot` already does).
+Don't skip ahead. Step 2 (input *landing*) is the part that bites — nail it
+before automating anything.
+
+## Environment facts (each cost real debugging — keep)
+
+Host: GNOME-on-Wayland; the agent shell is a detached tty (`DISPLAY` empty).
+WC3 1.26a is installed in `~/.wine` and `~/.wineGame{1,2,3,M}`.
+
+- **Wine grabs Wayland → invisible to X11.** With no X11 `DISPLAY`, wine loads
+  `winewayland.drv` and renders as a native Wayland client; `xdotool` and
+  window-search never see it (looks like a launch timeout; the game is fine,
+  just invisible). Force x11/Xwayland with `WINEDLLOVERRIDES='winewayland.drv=d'`.
+
+- **`-window` does NOT render at the desktop resolution.** Wine adds a title-bar
+  inset (~`+4,+30`) and shrinks the window: a 640×480 desktop → ~472×326 window,
+  a 1024×768 desktop → ~760×542. Keep all three aligned — Xvfb root size = game
+  resolution (`War3Preferences.txt` `reswidth`/`resheight`) = on-screen window
+  size — or the render scale drifts and every baked coordinate/anchor misses.
+  640×480 is WC3's floor (HUD text smallest, hardest to read/match); 1024×768 is
+  the safe default.
+
+- **Clicks only land on a focused, full-display window.** When the window is
+  small/inset the X server reports the pointer as over root (`window:0`) and
+  `xdotool click` goes nowhere. The recipe that works: resize the window to fill
+  the Xvfb at `0,0`, `xdotool windowfocus --sync <wid>`, then send a REAL XTEST
+  event — `xdotool mousemove --window <wid> X Y` to position, then a plain
+  `xdotool click 1` to fire. Wine drops `--window` event *delivery* (XSendEvent),
+  so position-then-real-click; never deliver the event to the window.
+
+- **Root screenshots race the GL blit.** `import -window root` intermittently
+  returns a stale/empty frame; retry with `scrot`.
+
+## Game facts (WC3 / Dark map)
+
+- **Lobby dropdowns auto-close ~1s after opening.** Open-and-select must be one
+  uninterrupted action — no process/tool-call boundary between the two clicks, or
+  the popup closes and the second click hits nothing.
+- **Dark is a survival map — state is time-bounded.** Idle in-game and your side
+  gets wiped within ~1 min, dropping back through lobby to the menu. Act fast and
+  re-confirm the phase before each in-game action.
 
 ## Conventions
 
-- `set -euo pipefail` in every shell script. Replay coord vars are env-overridable
-  (`: "${VAR:=default}"`); never hardcode dynamic positions (use `my_row_y`,
-  `gate_phase`, `grid.sh` to re-derive).
-- Scoped docs own the detail: `deploy/CLAUDE.md`, `Scripts/replay/CLAUDE.md`.
-  Commits go through PRs (squash-merged to `main`).
+- `set -euo pipefail` in every shell script. Make coordinates env-overridable
+  (`: "${VAR:=default}"`) and re-derive dynamic positions from the live frame —
+  never hardcode a position that can move.
+- Commits go through PRs (squash-merged to `main`).
