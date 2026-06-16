@@ -132,4 +132,9 @@ class CvComputerVision(IComputerVision):
 
     def resize_image(self, image: Image, width: int, height: int) -> Image:
         img_arr = image
-        return cv2.resize(img_arr, (width, height), interpolation=cv2.INTER_AREA)
+        h, w = img_arr.shape[:2]
+        # INTER_AREA is a shrink-only filter; using it to ENLARGE blurs the image
+        # (same reason match_template picks its interpolation by direction). Choose
+        # INTER_AREA when shrinking, INTER_LINEAR when enlarging.
+        interp = cv2.INTER_AREA if (width * height) < (w * h) else cv2.INTER_LINEAR
+        return cv2.resize(img_arr, (width, height), interpolation=interp)
