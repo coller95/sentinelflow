@@ -34,7 +34,10 @@ trap cleanup INT TERM EXIT
 
 # wine renders as a native Wayland client unless we force it off winewayland.drv,
 # which leaves the window invisible to X11/xdotool. Disable the wayland driver.
-export WINEDLLOVERRIDES='winewayland.drv=d'
+# Overridable: e.g. add d3d8=b,d3d9=b to disable dxvk and route d3d through
+# wined3d->GL (so VirtualGL can capture+GPU-accelerate it).
+: "${WINEDLLOVERRIDES:=winewayland.drv=d}"
+export WINEDLLOVERRIDES
 export WINEPREFIX="$PREFIX"
 
 echo ">> Xvfb $DISP ($RES)"
@@ -57,6 +60,24 @@ EOF
 DISPLAY="$DISP" twm -f "$TWMRC" &
 TWM_PID=$!
 sleep 0.5
+
+# GPU acceleration: Xvfb has no GPU (GL falls to llvmpipe/software). VirtualGL
+# renders OpenGL offscreen on the real GPU via the EGL render node, then blits to
+# the Xvfb window — hardware GL without a GPU X server (coexists with the desktop
+# session that owns the card). Falls back to software if vglrun isn't installed.
+# NOTE: VirtualGL does not work with this wow64 wine — its faker rides on
+# LD_PRELOAD, which wine's preloader scrubs before war3.exe starts, so it never
+# reaches the engine (renders black). Default OFF; left opt-in for a non-wow64
+# wine or a free-GPU headless Xorg box. Software GL (llvmpipe) is the default.
+: "${USE_VGL:=0}"
+if [ "$USE_VGL" = 1 ] && command -v vglrun >/dev/null; then
+  # vglrun sets LD_PRELOAD only on its direct child; wine re-execs for war3.exe
+  # and drops it, so the faker never reaches the engine. EXPORT it instead so the
+  # re-exec'd process inherits it. EGL backend -> GPU render node, no GPU X server.
+  export VGL_ISACTIVE=1 VGL_DISPLAY=egl VGL_WM=1
+  export LD_PRELOAD="libdlfaker.so:libvglfaker.so${LD_PRELOAD:+:$LD_PRELOAD}"
+  echo ">> GPU via VirtualGL (exported faker, EGL render node)"
+fi
 
 echo ">> launching WC3 ($("$WINE" --version 2>/dev/null || echo wine)) args: $WC3_ARGS"
 # shellcheck disable=SC2086 -- intentional word-split of WC3_ARGS

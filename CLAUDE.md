@@ -56,6 +56,20 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 - **Root screenshots race the GL blit.** `import -window root` intermittently
   returns a stale/empty frame; retry with `scrot`.
 
+- **GPU needs a GPU-backed X server — Xvfb/Xephyr are software-only.** Xvfb has
+  no GPU; Xephyr `-glamor` accelerates the *server* but still hands guests
+  llvmpipe (no DRI3 passthrough). **VirtualGL is a dead end on this wow64 wine**:
+  its faker rides `LD_PRELOAD`, which wine's preloader scrubs before war3.exe, and
+  its headless EGL backend doesn't blit wine windows anyway (game runs — audio
+  plays — but the window stays black). Guests get hardware GL only through a
+  **GPU-backed compositor's Xwayland**. Confirmed on `:0` (GNOME): WC3 in a wine
+  virtual desktop (`wine explorer /desktop=sf,800x600 …`) renders on the Intel GPU
+  and clicks land via mutter focus (no twm) — capture that window directly with
+  `xwd -id <wid>` (not root `scrot`). **Headless + GPU** = a headless GPU
+  compositor (`weston --backend=headless` / `gamescope --headless`) + its Xwayland
+  on the render node (`renderD128`, no DRM-master conflict with the desktop).
+  Software Xvfb stays the simple headless default; GPU is opt-in.
+
 ## Game facts (WC3 / Dark map)
 
 - **Lobby dropdowns auto-close ~1s after opening.** Open-and-select must be one
