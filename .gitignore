@@ -21,6 +21,16 @@ tmp/
 *.tmp
 *.log
 
+# WC3 prefix snapshots / large game archives (never commit)
+war3-prefix/
+war3-prefix.tar.*
+*.tar
+*.tar.*
+*.zst
+*.zip
+*.7z
+*.iso
+
 # Claude Code local session state
 .claude/settings.local.json
 .claude/worktrees/
