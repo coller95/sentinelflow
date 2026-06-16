@@ -39,7 +39,7 @@ apt)
     libfreetype-dev libx11-dev libxext-dev libxrandr-dev libxi-dev \
     libxcursor-dev libxrender-dev libgl-dev libglu1-mesa-dev \
     libasound2-dev libpulse-dev libgnutls28-dev \
-    xvfb xdotool scrot imagemagick x11-utils \
+    xvfb twm xdotool scrot imagemagick x11-utils \
     python3 python3-venv python3-pip
   ;;
 pacman)
@@ -47,7 +47,7 @@ pacman)
     base-devel mingw-w64-gcc flex bison wget \
     freetype2 libx11 libxext libxrandr libxi libxcursor libxrender \
     mesa glu alsa-lib libpulse gnutls \
-    xorg-server-xvfb xdotool scrot imagemagick xorg-xwininfo \
+    xorg-server-xvfb xorg-twm xdotool scrot imagemagick xorg-xwininfo \
     python python-pip
   ;;
 esac

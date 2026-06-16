@@ -30,28 +30,28 @@ before automating anything.
 ## Environment facts (each cost real debugging — keep)
 
 Host: GNOME-on-Wayland; the agent shell is a detached tty (`DISPLAY` empty).
-WC3 1.26a is installed in `~/.wine` and `~/.wineGame{1,2,3,M}`.
+Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
+`bootstrap.sh`); WC3 1.26a restored into `~/.wine` from a prefix snapshot.
 
 - **Wine grabs Wayland → invisible to X11.** With no X11 `DISPLAY`, wine loads
   `winewayland.drv` and renders as a native Wayland client; `xdotool` and
   window-search never see it (looks like a launch timeout; the game is fine,
   just invisible). Force x11/Xwayland with `WINEDLLOVERRIDES='winewayland.drv=d'`.
 
-- **`-window` does NOT render at the desktop resolution.** Wine adds a title-bar
-  inset (~`+4,+30`) and shrinks the window: a 640×480 desktop → ~472×326 window,
-  a 1024×768 desktop → ~760×542. Keep all three aligned — Xvfb root size = game
-  resolution (`War3Preferences.txt` `reswidth`/`resheight`) = on-screen window
-  size — or the render scale drifts and every baked coordinate/anchor misses.
-  640×480 is WC3's floor (HUD text smallest, hardest to read/match); 1024×768 is
-  the safe default.
+- **A headless Xvfb needs a window manager, or clicks miss.** With no WM, wine's
+  window never gets input focus — `XQueryPointer` reports the pointer as over
+  root (`window:0`) and `xdotool click` goes to the void. Run a minimal **twm**
+  (no titlebar/border) on the Xvfb; then the pointer registers over the window
+  and clicks land. This is what mutter does for free on a real display `:0`.
+  Click recipe: `xdotool windowfocus --sync <wid>` → `mousemove <x> <y>` (root
+  coords; the window sits at 0,0) → `click 1`. Verified: navigated the LAN menu.
 
-- **Clicks only land on a focused, full-display window.** When the window is
-  small/inset the X server reports the pointer as over root (`window:0`) and
-  `xdotool click` goes nowhere. The recipe that works: resize the window to fill
-  the Xvfb at `0,0`, `xdotool windowfocus --sync <wid>`, then send a REAL XTEST
-  event — `xdotool mousemove --window <wid> X Y` to position, then a plain
-  `xdotool click 1` to fire. Wine drops `--window` event *delivery* (XSendEvent),
-  so position-then-real-click; never deliver the event to the window.
+- **Use `-opengl`, fullscreen (no `-window`).** Headless Xvfb has no GPU, so the
+  default D3D8→DXVK→Vulkan path renders **black** (needs real hardware vulkan);
+  `-opengl` uses software GL (llvmpipe) and renders fine. `-window` also drags in
+  a CD-ROM check and a shrunk/inset render — drop it; fullscreen fills the Xvfb
+  at 1024×768 with no black margins. (wine 9.0 also churned/shrank the window;
+  11.11 keeps it stable at 0,0 full-size.)
 
 - **Root screenshots race the GL blit.** `import -window root` intermittently
   returns a stale/empty frame; retry with `scrot`.

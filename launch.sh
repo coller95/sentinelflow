@@ -18,12 +18,17 @@ set -euo pipefail
 [ -x "$WINE" ] || WINE=wine
 WINESERVER="$(dirname "$WINE")/wineserver"; [ -x "$WINESERVER" ] || WINESERVER=wineserver
 WC3='C:\Program Files (x86)\Warcraft III\Frozen Throne.exe'
+: "${WC3_ARGS:=-opengl}"   # fullscreen fills the display (no black margins);
+                           # -opengl is required (D3D8/dxvk path hits a CD gate).
+                           # word-split at the call site; override freely.
 WIN_TITLE='Warcraft III'
 
-XVFB_PID=""
+XVFB_PID=""; TWM_PID=""; TWMRC=""
 cleanup() {
   WINEPREFIX="$PREFIX" "$WINESERVER" -k 2>/dev/null || true
+  [ -n "$TWM_PID" ]  && kill "$TWM_PID"  2>/dev/null || true
   [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
+  [ -n "$TWMRC" ]    && rm -f "$TWMRC"   2>/dev/null || true
 }
 trap cleanup INT TERM EXIT
 
@@ -37,8 +42,25 @@ Xvfb "$DISP" -screen 0 "${RES}x24" &
 XVFB_PID=$!
 sleep 1
 
-echo ">> launching WC3 ($("$WINE" --version 2>/dev/null || echo wine))"
-DISPLAY="$DISP" "$WINE" "$WC3" -window -opengl &
+# A bare Xvfb has no window manager, so wine's window never gets input focus —
+# the X server reports the pointer as over-root and xdotool clicks miss. Run a
+# minimal twm (no titlebar/border so it doesn't offset the game) to manage +
+# focus the window, the same job mutter does on a real display.
+echo ">> twm (window manager)"
+TWMRC="$(mktemp)"
+cat >"$TWMRC" <<'EOF'
+NoGrabServer
+RandomPlacement
+NoTitle
+BorderWidth 0
+EOF
+DISPLAY="$DISP" twm -f "$TWMRC" &
+TWM_PID=$!
+sleep 0.5
+
+echo ">> launching WC3 ($("$WINE" --version 2>/dev/null || echo wine)) args: $WC3_ARGS"
+# shellcheck disable=SC2086 -- intentional word-split of WC3_ARGS
+DISPLAY="$DISP" "$WINE" "$WC3" $WC3_ARGS &
 
 # The Frozen Throne.exe launcher makes a transient window then hands off to the
 # war3.exe engine, which creates the REAL window. Wait for a war3.exe-owned
