@@ -179,11 +179,31 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 - **Menu buttons have keyboard hotkeys** (the underlined letter) — often more
   robust than a pixel click. Confirmed: `l` opens Local Area Network, `a`
   triggers Cancel. Prefer hotkeys where one exists (`sf key <name> <c>`).
-- **`vkbd`/`sf key` only sends ASCII** (letters, digits, enter, space, ESC-char)
-  — `evdev_for()` has no F-key mapping, so `sf key F10` sends the chars `F 1 0`,
-  not the F10 key. In-game HUD hotkeys (Quests F9 / Menu F10 / Allies F11 / Chat
-  F12) and Escape are therefore **unreachable by key — click them** (the
-  `hud_menubar` strip gives live coords). Add F-keys to `vkbd.c` if needed.
+- **`sf key` sends named keys + ASCII.** `control.sh` maps names (F1-F12, Esc,
+  Enter, Tab, arrows; case-insensitive) to evdev and sends vkbd's `kc <code>`;
+  single chars go the ASCII path. So `sf key sf1 F11` / `Escape` / `Up` work.
+  (Earlier vkbd was ASCII-only — fixed.)
+- **⚠ In-game breaks vptr clicks for the rest of the instance's life (the big
+  open bug — cost a long debug).** Confirmed reproducible: clicks work in menus
+  (lan/lobby — the whole join + race-set is click-driven), but **once the
+  instance has been `in_game`, `vptr` clicks stop landing entirely** — in-game
+  overlays don't toggle (dead-on checkbox click = zero change), and after quitting
+  to the menu even a `main_menu` button click does nothing (the LAN/main-menu
+  clicks that worked pre-game now fail). **Keys are unaffected throughout**, and
+  the `vptr` process stays alive. So it's not a dead process — the pointer enters
+  a broken state in-game (almost certainly WC3's in-game pointer grab/constraint
+  for camera edge-scroll, not released cleanly) and absolute vptr events no longer
+  move the cursor. **Recovery: `sf down`/`up` resets it; an in-session pointer
+  recovery is unsolved.** Implication until fixed:
+  - **Drive in-game purely by KEYBOARD hotkeys** (proven: `F10`→`e`→`q`→`Esc`
+    quits a mission; `F11` toggles Allies; `l`/`a` etc. in menus). Avoid relying
+    on clicks once a game has started.
+  - **Share-unit-control (F11 → Share Units checkbox) couldn't be set** — no
+    hotkey for it and clicks are dead in-game. Blocked on the pointer bug (or the
+    Dark map may lock alliances); confirm on a human-driven host.
+  - Next real task: investigate the in-game pointer grab (Wayland pointer
+    constraint on the sway seat?) and find a recovery, OR inject clicks a
+    different way in-game.
 - **LAN game list doesn't live-refresh.** A stale/empty list (or a select that
   errors "You must specify a game to join") needs a **bounce: Cancel to main
   menu, then re-enter LAN** (`l`) to repopulate. The join behaviour must do this
