@@ -19,6 +19,7 @@
 #   ./control.sh click X Y            move + left-click
 #   ./control.sh key   K              type a key (single char; xvfb also: names)
 #   ./control.sh phase                capture a frame and print the detected phase
+#   ./control.sh view                 live remote view via wayvnc (gpu; netns-aware)
 #   ./control.sh ls                   print the resolved session env
 set -euo pipefail
 
@@ -114,12 +115,31 @@ phase() {
   "$REPO/.venv/bin/python" "$REPO/detect.py" "$f" "$@"
 }
 
+# Live remote view via wayvnc (wlroots screencopy + virtual input — watch AND
+# drive). gpu mode only. If the instance is in a netns, wayvnc runs inside it
+# bound to all addrs; connect over the bridge to the netns IP. VNC_PORT default
+# 5900. Runs in the background; logs to /tmp/wayvnc-<name>.log.
+view() {
+  [ "$MODE" = gpu ] || { echo "!! view needs gpu mode (got $MODE)" >&2; return 1; }
+  command -v wayvnc >/dev/null || { echo "!! wayvnc not installed (sudo apt install -y wayvnc)" >&2; return 1; }
+  local port="${VNC_PORT:-5900}" ns="ns-$SF_NAME" runner="" ip="127.0.0.1"
+  if ip netns list 2>/dev/null | grep -qw "$ns"; then
+    runner="sudo ip netns exec $ns runuser -u $(id -un) --"
+    ip=$(sudo ip netns exec "$ns" ip -4 -br addr show eth0 2>/dev/null | grep -oP '\d+(\.\d+){3}' | head -1)
+  fi
+  $runner env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
+    wayvnc 0.0.0.0 "$port" >"/tmp/wayvnc-$SF_NAME.log" 2>&1 &
+  sleep 1
+  echo "wayvnc up on ${ip}:${port}  ->  remote-viewer vnc://${ip}:${port}"
+}
+
 case "${1:-}" in
   shot)  shift; shot "$@" ;;
   move)  shift; move "$@" ;;
   click) shift; click "$@" ;;
   key)   shift; key "$@" ;;
   phase) shift; phase "$@" ;;
+  view)  shift; view "$@" ;;
   ls)    cat "$STATE" ;;
-  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|key K|phase|ls}" >&2; exit 1 ;;
+  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|key K|phase|view|ls}" >&2; exit 1 ;;
 esac
