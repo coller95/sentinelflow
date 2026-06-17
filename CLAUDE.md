@@ -148,6 +148,17 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 
 ## Multi-instance (netns)
 
+`instance.sh` bootstraps one instance as a unit (prefix copy + netns + launch):
+```
+./instance.sh up sf1 11        # provision + launch (gpu, netns); drive: SF_NAME=sf1 ./control.sh ...
+./instance.sh down sf1         # stop stack + remove netns (keeps prefix)
+./instance.sh destroy sf1      # down + delete prefix
+./instance.sh list
+```
+Teardown kills by `ip netns pids ns-<name>` — robust vs the sudo/netns re-exec
+chain that masks process patterns (plain pkill leaves straggler sways). The
+underlying pieces (`prefix.sh`, `net.sh`, `launch.sh --netns`) compose below.
+
 Many headless instances on one host: compute already isolates by `SF_NAME`
 (own sway, `wayland-N`, Xwayland `:N`, state file; GPU render node is shared
 fine). Two more things must be isolated per instance:
