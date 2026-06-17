@@ -21,7 +21,7 @@ Usage:
 import sys, os, json, glob
 import cv2
 
-CANON = (1024, 768)
+CANON = (800, 600)
 THRESHOLD = 0.70
 ANCHORDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "anchors")
 

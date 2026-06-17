@@ -32,8 +32,9 @@ persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
 **Detection is anchor-based** (`detect.py`, `control.sh phase`), not whole-screen
 classification. `assets/anchors/<name>.png` are small static crops of UI
 elements (titles/button labels — never the animated background). detect.py
-searches each over the frame (resized to canonical 1024x768; res-independent,
-coords scaled back to native) and reports which are present *and where* — so the
+searches each over the frame (resized to a canonical 800x600 = the standard
+render res; res-independent, coords scaled back to native) and reports which are
+present *and where* — so the
 driver gets a live click target, never a hardcoded coord (`detect.py FRAME
 --anchor NAME` → `cx cy`). The **phase is derived** from which anchors are
 present (`PHASE_RULES`, ordered — specific screens first since buttons like
@@ -200,4 +201,10 @@ FORWARD policy may be filtering bridged frames — `net.sh` sets
 - `set -euo pipefail` in every shell script. Make coordinates env-overridable
   (`: "${VAR:=default}"`) and re-derive dynamic positions from the live frame —
   never hardcode a position that can move.
+- **Standard render res is 800×600.** WC3's video res lives in the *registry*
+  (`user.reg`: `"reswidth"=dword:00000320` 800, `"resheight"=dword:00000258`
+  600), not a War3Preferences.txt. The sway output `RES` must match it or WC3
+  renders smaller than the output (black margins) / stretched. Anchors are
+  captured at 800×600 (`detect.py` `CANON`); change res → recapture anchors (or
+  rely on the canonical resize, but small-text titles degrade across a scale).
 - Commits go through PRs (squash-merged to `main`).
