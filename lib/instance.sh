@@ -21,6 +21,14 @@ SUDO="${SUDO-sudo}"
 
 up() {
   local name="${1:?name}" octet="${2:?octet}" prefix
+  local ns="ns-$name"
+  # Already running? Relaunching a live instance starts a second stack over the
+  # same netns and orphans the input pipes (vptr/vkbd FIFOs) — capture still
+  # works but clicks/keys land nowhere. Make `up` idempotent: no-op if live.
+  if ip netns list 2>/dev/null | grep -qw "$ns" && [ -n "$($SUDO ip netns pids "$ns" 2>/dev/null)" ]; then
+    echo ">> $name already running — leaving it (use 'down $name' first to restart)" >&2
+    return 0
+  fi
   mkdir -p "$STATE_DIR"
   prefix="$("$LIB/prefix.sh" up "$name")"      # idempotent full copy of golden
   "$LIB/net.sh" up "$name" "$octet"            # idempotent netns + bridge
