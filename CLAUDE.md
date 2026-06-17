@@ -24,8 +24,10 @@ Plan, in order:
 1. ✅ **Wine env** — headless WC3 up + clean teardown (`launch.sh`).
 2. ✅ **Control** — clicks land + drive menus (`control.sh`).
 3. **Automate** (next) — phase detection + behaviour scripts, then the recon
-   loop. Keyboard input on gpu mode still TODO (needs a virtual-keyboard
-   alongside `tools/vptr`; xdotool covers xvfb).
+   loop.
+
+Input on gpu mode: clicks via `tools/vptr`, keys via `tools/vkbd` (both
+persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
 
 ## Environment facts (each cost real debugging — keep)
 
@@ -80,7 +82,10 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
     `swaymsg seat … cursor` needs a pointer that isn't there. Fix: hold one
     `zwlr_virtual_pointer` open for the whole session (`tools/vptr`, fed via a
     FIFO) → seat caps gain pointer → cursor registers over the war3 window →
-    clicks land.
+    clicks land. Keyboard is the same pattern: `tools/vkbd` holds a persistent
+    `zwp_virtual_keyboard`, but it must **upload an xkb keymap once** before any
+    key event (built via libxkbcommon); `key()` takes Linux **evdev** keycodes,
+    not X. Hotkeys then land (seat caps become pointer+keyboard).
   - **Click = position, settle, THEN press.** The engine drops a button that
     arrives in the same batch as the motion; it only fires on an *already
     hovered* widget. `control.sh` sends `abs`, sleeps `CLICK_SETTLE` (~0.2s),
@@ -103,6 +108,9 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 
 ## Game facts (WC3 / Dark map)
 
+- **Menu buttons have keyboard hotkeys** (the underlined letter) — often more
+  robust than a pixel click. Confirmed: `l` opens Local Area Network, `a`
+  triggers Cancel. Prefer hotkeys where one exists (`control.sh key <c>`).
 - **Lobby dropdowns auto-close ~1s after opening.** Open-and-select must be one
   uninterrupted action — no process/tool-call boundary between the two clicks, or
   the popup closes and the second click hits nothing.

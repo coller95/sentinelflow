@@ -40,7 +40,7 @@ apt)
     libxcursor-dev libxrender-dev libgl-dev libglu1-mesa-dev \
     libasound2-dev libpulse-dev libgnutls28-dev \
     xvfb twm xdotool scrot imagemagick x11-utils \
-    sway grim libwayland-dev libwayland-bin pkg-config \
+    sway grim libwayland-dev libwayland-bin libxkbcommon-dev pkg-config \
     python3 python3-venv python3-pip
   ;;
 pacman)
@@ -49,7 +49,7 @@ pacman)
     freetype2 libx11 libxext libxrandr libxi libxcursor libxrender \
     mesa glu alsa-lib libpulse gnutls \
     xorg-server-xvfb xorg-twm xdotool scrot imagemagick xorg-xwininfo \
-    sway grim wayland pkgconf \
+    sway grim wayland libxkbcommon pkgconf \
     python python-pip
   ;;
 esac
@@ -75,8 +75,9 @@ else
   sudo make install
 fi
 
-echo ">> [4/6] build vptr (persistent virtual pointer for gpu mode)"
+echo ">> [4/6] build vptr + vkbd (persistent virtual pointer/keyboard for gpu mode)"
 make -C "$REPO/tools/vptr"
+make -C "$REPO/tools/vkbd"
 
 echo ">> [5/6] python venv (.venv) with cv2/numpy"
 cd "$REPO"

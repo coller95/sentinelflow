@@ -49,9 +49,10 @@ export WINEDLLOVERRIDES WINEPREFIX="$PREFIX"
 
 # ---- per-mode teardown -------------------------------------------------------
 XVFB_PID=""; TWM_PID=""; TWMRC=""           # xvfb mode
-SWAY_PID=""; VPTR_PID=""; VPTR_FIFO=""; SWAYCFG=""   # gpu mode
+SWAY_PID=""; VPTR_PID=""; VPTR_FIFO=""; VKBD_PID=""; VKBD_FIFO=""; SWAYCFG=""   # gpu mode
 cleanup() {
   WINEPREFIX="$PREFIX" "$WINESERVER" -k 2>/dev/null || true
+  [ -n "$VKBD_PID" ] && kill "$VKBD_PID" 2>/dev/null || true
   [ -n "$VPTR_PID" ] && kill "$VPTR_PID" 2>/dev/null || true
   [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null || true
   [ -n "$TWM_PID"  ] && kill "$TWM_PID"  2>/dev/null || true
@@ -59,6 +60,7 @@ cleanup() {
   [ -n "$TWMRC"     ] && rm -f "$TWMRC"     2>/dev/null || true
   [ -n "$SWAYCFG"   ] && rm -f "$SWAYCFG"   2>/dev/null || true
   [ -n "$VPTR_FIFO" ] && rm -f "$VPTR_FIFO" 2>/dev/null || true
+  [ -n "$VKBD_FIFO" ] && rm -f "$VKBD_FIFO" 2>/dev/null || true
   rm -f "$STATE" 2>/dev/null || true
 }
 trap cleanup INT TERM EXIT
@@ -115,8 +117,9 @@ EOF
 # =============================================================================
 launch_gpu() {
   [ -e "$DRM_NODE" ] || { echo "!! no render node $DRM_NODE" >&2; exit 1; }
-  local VPTR="$REPO/tools/vptr/vptr"
+  local VPTR="$REPO/tools/vptr/vptr" VKBD="$REPO/tools/vkbd/vkbd"
   [ -x "$VPTR" ] || { echo ">> [gpu] building vptr"; make -C "$REPO/tools/vptr" >/dev/null; }
+  [ -x "$VKBD" ] || { echo ">> [gpu] building vkbd"; make -C "$REPO/tools/vkbd" >/dev/null; }
 
   # Headless sway: GL renderer on the GPU render node (no DRM-master conflict
   # with a desktop session), one output sized to the game res, no chrome.
@@ -160,6 +163,18 @@ launch_gpu() {
   grep -q "vptr ready" "$STATE_DIR/$SF_NAME.vptr.log" 2>/dev/null \
     || { echo "!! vptr failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.vptr.log" >&2; exit 1; }
 
+  # Persistent virtual keyboard (same rationale as the pointer): the seat keeps
+  # a keyboard and the game window keeps keyboard focus, so hotkeys land.
+  VKBD_FIFO="$XDG_RUNTIME_DIR/vkbd-$SF_NAME.in"
+  rm -f "$VKBD_FIFO"; mkfifo "$VKBD_FIFO"
+  WAYLAND_DISPLAY="$WLD" bash -c \
+    "exec 9<>'$VKBD_FIFO'; exec '$VKBD' <&9" \
+    >"$STATE_DIR/$SF_NAME.vkbd.log" 2>&1 &
+  VKBD_PID=$!
+  sleep 0.5
+  grep -q "vkbd ready" "$STATE_DIR/$SF_NAME.vkbd.log" 2>/dev/null \
+    || { echo "!! vkbd failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.vkbd.log" >&2; exit 1; }
+
   echo ">> [gpu] launching WC3 ($("$WINE" --version 2>/dev/null || echo wine)) args: $WC3_ARGS"
   # shellcheck disable=SC2086 -- WC3_ARGS word-split is intentional
   swaymsg exec "env WINEPREFIX='$PREFIX' WINEDLLOVERRIDES='$WINEDLLOVERRIDES' '$WINE' '$WC3' $WC3_ARGS > '$STATE_DIR/$SF_NAME.wc3.log' 2>&1" >/dev/null
@@ -189,9 +204,10 @@ SWAYSOCK=$SWAYSOCK
 WAYLAND_DISPLAY=$WLD
 XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR
 VPTR_FIFO=$VPTR_FIFO
+VKBD_FIFO=$VKBD_FIFO
 DISPLAY=${XW:-}
 EOF
-  echo ">> [gpu] up: output=HEADLESS-1 res=$RES sway=$SWAY_PID vptr=$VPTR_PID state=$STATE"
+  echo ">> [gpu] up: output=HEADLESS-1 res=$RES sway=$SWAY_PID vptr=$VPTR_PID vkbd=$VKBD_PID state=$STATE"
 }
 
 # ---- dispatch ----------------------------------------------------------------

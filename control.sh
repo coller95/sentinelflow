@@ -76,10 +76,26 @@ click() {
   esac
 }
 
+key() {
+  local k="$1"   # a single character (e.g. l, a). xvfb also accepts xdotool key names.
+  case "$MODE" in
+    gpu)  printf 'key %s\n' "${k:0:1}" > "$VKBD_FIFO" ;;
+    xvfb)
+      local wid
+      wid=$(DISPLAY="$DISPLAY" xdotool search --name "Warcraft III" 2>/dev/null | tail -1)
+      [ -n "$wid" ] || { echo "!! no Warcraft III window on $DISPLAY" >&2; return 1; }
+      DISPLAY="$DISPLAY" xdotool windowfocus --sync "$wid"
+      DISPLAY="$DISPLAY" xdotool key "$k"
+      ;;
+    *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
+  esac
+}
+
 case "${1:-}" in
   shot)  shift; shot "$@" ;;
   move)  shift; move "$@" ;;
   click) shift; click "$@" ;;
+  key)   shift; key "$@" ;;
   ls)    cat "$STATE" ;;
-  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|ls}" >&2; exit 1 ;;
+  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|key K|ls}" >&2; exit 1 ;;
 esac
