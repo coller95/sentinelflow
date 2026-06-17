@@ -54,6 +54,20 @@ pacman)
   ;;
 esac
 
+# Passwordless networking for multi-instance netns (net.sh / launch.sh --netns).
+# Scoped to ip + sysctl only (no blanket sudo, no user-editable script as root).
+# Skip with SF_NO_SUDOERS=1.
+if [ "${SF_NO_SUDOERS:-0}" != 1 ]; then
+  echo ">> sudoers drop-in: NOPASSWD ip + sysctl for $(id -un) (netns)"
+  SUDOERS_LINE="$(id -un) ALL=(root) NOPASSWD: /usr/sbin/ip, /usr/bin/ip, /usr/sbin/sysctl, /usr/bin/sysctl"
+  printf '%s\n' "$SUDOERS_LINE" | sudo tee /etc/sudoers.d/sentinelflow >/dev/null
+  sudo chmod 0440 /etc/sudoers.d/sentinelflow
+  sudo visudo -cf /etc/sudoers.d/sentinelflow >/dev/null && echo "   sudoers OK"
+  # drop-ins are ignored unless /etc/sudoers @includedir's the dir (older installs)
+  sudo grep -Eq '^[#@]includedir[[:space:]]+/etc/sudoers.d' /etc/sudoers || \
+    echo '@includedir /etc/sudoers.d' | sudo tee -a /etc/sudoers >/dev/null
+fi
+
 # Skip the slow fetch/build entirely if the target version is already installed.
 # Set FORCE=1 to rebuild anyway.
 if [ "${FORCE:-0}" != 1 ] && [ -x "$WINE_INSTALL/bin/wine" ] && \
