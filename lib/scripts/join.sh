@@ -15,8 +15,8 @@
 # in_game on its own.
 set -euo pipefail
 
-LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SF="$(dirname "$LIB")/sf"
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # lib/scripts
+SF="$(dirname "$(dirname "$LIB")")/sf"                 # repo-root entrypoint
 
 NAME="${1:?usage: sf join <name>}"
 

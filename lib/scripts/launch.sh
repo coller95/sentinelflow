@@ -10,7 +10,8 @@
 #                         so a human controls it with the real mouse/keyboard
 #                         (hosting/setup). No synthetic input.
 #
-# Writes a session env file ($STATE) that control.sh sources to drive the game.
+# Writes a session env file ($STATE) the control layer loads to drive the game,
+# and (gpu) supervises the per-instance control service (lib/service.py).
 #
 # Env (overridable):
 #   MODE     xvfb | gpu                 (default xvfb)
@@ -43,7 +44,10 @@ if [ "$MODE" = xvfb ]; then : "${WC3_ARGS:=-opengl}"; else : "${WC3_ARGS=}"; fi
 WIN_TITLE='Warcraft III'
 W="${RES%x*}"; H="${RES#*x}"
 
-LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # lib/scripts
+LIBROOT="$(dirname "$LIB")"                            # lib (siblings: service/, tools/)
+ROOT="$(dirname "$LIBROOT")"                           # repo root (.venv, snapshot)
+VENV="$ROOT/.venv/bin/python"
 STATE_DIR="${SF_STATE_DIR:-$HOME/.local/state/sentinelflow}"
 STATE="$STATE_DIR/$SF_NAME.env"
 mkdir -p "$STATE_DIR"
@@ -70,8 +74,11 @@ fi
 # ---- per-mode teardown -------------------------------------------------------
 XVFB_PID=""; TWM_PID=""; TWMRC=""           # xvfb mode
 SWAY_PID=""; VPTR_PID=""; VPTR_FIFO=""; VKBD_PID=""; VKBD_FIFO=""; SWAYCFG=""   # gpu mode
+SVC_PID=""                                  # control service (gpu mode)
 cleanup() {
   WINEPREFIX="$PREFIX" "$WINESERVER" -k 2>/dev/null || true
+  [ -n "$SVC_PID" ] && kill "$SVC_PID" 2>/dev/null || true
+  rm -f "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" 2>/dev/null || true
   [ -n "$VKBD_PID" ] && kill "$VKBD_PID" 2>/dev/null || true
   [ -n "$VPTR_PID" ] && kill "$VPTR_PID" 2>/dev/null || true
   [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null || true
@@ -138,9 +145,9 @@ EOF
 # =============================================================================
 launch_gpu() {
   [ -e "$DRM_NODE" ] || { echo "!! no render node $DRM_NODE" >&2; exit 1; }
-  local VPTR="$LIB/tools/vptr/vptr" VKBD="$LIB/tools/vkbd/vkbd"
-  [ -x "$VPTR" ] || { echo ">> [gpu] building vptr"; make -C "$LIB/tools/vptr" >/dev/null; }
-  [ -x "$VKBD" ] || { echo ">> [gpu] building vkbd"; make -C "$LIB/tools/vkbd" >/dev/null; }
+  local VPTR="$LIBROOT/tools/vptr/vptr" VKBD="$LIBROOT/tools/vkbd/vkbd"
+  [ -x "$VPTR" ] || { echo ">> [gpu] building vptr"; make -C "$LIBROOT/tools/vptr" >/dev/null; }
+  [ -x "$VKBD" ] || { echo ">> [gpu] building vkbd"; make -C "$LIBROOT/tools/vkbd" >/dev/null; }
 
   # Headless sway: GL renderer on the GPU render node (no DRM-master conflict
   # with a desktop session), one output sized to the game res, no chrome.
@@ -229,7 +236,23 @@ VPTR_FIFO=$VPTR_FIFO
 VKBD_FIFO=$VKBD_FIFO
 DISPLAY=${XW:-}
 EOF
-  echo ">> [gpu] up: output=HEADLESS-1 res=$RES sway=$SWAY_PID vptr=$VPTR_PID vkbd=$VKBD_PID state=$STATE"
+
+  # Control service: attaches to the infra we just brought up (i3ipc + grim +
+  # vptr/vkbd) and serves the data-plane (shot/click/key/phase/res) over HTTP.
+  # Started here so it's inside the netns (binds eth0, reachable over br-sf) and a
+  # child of this supervisor (cleanup kills it). Writes its URL to
+  # $XDG_RUNTIME_DIR/sf-$SF_NAME.url for the client (sfctl.py).
+  if [ -x "$VENV" ]; then
+    echo ">> [gpu] starting control service"
+    SF_NAME="$SF_NAME" "$VENV" "$LIBROOT/service/service.py" >"$STATE_DIR/$SF_NAME.svc.log" 2>&1 &
+    SVC_PID=$!
+    for i in $(seq 1 40); do [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] && break; sleep 0.25; done
+    [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] \
+      || { echo "!! control service failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.svc.log" >&2; exit 1; }
+  else
+    echo ">> [gpu] warn: no venv ($VENV) — skipping control service (sf data-plane needs it)" >&2
+  fi
+  echo ">> [gpu] up: output=HEADLESS-1 res=$RES sway=$SWAY_PID vptr=$VPTR_PID vkbd=$VKBD_PID svc=$SVC_PID state=$STATE"
 }
 
 # =============================================================================

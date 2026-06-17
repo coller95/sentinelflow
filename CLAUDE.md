@@ -11,9 +11,10 @@ game-state server.
 
 ## Status: launch + control working (both display modes)
 
-`launch.sh` brings WC3 up and supervises it; `control.sh` screenshots and sends
-clicks that land. Proven end to end in **both** modes — menu navigation
-confirmed (main ⇄ Options).
+`launch.sh` brings WC3 up and supervises it; the per-instance control service
+(`lib/service/service.py`, driven by `sf`) screenshots and sends clicks that
+land. Proven end to end in **both** modes — menu navigation confirmed
+(main ⇄ Options).
 
 - `MODE=xvfb` (default): software GL on Xvfb + twm; input via xdotool.
 - `MODE=gpu`: hardware GL via a headless **sway** on the GPU render node; input
@@ -22,7 +23,7 @@ confirmed (main ⇄ Options).
 Plan, in order:
 
 1. ✅ **Wine env** — headless WC3 up + clean teardown (`launch.sh`).
-2. ✅ **Control** — clicks land + drive menus (`control.sh`).
+2. ✅ **Control** — clicks land + drive menus (the `sf` control service).
 3. **Automate** (in progress) — ✅ phase detection (anchors @640, every phase
    ≥0.99), ✅ action enumeration (`sf actions`), ✅ a phase-driven behaviour
    driver (`sf drive` reaches `in_game` by hosting a single instance), ✅ the
@@ -30,15 +31,15 @@ Plan, in order:
    end to end). Next: in-game behaviours + the autonomous recon loop.
 
 Input on gpu mode: clicks via `lib/tools/vptr`, keys via `lib/tools/vkbd` (both
-persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
+persistent; `sf click`/`key` via the service). xvfb uses xdotool for both.
 
-**Detection is anchor-based** (`lib/detect.py`, `sf phase`), not whole-screen
-classification. `lib/assets/anchors/<name>.png` are small static crops of UI
+**Detection is anchor-based** (`lib/service/detect.py`, `sf phase`), not
+whole-screen classification. `lib/service/assets/anchors/<name>.png` are small static crops of UI
 elements (titles/button labels — never the animated background). detect.py
 searches each over the frame (resized to a canonical `CANON` = the standard
 render res; res-independent, coords scaled back to native) and reports which are
 present *and where* — so the
-driver gets a live click target, never a hardcoded coord (`lib/detect.py FRAME
+driver gets a live click target, never a hardcoded coord (`lib/service/detect.py FRAME
 --anchor NAME` → `cx cy`). The **phase is derived** from which anchors are
 present (`PHASE_RULES`, ordered — specific screens first since buttons like
 `btn_create_game`/`btn_cancel` recur). Covered: `main_menu`, `lan`,
@@ -55,11 +56,29 @@ below) or an AI slot.
 
 ## Layout
 
-One exposed entrypoint at the repo root; all implementation hidden in `lib/`.
+One exposed entrypoint at the repo root; all implementation hidden in `lib/`,
+split by role: `lib/scripts/` (shell: infra + orchestration), `lib/service/`
+(python: the control plane), `lib/tools/` (C: virtual input).
+
+**Control is a per-instance HTTP service** (`lib/service/service.py`), not
+per-call CLIs. `launch.sh` brings up the infra (sway + wine + vptr/vkbd) then
+supervises the service, which attaches and holds the expensive state open: one
+persistent **i3ipc** connection (window/output/res), the cv2 anchor templates
+preloaded, and the vptr/vkbd FIFOs. It runs inside the netns, binds eth0
+(`10.0.0.<octet>:8080`), and writes its URL to
+`$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-plane
+(`shot/move/click/key/phase/actions/res/health`) is a thin HTTP client
+(`lib/service/sfctl.py`) that reaches the service over the `br-sf` bridge — fast
+(no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
+Single-threaded service = serial commands = no races on the shared sway/FIFOs.
 
 - `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
-  (instance mgmt), `shot/move/click/key/phase/actions/drive/view/ls <name>`
-  (drive an instance), `launch` (low-level single). `sf help` lists them.
+  (instance mgmt), `shot/move/click/key/phase/actions/res/health/drive/view/ls
+  <name>` (drive an instance), `launch` (low-level single). `sf help` lists them.
+  - `sf click <name> X Y` lands in-game too — WC3 is 640 native in-game (see the
+    in-game note below), so clicks work at the default res; no special in-game
+    click path. `sf res <name> WxH` sets the output mode (utility; don't use it to
+    "match" the in-game res — that desyncs the swapchain).
   - `sf actions <name> [--watch]` prints the live page's move-set (the present
     `btn_*`/`hud_*` anchors as click targets, score ≥ `ACTION_THRESHOLD`;
     `title_*` excluded — they signal phase, aren't decisions).
@@ -73,10 +92,16 @@ One exposed entrypoint at the repo root; all implementation hidden in `lib/`.
     to `in_game`. Sequential so the joiner is in before Start (no race). The
     joiner lobby has no Start button → detect reads `unknown`, so "joined" is
     detected as "left the `lan` screen" and the joiner needs zero further input.
-- `lib/` — `bootstrap.sh`, `launch.sh`, `control.sh`, `net.sh`, `prefix.sh`,
-  `instance.sh`, `lib/detect.py`, `lib/drive.py`, `lib/recon.sh`,
-  `lib/assets/anchors/`, `tools/{vptr,vkbd}`. Scripts resolve siblings via `LIB`
-  (own dir) and the repo root via `ROOT` (for `.venv`, `war3-prefix.tar.zst`).
+- `lib/scripts/` (shell infra + orchestration) — `bootstrap.sh`, `launch.sh`,
+  `net.sh`, `prefix.sh`, `instance.sh`, `recon.sh`, `join.sh`, `view.sh`.
+- `lib/service/` (python control plane) — `service.py` (the HTTP service),
+  `sfctl.py` (the client = `sf` data-plane), `sway.py` (i3ipc: window/output/res
+  + `load_state`), `control.py` (raw I/O: grim capture, vptr/vkbd input),
+  `detect.py` (anchor detection), `drive.py` (page-driven nav), `assets/anchors/`.
+- `lib/tools/` — `vptr`, `vkbd` (C virtual pointer/keyboard).
+- Scripts in `lib/scripts/` resolve siblings via `LIB` (own dir), `lib/` via
+  `LIBROOT` (for `service/`, `tools/`), and the repo root via `ROOT` (`.venv`,
+  `war3-prefix.tar.zst`). `i3ipc` is a venv dep (added by `bootstrap.sh`).
 - Root also holds `war3-prefix.tar.zst` (golden snapshot) and `.venv` (cv2).
 - `.claude/` — `agents/sf-driver.md` (sonnet worker that does the repetitive,
   screenshot-heavy instance work and returns terse summaries) and
@@ -146,8 +171,8 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
     not X. Hotkeys then land (seat caps become pointer+keyboard).
   - **Click = position, settle, THEN press.** The engine drops a button that
     arrives in the same batch as the motion; it only fires on an *already
-    hovered* widget. `control.sh` sends `abs`, sleeps `CLICK_SETTLE` (~0.2s),
-    then `btn`.
+    hovered* widget. `control.py`'s `click()` sends `abs`, sleeps `CLICK_SETTLE`
+    (~0.2s), then `btn`.
   - **Capture with `grim -o HEADLESS-1`** (native wlroots, composited GPU frame,
     no X roundtrip / GL-blit race) — not `xwd`/`scrot`.
   - **Don't click Battle.net headless** — it crashes war3 (no network/CD path).
@@ -179,32 +204,31 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 - **Menu buttons have keyboard hotkeys** (the underlined letter) — often more
   robust than a pixel click. Confirmed: `l` opens Local Area Network, `a`
   triggers Cancel. Prefer hotkeys where one exists (`sf key <name> <c>`).
-- **`sf key` sends named keys + ASCII.** `control.sh` maps names (F1-F12, Esc,
+- **`sf key` sends named keys + ASCII.** `control.py` maps names (F1-F12, Esc,
   Enter, Tab, arrows; case-insensitive) to evdev and sends vkbd's `kc <code>`;
   single chars go the ASCII path. So `sf key sf1 F11` / `Escape` / `Up` work.
   (Earlier vkbd was ASCII-only — fixed.)
-- **⚠ In-game cursor is scaled to the SWAY OUTPUT RES — this was the whole
-  "in-game clicks don't land" saga (SOLVED).** WC3 in-game renders at ~2× the
-  640×480 output (its internal frame ≈1280×960; the menu renders at the registry
-  640 and is 1:1). So with a **640 output**, the in-game cursor maps at **0.5×**
-  (`abs 640,480` → game centre; `abs 320,240` → game top-left) → the OS cursor
-  (max 640) reaches only the **top-left quarter** of the in-game frame, so most
-  in-game clicks (units AND overlay panels) silently miss. It was never "overlays
-  swallow clicks" — the targets were simply unreachable. **Fix: set the sway
-  output to WC3's in-game res so the cursor is 1:1.** Verified: at
-  `swaymsg output HEADLESS-1 mode 1280x960`, WC3 re-renders to fill it and a pure
-  headless `vptr` click toggled the F11 **Share Units** checkbox (no human, no
-  VNC) — the whole screen, overlays included, becomes clickable.
-  - The registry `reswidth/resheight` is already 640×480, yet in-game still
-    renders 2× — so it's a WC3-in-game/Xwayland behaviour, not a res key. The
-    earlier "VNC client reaches overlay, vptr doesn't" reading was WRONG: the
-    successes coincided with the output being large / a real cursor having moved
-    into the reachable area, not the input source.
-  - **640 output (cheap VNC/resources) vs full in-game clicking conflict.**
-    Planned approach: keep **640 by default**; **bump the output to 1280×960 only
-    for the moment of an in-game click, then revert** (dynamic res). Menus +
-    `sf phase` detection (canonical-resize) are res-independent. Keyboard hotkeys
-    (`F10`→`e`→`q`→`Esc`, `F11`) work in-game regardless of res.
+- **⚠ In-game renders at 640 NATIVE — do NOT bump the output res (the "cursor
+  scale" saga was self-inflicted, now corrected).** WC3 renders the in-game frame
+  at the registry res (640×480), same as the menu — its D3D9 backbuffer is
+  *requested* at 640 (confirmed in the wc3 DXVK log: `Requested Presentation
+  Parameters … Width: 640`). A plain `sf click` at 640 lands in-game on overlay
+  panels (verified: clicking the top-bar **Quests** button toggled the panel;
+  headless, no VNC). **There is no in-game cursor scaling and no special in-game
+  click path.**
+  - **What actually caused the old "2× / top-left-quarter" symptom: bumping the
+    output res ourselves.** Setting `swaymsg output … mode 1280x960` makes DXVK's
+    Vulkan *present* swapchain follow the surface to 1280×960 and **stick there**
+    even after reverting to 640 — so the 640 output then shows a magnified
+    top-left quarter of the 1280 buffer, and the cursor appears to reach only a
+    quarter. The earlier "in-game renders 2×, bump to fix" was a misdiagnosis
+    created by the bump during investigation. A clean never-bumped in_game has a
+    640×480 swapchain and a full, correctly-framed scene.
+  - **So: never bump the output for clicking.** `sf res` exists as a deliberate
+    utility (e.g. VNC quality), but changing res mid-session risks the same
+    swapchain desync — prefer restarting the instance if you must change res.
+  - Detection (`sf phase`, canonical-resize) is res-independent. Keyboard hotkeys
+    (`F10`→`e`→`q`→`Esc`, `F11`) work in-game too.
 - **LAN game list doesn't live-refresh.** A stale/empty list (or a select that
   errors "You must specify a game to join") needs a **bounce: Cancel to main
   menu, then re-enter LAN** (`l`) to repopulate. The join behaviour must do this
@@ -221,7 +245,7 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 
 ## Multi-instance (netns)
 
-`sf` (root entrypoint) → `lib/instance.sh` bootstraps one instance as a unit
+`sf` (root entrypoint) → `lib/scripts/instance.sh` bootstraps one instance as a unit
 (prefix copy + netns + launch):
 ```
 ./sf up sf1 11          # provision + launch (gpu, netns); drive: ./sf phase sf1
@@ -231,8 +255,8 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 ```
 Teardown kills by `ip netns pids ns-<name>` — robust vs the sudo/netns re-exec
 chain that masks process patterns (plain pkill leaves straggler sways). The
-underlying pieces (`lib/prefix.sh`, `lib/net.sh`, `lib/launch.sh --netns`)
-compose below.
+underlying pieces (`lib/scripts/prefix.sh`, `lib/scripts/net.sh`,
+`lib/scripts/launch.sh --netns`) compose below.
 
 Many headless instances on one host: compute already isolates by `SF_NAME`
 (own sway, `wayland-N`, Xwayland `:N`, state file; GPU render node is shared
@@ -299,6 +323,7 @@ FORWARD policy may be filtering bridged frames — `net.sh` sets
   (`user.reg`: `"reswidth"=dword:00000280` 640, `"resheight"=dword:000001e0`
   480), not a War3Preferences.txt. The sway output `RES` must match it or WC3
   renders smaller than the output (black margins) / stretched. Anchors are
-  captured at 800×600 (`lib/detect.py` `CANON`); change res → recapture anchors (or
-  rely on the canonical resize, but small-text titles degrade across a scale).
+  captured at 640×480 (`lib/service/detect.py` `CANON`); change res → recapture
+  anchors (or rely on the canonical resize, but small-text titles degrade across
+  a scale).
 - Commits go through PRs (squash-merged to `main`).

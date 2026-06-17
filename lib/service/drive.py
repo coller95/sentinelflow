@@ -18,17 +18,16 @@ it covers. `loading`/`unknown` are transient (mid-animation or the map loading
 screen) → wait and re-read. If a phase doesn't change after several tries the
 driver bails rather than clicking blindly forever.
 
-Capture/click go through control.sh (mode- and netns-aware); detection reuses
-detect.py in-process. Run via `sf drive <name>` (sets SF_NAME).
+Phase + click go through the control service (lib/sfctl.py -> service.py): one
+`phase --json` gives the phase and the live anchor coords (preloaded templates,
+no per-call cv2). Run via `sf drive <name>` (sets SF_NAME).
 
     SF_NAME=sf1 drive.py [GOAL]      GOAL defaults to in_game
 """
-import os, sys, time, subprocess
-import detect
+import os, sys, time, json, subprocess
 
 LIB = os.path.dirname(os.path.abspath(__file__))
-CONTROL = os.path.join(LIB, "control.sh")
-FRAME = f"/tmp/{os.environ.get('SF_NAME', 'sf')}-drive.png"
+SFCTL = [sys.executable, os.path.join(LIB, "sfctl.py")]
 
 # What to click to advance FROM each phase toward hosting. The value is an
 # anchor name; its live coordinates come from the frame, so nothing is hardcoded.
@@ -48,16 +47,17 @@ MAX_STEPS = 40                        # hard cap on loop iterations
 STUCK_LIMIT = 6                       # same non-advancing phase N times → bail
 
 
-def control(*args):
-    subprocess.run([CONTROL, *args], check=True,
+def click(x, y):
+    subprocess.run([*SFCTL, "click", str(x), str(y)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def read_phase():
-    control("shot", FRAME)
-    found = detect.find_anchors(FRAME)
-    phase, score = detect.derive_phase(found)
-    return phase, score, found
+    # One service call: phase + live anchor coords (preloaded templates).
+    out = subprocess.run([*SFCTL, "phase", "--json"], check=True,
+                         capture_output=True, text=True).stdout
+    d = json.loads(out)
+    return d["phase"], d["score"], d.get("anchors", {})
 
 
 def main(argv):
@@ -87,7 +87,7 @@ def main(argv):
         if phase == "dialog":                 # popup over any screen — clear it first
             a = found.get("btn_ok")
             if a:
-                control("click", str(a["cx"]), str(a["cy"]))
+                click(a["cx"], a["cy"])
             time.sleep(SETTLE_DEFAULT)
             continue
 
@@ -103,7 +103,7 @@ def main(argv):
         if not a:                              # rule's button not on the frame yet
             time.sleep(SETTLE_DEFAULT)
             continue
-        control("click", str(a["cx"]), str(a["cy"]))
+        click(a["cx"], a["cy"])
         time.sleep(SETTLE.get(phase, SETTLE_DEFAULT))
 
     print(f"!! exhausted {MAX_STEPS} steps without reaching {goal}", file=sys.stderr)

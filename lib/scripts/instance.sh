@@ -9,7 +9,7 @@
 #   ./instance.sh destroy <name>           down + delete its prefix copy
 #   ./instance.sh list                     show instances (prefix / netns / running)
 #
-# Then drive it: SF_NAME=<name> ./control.sh phase|click|key|view
+# Then drive it via the root entrypoint: ./sf phase|click|key|view <name>
 # Env: MODE (default gpu), plus launch.sh's (RES, DRM_NODE, ...).
 set -euo pipefail
 
@@ -39,7 +39,7 @@ up() {
     nohup "$LIB/launch.sh" --netns >"$STATE_DIR/$name.launch.log" 2>&1 &
   disown
   echo ">> $name up — log: $STATE_DIR/$name.launch.log"
-  echo "   drive: SF_NAME=$name ./control.sh phase"
+  echo "   drive: ./sf phase $name"
 }
 
 down() {

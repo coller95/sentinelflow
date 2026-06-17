@@ -19,8 +19,8 @@
 # success is just polling the joiner to in_game.
 set -euo pipefail
 
-LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SF="$(dirname "$LIB")/sf"
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"   # lib/scripts
+SF="$(dirname "$(dirname "$LIB")")/sf"                 # repo-root entrypoint
 
 HOST="${1:-sf1}"; HOCT="${2:-11}"
 JOIN="${3:-sf2}"; JOCT="${4:-12}"
