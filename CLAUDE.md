@@ -9,23 +9,23 @@ survival map). No human in the loop. One idea, one loop:
 Lightweight and orchestrator-free: a screenshot-and-drive layer, not a
 game-state server.
 
-## Status: clean start
+## Status: launch + control working (both display modes)
 
-Rebuilding from scratch. The earlier `deploy/` (wine launcher) and
-`Scripts/replay/` (click driver) are being removed — only the idea and the
-hard-won environment facts below carry over.
+`launch.sh` brings WC3 up and supervises it; `control.sh` screenshots and sends
+clicks that land. Proven end to end in **both** modes — menu navigation
+confirmed (main ⇄ Options).
+
+- `MODE=xvfb` (default): software GL on Xvfb + twm; input via xdotool.
+- `MODE=gpu`: hardware GL via a headless **sway** on the GPU render node; input
+  via a persistent virtual pointer (`tools/vptr`); capture via **grim**.
 
 Plan, in order:
 
-1. **Wine env** — bring headless WC3 up reliably on a per-instance Xvfb, tear
-   down clean.
-2. **Control examples** — prove input actually lands: a few scripted clicks/keys
-   that reliably drive the menus.
-3. **Automate** — add phase detection + behaviour scripts, then build out the
-   recon loop.
-
-Don't skip ahead. Step 2 (input *landing*) is the part that bites — nail it
-before automating anything.
+1. ✅ **Wine env** — headless WC3 up + clean teardown (`launch.sh`).
+2. ✅ **Control** — clicks land + drive menus (`control.sh`).
+3. **Automate** (next) — phase detection + behaviour scripts, then the recon
+   loop. Keyboard input on gpu mode still TODO (needs a virtual-keyboard
+   alongside `tools/vptr`; xdotool covers xvfb).
 
 ## Environment facts (each cost real debugging — keep)
 
@@ -62,13 +62,44 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   its faker rides `LD_PRELOAD`, which wine's preloader scrubs before war3.exe, and
   its headless EGL backend doesn't blit wine windows anyway (game runs — audio
   plays — but the window stays black). Guests get hardware GL only through a
-  **GPU-backed compositor's Xwayland**. Confirmed on `:0` (GNOME): WC3 in a wine
-  virtual desktop (`wine explorer /desktop=sf,800x600 …`) renders on the Intel GPU
-  and clicks land via mutter focus (no twm) — capture that window directly with
-  `xwd -id <wid>` (not root `scrot`). **Headless + GPU** = a headless GPU
-  compositor (`weston --backend=headless` / `gamescope --headless`) + its Xwayland
-  on the render node (`renderD128`, no DRM-master conflict with the desktop).
-  Software Xvfb stays the simple headless default; GPU is opt-in.
+  **GPU-backed compositor's Xwayland**. **Headless + GPU is solved with a
+  headless `sway`** (see `launch.sh` `MODE=gpu`) — the working recipe, each part
+  hard-won:
+
+  - **sway, not weston.** `weston --backend=headless` renders hardware GL fine
+    but loads **zero input devices** → its seat has no pointer → any
+    XTEST/cursor event *crashes Xwayland*. Dead end for input. `sway` (wlroots)
+    headless works: `WLR_BACKENDS=headless WLR_RENDERER=gles2
+    WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 WLR_LIBINPUT_NO_DEVICES=1`. Gives
+    guests hardware Intel GL via its Xwayland; no DRM-master conflict with GNOME.
+  - **Input needs a *persistent* virtual pointer, created BEFORE wine.** This is
+    the whole fight. With no pointer on the seat, Xwayland never makes a
+    `wl_pointer`, the cursor reads as **over root**, and clicks hit the void
+    (same symptom as the Xvfb no-WM case, different cause). Transient injectors
+    all fail: `wlrctl` makes a fresh pointer per call (position doesn't persist),
+    `swaymsg seat … cursor` needs a pointer that isn't there. Fix: hold one
+    `zwlr_virtual_pointer` open for the whole session (`tools/vptr`, fed via a
+    FIFO) → seat caps gain pointer → cursor registers over the war3 window →
+    clicks land.
+  - **Click = position, settle, THEN press.** The engine drops a button that
+    arrives in the same batch as the motion; it only fires on an *already
+    hovered* widget. `control.sh` sends `abs`, sleeps `CLICK_SETTLE` (~0.2s),
+    then `btn`.
+  - **Capture with `grim -o HEADLESS-1`** (native wlroots, composited GPU frame,
+    no X roundtrip / GL-blit race) — not `xwd`/`scrot`.
+  - **Don't click Battle.net headless** — it crashes war3 (no network/CD path).
+  - sway must be a child of the supervisor (plain `&`, not `setsid` — setsid
+    double-forks and hides the real PID); it ignores `$WAYLAND_DISPLAY` for its
+    socket name (auto-picks `wayland-N`), so resolve the name by asking a
+    `swaymsg exec` child to echo its `$WAYLAND_DISPLAY`.
+
+  Earlier dead end kept for the record: **VirtualGL** — its faker rides
+  `LD_PRELOAD`, scrubbed by wine's preloader before war3.exe; its headless EGL
+  backend doesn't blit wine windows anyway (game runs, audio plays, window stays
+  black). Non-headless GPU also works on `:0` (GNOME): WC3 in a wine virtual
+  desktop (`wine explorer /desktop=sf,800x600 …`) renders on the Intel GPU,
+  clicks land via mutter focus; capture with `xwd -id <wid>`. Software Xvfb stays
+  the simple headless default (`MODE=xvfb`); GPU is opt-in.
 
 ## Game facts (WC3 / Dark map)
 

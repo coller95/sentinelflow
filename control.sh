@@ -1,19 +1,85 @@
 #!/usr/bin/env bash
 # control.sh — screenshot the headless game and send input that actually lands.
-# (Plan step 2; see CLAUDE.md. Prove this before automating anything.)
+# Reads the session env written by launch.sh ($STATE) and drives the right
+# backend for the active MODE (see CLAUDE.md):
+#   gpu  : capture = grim (composited GPU frame); click = persistent vptr
+#          (absolute motion + button over the sway output). No X roundtrip.
+#   xvfb : capture = scrot; click = xdotool windowfocus+mousemove+click (a REAL
+#          XTEST event — raw XSendEvent is dropped by wine and misses).
 #
-# Input-landing recipe (raw xdotool clicks miss without it):
-#   1. resize the wine window to fill the Xvfb at 0,0
-#   2. xdotool windowfocus --sync <wid>
-#   3. xdotool mousemove --window <wid> X Y   # position the real pointer
-#   4. xdotool click 1                        # fire a REAL XTEST event
-#   Wine drops --window event *delivery* (XSendEvent) — position then real-click,
-#   never deliver the event to the window. A small/inset window reports the
-#   pointer as over root (window:0) and the click goes nowhere.
+# Coordinates are output/root pixels (the window fills the display at 0,0).
+# Re-derive dynamic positions from the live frame — never hardcode a position
+# that can move (lobby/menus shift; survival state is time-bounded).
 #
-# Screenshot: `import -window root` races the GL blit; fall back to `scrot`.
+# Usage:
+#   ./control.sh shot  [out.png]      capture a frame (default /tmp/<name>.png)
+#   ./control.sh move  X Y            position the pointer
+#   ./control.sh click X Y            move + left-click
+#   ./control.sh ls                   print the resolved session env
 set -euo pipefail
 
-# TODO: shot() screenshot helper + click()/key() helpers built on the recipe.
-echo "control.sh: not implemented yet" >&2
-exit 1
+: "${SF_NAME:=sf}"
+STATE_DIR="${SF_STATE_DIR:-$HOME/.local/state/sentinelflow}"
+STATE="$STATE_DIR/$SF_NAME.env"
+[ -f "$STATE" ] || { echo "!! no session state at $STATE (run launch.sh?)" >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$STATE"
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+shot() {
+  local out="${1:-/tmp/$SF_NAME.png}"
+  case "$MODE" in
+    gpu)
+      WAYLAND_DISPLAY="$WAYLAND_DISPLAY" grim -o "$OUTPUT" "$out"
+      ;;
+    xvfb)
+      # `import -window root` races the GL blit and can return a stale frame; scrot is reliable.
+      DISPLAY="$DISPLAY" scrot -o "$out"
+      ;;
+    *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
+  esac
+  echo "$out"
+}
+
+move() {
+  local x="$1" y="$2"
+  case "$MODE" in
+    gpu)  printf 'abs %d %d\n' "$x" "$y" > "$VPTR_FIFO" ;;
+    xvfb) DISPLAY="$DISPLAY" xdotool mousemove "$x" "$y" ;;
+    *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
+  esac
+}
+
+click() {
+  local x="$1" y="$2"
+  case "$MODE" in
+    gpu)
+      # The engine registers a click only if the button lands on an ALREADY
+      # hovered widget — abs+btn in one batch is dropped. Position, let a render
+      # frame process the hover, then fire. (CLICK_SETTLE overridable.)
+      printf 'abs %d %d\n' "$x" "$y" > "$VPTR_FIFO"
+      sleep "${CLICK_SETTLE:-0.2}"
+      printf 'btn\n' > "$VPTR_FIFO"
+      ;;
+    xvfb)
+      # The engine window id changes across menu transitions, so the WID from
+      # launch goes stale — re-derive the live "Warcraft III" window each click.
+      local wid
+      wid=$(DISPLAY="$DISPLAY" xdotool search --name "Warcraft III" 2>/dev/null | tail -1)
+      [ -n "$wid" ] || { echo "!! no Warcraft III window on $DISPLAY" >&2; return 1; }
+      DISPLAY="$DISPLAY" xdotool windowfocus --sync "$wid"
+      DISPLAY="$DISPLAY" xdotool mousemove "$x" "$y"
+      sleep "${CLICK_SETTLE:-0.2}"   # let a frame register the hover before the press
+      DISPLAY="$DISPLAY" xdotool click 1
+      ;;
+    *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
+  esac
+}
+
+case "${1:-}" in
+  shot)  shift; shot "$@" ;;
+  move)  shift; move "$@" ;;
+  click) shift; click "$@" ;;
+  ls)    cat "$STATE" ;;
+  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|ls}" >&2; exit 1 ;;
+esac

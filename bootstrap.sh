@@ -30,7 +30,7 @@ elif command -v pacman  >/dev/null; then PM=pacman
 else echo "!! unsupported distro (need apt or pacman)" >&2; exit 1; fi
 echo ">> distro package manager: $PM"
 
-echo ">> [1/5] build deps + mingw + runtime tooling"
+echo ">> [1/6] build deps + mingw + runtime tooling"
 case "$PM" in
 apt)
   sudo apt-get update -qq
@@ -40,6 +40,7 @@ apt)
     libxcursor-dev libxrender-dev libgl-dev libglu1-mesa-dev \
     libasound2-dev libpulse-dev libgnutls28-dev \
     xvfb twm xdotool scrot imagemagick x11-utils \
+    sway grim libwayland-dev libwayland-bin pkg-config \
     python3 python3-venv python3-pip
   ;;
 pacman)
@@ -48,6 +49,7 @@ pacman)
     freetype2 libx11 libxext libxrandr libxi libxcursor libxrender \
     mesa glu alsa-lib libpulse gnutls \
     xorg-server-xvfb xorg-twm xdotool scrot imagemagick xorg-xwininfo \
+    sway grim wayland pkgconf \
     python python-pip
   ;;
 esac
@@ -56,9 +58,9 @@ esac
 # Set FORCE=1 to rebuild anyway.
 if [ "${FORCE:-0}" != 1 ] && [ -x "$WINE_INSTALL/bin/wine" ] && \
    [ "$("$WINE_INSTALL/bin/wine" --version 2>/dev/null)" = "wine-$WINE_VERSION" ]; then
-  echo ">> [2-3/5] wine-$WINE_VERSION already at $WINE_INSTALL — skip fetch/build (FORCE=1 to rebuild)"
+  echo ">> [2-3/6] wine-$WINE_VERSION already at $WINE_INSTALL — skip fetch/build (FORCE=1 to rebuild)"
 else
-  echo ">> [2/5] fetch wine $WINE_VERSION source"
+  echo ">> [2/6] fetch wine $WINE_VERSION source"
   mkdir -p "$BUILD_DIR"; cd "$BUILD_DIR"
   SERIES="${WINE_VERSION%%.*}.x"
   TARBALL="wine-$WINE_VERSION.tar.xz"
@@ -66,20 +68,23 @@ else
   rm -rf "wine-$WINE_VERSION"
   tar xf "$TARBALL"
 
-  echo ">> [3/5] configure + build wine (WoW64, no i386 host libs) — this is slow"
+  echo ">> [3/6] configure + build wine (WoW64, no i386 host libs) — this is slow"
   rm -rf build && mkdir build && cd build
   "../wine-$WINE_VERSION/configure" --enable-archs=i386,x86_64 --prefix="$WINE_INSTALL"
   make -j"$JOBS"
   sudo make install
 fi
 
-echo ">> [4/5] python venv (.venv) with cv2/numpy"
+echo ">> [4/6] build vptr (persistent virtual pointer for gpu mode)"
+make -C "$REPO/tools/vptr"
+
+echo ">> [5/6] python venv (.venv) with cv2/numpy"
 cd "$REPO"
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install -q --upgrade pip
 .venv/bin/pip install -q numpy opencv-python-headless
 
-echo ">> [5/5] restore WC3 prefix into $PREFIX"
+echo ">> [6/6] restore WC3 prefix into $PREFIX"
 # WC3's own installer is interactive (GUI + CD key), so we restore a ready
 # prefix snapshot instead. The archive is win64 (matches the WoW64 build);
 # wine 11.11 upgrades it via wineboot on first launch. Idempotent: skip if WC3
