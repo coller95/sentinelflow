@@ -167,13 +167,19 @@ bridge is one L2 domain so `255.255.255.255` LAN-discovery broadcast floods to
 all → instances see each other's games (one hosts, rest join).
 
 ```
-sudo ./net.sh up sf1 11        # ns-sf1 @ 10.0.0.11
-sudo ./net.sh up sf2 12        # ns-sf2 @ 10.0.0.12
+./net.sh up sf1 11             # ns-sf1 @ 10.0.0.11
+./net.sh up sf2 12             # ns-sf2 @ 10.0.0.12
 SF_NAME=sf1 MODE=gpu ./launch.sh --netns   # runs the whole stack inside ns-sf1
 ```
 
-`--netns` re-execs launch.sh through `ip netns exec` then drops back to the
-user. **gpu mode only** for netns — Wayland sockets live in `XDG_RUNTIME_DIR`
+`net.sh` runs as a normal user and elevates each privileged op via `$SUDO`
+(default `sudo`; `SUDO= ./net.sh` if already root). `--netns` re-execs launch.sh
+through `sudo ip netns exec` then drops back to the user. Only `ip` + `sysctl`
+need root — a scoped drop-in makes it passwordless (so the agent can drive it):
+`/etc/sudoers.d/sentinelflow`:
+`ubuntu ALL=(root) NOPASSWD: /usr/sbin/ip, /usr/bin/ip, /usr/sbin/sysctl, /usr/bin/sysctl`
+
+**gpu mode only** for netns — Wayland sockets live in `XDG_RUNTIME_DIR`
 (filesystem, netns-agnostic); xvfb's X11 **abstract** sockets are per-netns and
 would break. If discovery fails, a host FORWARD policy may be filtering bridged
 frames — `net.sh` sets `bridge-nf-call-iptables=0` best-effort.
