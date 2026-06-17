@@ -15,6 +15,7 @@
 #   sf actions <name> [--watch] list the decisions available on the live page
 #   sf drive <name> [goal]     auto-navigate to a goal screen (default in_game)
 #   sf recon [host ho join jo] 2-instance LAN recon: host + join -> both in_game
+#   sf join  <name>            join a LAN game hosted by someone else
 #   sf view  <name>            live remote view (wayvnc)
 #   sf ls    <name>            print the instance's session env
 #   sf launch [env…]           low-level single launch (advanced; see lib/launch.sh)
@@ -34,6 +35,7 @@ case "$cmd" in
     ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     exec env SF_NAME="$name" "$ROOT/.venv/bin/python" "$LIB/drive.py" "$@" ;;
   recon)                 exec "$LIB/recon.sh" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,20p' "$0" | sed 's/^#\s\?//' ;;
+  join)                  exec "$LIB/join.sh" "$@" ;;
+  ""|-h|--help|help)     sed -n '5,21p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac
