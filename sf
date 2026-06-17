@@ -13,6 +13,7 @@
 #   sf key   <name> <k>        press a key
 #   sf phase <name> [--json]   detect the current screen
 #   sf actions <name> [--watch] list the decisions available on the live page
+#   sf drive <name> [goal]     auto-navigate to a goal screen (default in_game)
 #   sf view  <name>            live remote view (wayvnc)
 #   sf ls    <name>            print the instance's session env
 #   sf launch [env…]           low-level single launch (advanced; see lib/launch.sh)
@@ -27,6 +28,10 @@ case "$cmd" in
   shot|move|click|key|phase|actions|view|ls)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$LIB/control.sh" "$cmd" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,18p' "$0" | sed 's/^#\s\?//' ;;
+  drive)
+    name="${1:?usage: sf drive <name> [goal]}"; shift
+    ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    exec env SF_NAME="$name" "$ROOT/.venv/bin/python" "$LIB/drive.py" "$@" ;;
+  ""|-h|--help|help)     sed -n '5,19p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac

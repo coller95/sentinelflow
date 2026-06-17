@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""drive.py — phase-driven behaviour: navigate one instance to a goal screen.
+
+The driver is page-driven, not a hardcoded coordinate script (see CLAUDE.md):
+each loop it captures the live frame, derives the phase, and clicks the anchor
+that advances toward the goal — reading the click target off the frame, never a
+fixed coord. Screens that shift (menus/lobby) and the time-bounded survival
+state therefore can't desync it.
+
+Goal: HOST a game to reach `in_game` on a single instance (the Dark map's
+computer slot counts as the required opponent).
+
+    main_menu --[Local Area Network]--> lan --[Create Game]--> map_select
+              --[Create Game]--> lobby --[Start Game]--> loading --> in_game
+
+`dialog` (an error/confirm popup) is dismissed via btn_ok first, whatever screen
+it covers. `loading`/`unknown` are transient (mid-animation or the map loading
+screen) → wait and re-read. If a phase doesn't change after several tries the
+driver bails rather than clicking blindly forever.
+
+Capture/click go through control.sh (mode- and netns-aware); detection reuses
+detect.py in-process. Run via `sf drive <name>` (sets SF_NAME).
+
+    SF_NAME=sf1 drive.py [GOAL]      GOAL defaults to in_game
+"""
+import os, sys, time, subprocess
+import detect
+
+LIB = os.path.dirname(os.path.abspath(__file__))
+CONTROL = os.path.join(LIB, "control.sh")
+FRAME = f"/tmp/{os.environ.get('SF_NAME', 'sf')}-drive.png"
+
+# What to click to advance FROM each phase toward hosting. The value is an
+# anchor name; its live coordinates come from the frame, so nothing is hardcoded.
+ADVANCE = {
+    "main_menu":  "btn_local_area_network",
+    "lan":        "btn_create_game",
+    "map_select": "btn_create_game",
+    "lobby":      "btn_start_game",
+}
+# Seconds to wait after clicking out of a phase, before re-reading. Start Game
+# kicks off the map load (tens of seconds); the rest are quick transitions.
+SETTLE = {"lobby": 25.0}
+SETTLE_DEFAULT = 2.0
+
+WAIT_PHASES = {"loading", "unknown"}  # transient — wait, don't act
+MAX_STEPS = 40                        # hard cap on loop iterations
+STUCK_LIMIT = 6                       # same non-advancing phase N times → bail
+
+
+def control(*args):
+    subprocess.run([CONTROL, *args], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def read_phase():
+    control("shot", FRAME)
+    found = detect.find_anchors(FRAME)
+    phase, score = detect.derive_phase(found)
+    return phase, score, found
+
+
+def main(argv):
+    goal = argv[1] if len(argv) > 1 else "in_game"
+    last, stuck = None, 0
+
+    for step in range(1, MAX_STEPS + 1):
+        phase, score, found = read_phase()
+        print(f"[{step:02d}] {phase} ({score:.2f})", flush=True)
+
+        if phase == goal:
+            print(f"reached {goal}", flush=True)
+            return 0
+
+        # Stuck-detection: count consecutive identical phases that didn't move us
+        # on. A real load (loading/unknown) is allowed to dwell; an actionable
+        # phase that keeps recurring means our click isn't landing → bail.
+        if phase == last and phase not in WAIT_PHASES:
+            stuck += 1
+            if stuck >= STUCK_LIMIT:
+                print(f"!! stuck in {phase} ({stuck}x) — giving up", file=sys.stderr)
+                return 1
+        else:
+            stuck = 0
+        last = phase
+
+        if phase == "dialog":                 # popup over any screen — clear it first
+            a = found.get("btn_ok")
+            if a:
+                control("click", str(a["cx"]), str(a["cy"]))
+            time.sleep(SETTLE_DEFAULT)
+            continue
+
+        if phase in WAIT_PHASES:               # transient — let it settle
+            time.sleep(SETTLE_DEFAULT)
+            continue
+
+        target = ADVANCE.get(phase)
+        if not target:
+            print(f"!! no advance rule for {phase} — giving up", file=sys.stderr)
+            return 1
+        a = found.get(target)
+        if not a:                              # rule's button not on the frame yet
+            time.sleep(SETTLE_DEFAULT)
+            continue
+        control("click", str(a["cx"]), str(a["cy"]))
+        time.sleep(SETTLE.get(phase, SETTLE_DEFAULT))
+
+    print(f"!! exhausted {MAX_STEPS} steps without reaching {goal}", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
