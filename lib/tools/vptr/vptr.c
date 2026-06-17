@@ -38,6 +38,11 @@ int main(int argc, char **argv) {
     wl_registry_add_listener(reg, &reg_l, NULL);
     wl_display_roundtrip(dpy);
     if (!mgr) { fprintf(stderr, "no zwlr_virtual_pointer_manager_v1\n"); return 2; }
+    // NOTE: tried create_virtual_pointer_with_output (as wayvnc does) hoping the
+    // output binding would make clicks reach the in-game UI overlays — but it
+    // BROKE menu/world clicks (absolute-motion routing changed; LAN button stopped
+    // responding). Output-less works for menus + the in-game world; the overlay
+    // gap is not the output binding. Kept output-less.
     struct zwlr_virtual_pointer_v1 *p =
         zwlr_virtual_pointer_manager_v1_create_virtual_pointer(mgr, seat);
     wl_display_roundtrip(dpy);

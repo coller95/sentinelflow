@@ -183,27 +183,29 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   Enter, Tab, arrows; case-insensitive) to evdev and sends vkbd's `kc <code>`;
   single chars go the ASCII path. So `sf key sf1 F11` / `Escape` / `Up` work.
   (Earlier vkbd was ASCII-only — fixed.)
-- **⚠ In-game breaks vptr clicks for the rest of the instance's life (the big
-  open bug — cost a long debug).** Confirmed reproducible: clicks work in menus
-  (lan/lobby — the whole join + race-set is click-driven), but **once the
-  instance has been `in_game`, `vptr` clicks stop landing entirely** — in-game
-  overlays don't toggle (dead-on checkbox click = zero change), and after quitting
-  to the menu even a `main_menu` button click does nothing (the LAN/main-menu
-  clicks that worked pre-game now fail). **Keys are unaffected throughout**, and
-  the `vptr` process stays alive. So it's not a dead process — the pointer enters
-  a broken state in-game (almost certainly WC3's in-game pointer grab/constraint
-  for camera edge-scroll, not released cleanly) and absolute vptr events no longer
-  move the cursor. **Recovery: `sf down`/`up` resets it; an in-session pointer
-  recovery is unsolved.** Implication until fixed:
-  - **Drive in-game purely by KEYBOARD hotkeys** (proven: `F10`→`e`→`q`→`Esc`
-    quits a mission; `F11` toggles Allies; `l`/`a` etc. in menus). Avoid relying
-    on clicks once a game has started.
-  - **Share-unit-control (F11 → Share Units checkbox) couldn't be set** — no
-    hotkey for it and clicks are dead in-game. Blocked on the pointer bug (or the
-    Dark map may lock alliances); confirm on a human-driven host.
-  - Next real task: investigate the in-game pointer grab (Wayland pointer
-    constraint on the sway seat?) and find a recovery, OR inject clicks a
-    different way in-game.
+- **⚠ vptr clicks don't reach in-game UI OVERLAY panels (the open input gap —
+  cost a long debug).** Where `vptr` clicks land:
+  - **Menus (lan/lobby): ✓** — the whole join + race-set is click-driven.
+  - **In-game world + HUD: ✓** — a minimap click jumps the camera (no VNC needed).
+  - **In-game overlay panels (F9-F12, e.g. F11 Allies): ✗** — a dead-on click on
+    a checkbox (or the big Accept button) = zero change, at any size/speed.
+  Keyboard is unaffected everywhere (`F10`→`e`→`q`→`Esc` quits a mission; `F11`
+  toggles Allies). The overlay boxes toggled **only** when `wayvnc` was running
+  AND a real VNC pointer had **just moved** — i.e. a connected VNC client's input
+  reaches the overlay; our virtual pointer doesn't. A relative-motion nudge from
+  vptr did NOT replicate it.
+  - **Investigation (inconclusive):** wayvnc 0.7 uses the SAME
+    `zwlr_virtual_pointer_v1` protocol — but `create_virtual_pointer_with_output`
+    (output-bound). Tried binding our vptr to the output the same way → it BROKE
+    menu/world clicks (absolute-motion routing changed; LAN button stopped
+    responding) → reverted. So the output binding is NOT the difference; the
+    overlay-reaching is more likely wayvnc keeping a connected client's pointer
+    continuously present/active, which a one-shot vptr event doesn't.
+  - **Implication:** drive in-game by **keyboard hotkeys** (clicks only for the
+    world/HUD). Overlay actions with no hotkey — **share-unit-control** (F11 →
+    Share Units checkbox) — are **unsolved headless**: settable by a real VNC
+    client but not our vptr. Possible future paths: a scripted VNC client through
+    wayvnc, or figuring out what keeps wayvnc's pointer "real" to the overlay.
 - **LAN game list doesn't live-refresh.** A stale/empty list (or a select that
   errors "You must specify a game to join") needs a **bounce: Cancel to main
   menu, then re-enter LAN** (`l`) to repopulate. The join behaviour must do this
