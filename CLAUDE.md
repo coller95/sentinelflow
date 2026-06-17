@@ -112,6 +112,16 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
     socket name (auto-picks `wayland-N`), so resolve the name by asking a
     `swaymsg exec` child to echo its `$WAYLAND_DISPLAY`.
 
+  **Attended mode (`MODE=desktop`)** renders WC3 in a windowed wine virtual
+  desktop on the host's live GNOME `:0` (reachable from the detached agent shell:
+  `wayland-0` is a filesystem socket, Xwayland `:0` answers). A human drives it
+  with the real mouse/keyboard — for hosting/setup while headless bots join.
+  **GNOME-Wayland blocks headless capture/inject**, so it's visual-only: grim is
+  wlroots-only (mutter has no `wlr-screencopy`), root `XGetImage` returns black
+  (compositing), per-window `xwd` BadMatches (redirected), and GNOME Shell DBus
+  `ScreenshotArea` is `AccessDenied`. For programmatic capture+drive use
+  `MODE=gpu` (sway). Clean split: desktop = human host, gpu = bots.
+
   Earlier dead end kept for the record: **VirtualGL** — its faker rides
   `LD_PRELOAD`, scrubbed by wine's preloader before war3.exe; its headless EGL
   backend doesn't blit wine windows anyway (game runs, audio plays, window stays

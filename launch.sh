@@ -6,6 +6,9 @@
 #                         render node. Input via a persistent virtual pointer
 #                         (tools/vptr); capture via grim. This is the only path
 #                         that renders on the real GPU *and* lands clicks.
+#   MODE=desktop          attended: render on the host's live session (GNOME :0)
+#                         so a human controls it with the real mouse/keyboard
+#                         (hosting/setup). No synthetic input.
 #
 # Writes a session env file ($STATE) that control.sh sources to drive the game.
 #
@@ -224,11 +227,50 @@ EOF
   echo ">> [gpu] up: output=HEADLESS-1 res=$RES sway=$SWAY_PID vptr=$VPTR_PID vkbd=$VKBD_PID state=$STATE"
 }
 
+# =============================================================================
+# desktop mode — attended: render on the host's live session (GNOME :0) so a
+# human controls it with the real mouse/keyboard. Use for hosting/setup while
+# headless bots join. No Xvfb/sway/synthetic input.
+# =============================================================================
+launch_desktop() {
+  : "${DISP:=:0}"                 # the host's live Xwayland
+  ls "$XDG_RUNTIME_DIR/wayland-0" >/dev/null 2>&1 || echo ">> [desktop] warn: no host wayland-0 — is a desktop session running?" >&2
+  echo ">> [desktop] WC3 on $DISP (windowed $RES) — ATTENDED, you drive with the real mouse/keyboard"
+  # winewayland off -> a normal X window mutter manages (focus + clicks for free).
+  # A virtual desktop keeps it windowed (not grabbing the whole monitor).
+  # shellcheck disable=SC2086
+  DISPLAY="$DISP" "$WINE" explorer "/desktop=sf-$SF_NAME,$RES" "$WC3" $WC3_ARGS &
+
+  echo ">> [desktop] waiting for engine window (<=60s)"
+  local WID="" i wpid w wd
+  for i in $(seq 1 120); do
+    wpid=$(pgrep -f 'war3\.exe' | head -1 || true)
+    if [ -n "$wpid" ]; then
+      # the virtual-desktop window carries the render; take the biggest pid window.
+      for w in $(DISPLAY="$DISP" xdotool search --pid "$wpid" 2>/dev/null); do
+        wd=$(DISPLAY="$DISP" xdotool getwindowgeometry "$w" 2>/dev/null | grep -oP 'Geometry: \K[0-9]+' | head -1)
+        [ -n "$wd" ] && [ "$wd" -gt 100 ] && { WID="$w"; break; }
+      done
+    fi
+    [ -n "$WID" ] && break; sleep 0.5
+  done
+  [ -n "$WID" ] || { echo "!! engine window never appeared" >&2; exit 1; }
+
+  cat >"$STATE" <<EOF
+MODE=desktop
+RES=$RES
+DISPLAY=$DISP
+WID=$WID
+EOF
+  echo ">> [desktop] up: wid=$WID display=$DISP res=$RES — window is on your monitor"
+}
+
 # ---- dispatch ----------------------------------------------------------------
 case "$MODE" in
-  xvfb) launch_xvfb ;;
-  gpu)  launch_gpu ;;
-  *) echo "!! unknown MODE=$MODE (want xvfb|gpu)" >&2; exit 1 ;;
+  xvfb)    launch_xvfb ;;
+  gpu)     launch_gpu ;;
+  desktop) launch_desktop ;;
+  *) echo "!! unknown MODE=$MODE (want xvfb|gpu|desktop)" >&2; exit 1 ;;
 esac
 
 echo ">> supervising — Ctrl+C to tear down."

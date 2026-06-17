@@ -2,10 +2,12 @@
 # control.sh — screenshot the headless game and send input that actually lands.
 # Reads the session env written by launch.sh ($STATE) and drives the right
 # backend for the active MODE (see CLAUDE.md):
-#   gpu  : capture = grim (composited GPU frame); click = persistent vptr
-#          (absolute motion + button over the sway output). No X roundtrip.
-#   xvfb : capture = scrot; click = xdotool windowfocus+mousemove+click (a REAL
-#          XTEST event — raw XSendEvent is dropped by wine and misses).
+#   gpu     : capture = grim (composited GPU frame); click = persistent vptr
+#             (absolute motion + button over the sway output). No X roundtrip.
+#   xvfb    : capture = scrot; click = xdotool windowfocus+mousemove+click (a
+#             REAL XTEST event — raw XSendEvent is dropped by wine and misses).
+#   desktop : attended (human drives on the real monitor). Visual-only — GNOME
+#             blocks headless capture/inject; shot/move/click/key are no-ops.
 #
 # Coordinates are output/root pixels (the window fills the display at 0,0).
 # Re-derive dynamic positions from the live frame — never hardcode a position
@@ -39,6 +41,14 @@ shot() {
       # `import -window root` races the GL blit and can return a stale frame; scrot is reliable.
       DISPLAY="$DISPLAY" scrot -o "$out"
       ;;
+    desktop)
+      # GNOME-Wayland blocks headless capture: grim is wlroots-only, root
+      # XGetImage returns black (compositor), GNOME Shell DBus is AccessDenied.
+      # Attended mode is visual-only — watch it on the monitor; use MODE=gpu for
+      # programmatic capture.
+      echo "!! desktop is attended/visual-only — GNOME blocks headless capture (use MODE=gpu)" >&2
+      return 1
+      ;;
     *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
   esac
   echo "$out"
@@ -47,8 +57,9 @@ shot() {
 move() {
   local x="$1" y="$2"
   case "$MODE" in
-    gpu)  printf 'abs %d %d\n' "$x" "$y" > "$VPTR_FIFO" ;;
-    xvfb) DISPLAY="$DISPLAY" xdotool mousemove "$x" "$y" ;;
+    gpu)     printf 'abs %d %d\n' "$x" "$y" > "$VPTR_FIFO" ;;
+    xvfb)    DISPLAY="$DISPLAY" xdotool mousemove "$x" "$y" ;;
+    desktop) echo "!! desktop is attended — use the real mouse" >&2; return 1 ;;
     *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
   esac
 }
@@ -75,6 +86,7 @@ click() {
       sleep "${CLICK_SETTLE:-0.2}"   # let a frame register the hover before the press
       DISPLAY="$DISPLAY" xdotool click 1
       ;;
+    desktop) echo "!! desktop is attended — use the real mouse" >&2; return 1 ;;
     *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
   esac
 }
@@ -90,6 +102,7 @@ key() {
       DISPLAY="$DISPLAY" xdotool windowfocus --sync "$wid"
       DISPLAY="$DISPLAY" xdotool key "$k"
       ;;
+    desktop) echo "!! desktop is attended — use the real keyboard" >&2; return 1 ;;
     *) echo "!! unknown MODE=$MODE" >&2; return 1 ;;
   esac
 }
