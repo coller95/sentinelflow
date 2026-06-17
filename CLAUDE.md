@@ -17,7 +17,7 @@ confirmed (main ⇄ Options).
 
 - `MODE=xvfb` (default): software GL on Xvfb + twm; input via xdotool.
 - `MODE=gpu`: hardware GL via a headless **sway** on the GPU render node; input
-  via a persistent virtual pointer (`tools/vptr`); capture via **grim**.
+  via a persistent virtual pointer (`lib/tools/vptr`); capture via **grim**.
 
 Plan, in order:
 
@@ -26,16 +26,16 @@ Plan, in order:
 3. **Automate** (in progress) — phase detection + behaviour scripts, then the
    recon loop.
 
-Input on gpu mode: clicks via `tools/vptr`, keys via `tools/vkbd` (both
+Input on gpu mode: clicks via `lib/tools/vptr`, keys via `lib/tools/vkbd` (both
 persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
 
-**Detection is anchor-based** (`detect.py`, `control.sh phase`), not whole-screen
-classification. `assets/anchors/<name>.png` are small static crops of UI
+**Detection is anchor-based** (`lib/detect.py`, `sf phase`), not whole-screen
+classification. `lib/assets/anchors/<name>.png` are small static crops of UI
 elements (titles/button labels — never the animated background). detect.py
 searches each over the frame (resized to a canonical 800x600 = the standard
 render res; res-independent, coords scaled back to native) and reports which are
 present *and where* — so the
-driver gets a live click target, never a hardcoded coord (`detect.py FRAME
+driver gets a live click target, never a hardcoded coord (`lib/detect.py FRAME
 --anchor NAME` → `cx cy`). The **phase is derived** from which anchors are
 present (`PHASE_RULES`, ordered — specific screens first since buttons like
 `btn_create_game`/`btn_cancel` recur). Covered: `main_menu`, `lan`,
@@ -46,6 +46,21 @@ retries. `loading` stays `unknown` on purpose (brief + map-specific art; waiting
 is the right behaviour). `defeat` not yet captured. A plain 1-human game can't
 start ("must have an opponent") — reach `in_game` via two instances (host+join,
 below) or an AI slot.
+
+## Layout
+
+One exposed entrypoint at the repo root; all implementation hidden in `lib/`.
+
+- `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
+  (instance mgmt), `shot/move/click/key/phase/view/ls <name>` (drive an
+  instance), `launch` (low-level single). `sf help` lists them.
+- `lib/` — `bootstrap.sh`, `launch.sh`, `control.sh`, `net.sh`, `prefix.sh`,
+  `instance.sh`, `lib/detect.py`, `lib/assets/anchors/`, `tools/{vptr,vkbd}`. Scripts
+  resolve siblings via `LIB` (own dir) and the repo root via `ROOT` (for
+  `.venv`, `war3-prefix.tar.zst`).
+- Root also holds `war3-prefix.tar.zst` (golden snapshot) and `.venv` (cv2).
+
+Call sub-scripts directly (`lib/net.sh …`) only for debugging; normal use is `sf`.
 
 ## Environment facts (each cost real debugging — keep)
 
@@ -98,9 +113,9 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
     (same symptom as the Xvfb no-WM case, different cause). Transient injectors
     all fail: `wlrctl` makes a fresh pointer per call (position doesn't persist),
     `swaymsg seat … cursor` needs a pointer that isn't there. Fix: hold one
-    `zwlr_virtual_pointer` open for the whole session (`tools/vptr`, fed via a
+    `zwlr_virtual_pointer` open for the whole session (`lib/tools/vptr`, fed via a
     FIFO) → seat caps gain pointer → cursor registers over the war3 window →
-    clicks land. Keyboard is the same pattern: `tools/vkbd` holds a persistent
+    clicks land. Keyboard is the same pattern: `lib/tools/vkbd` holds a persistent
     `zwp_virtual_keyboard`, but it must **upload an xkb keymap once** before any
     key event (built via libxkbcommon); `key()` takes Linux **evdev** keycodes,
     not X. Hotkeys then land (seat caps become pointer+keyboard).
@@ -138,7 +153,7 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 
 - **Menu buttons have keyboard hotkeys** (the underlined letter) — often more
   robust than a pixel click. Confirmed: `l` opens Local Area Network, `a`
-  triggers Cancel. Prefer hotkeys where one exists (`control.sh key <c>`).
+  triggers Cancel. Prefer hotkeys where one exists (`sf key <name> <c>`).
 - **Lobby dropdowns auto-close ~1s after opening.** Open-and-select must be one
   uninterrupted action — no process/tool-call boundary between the two clicks, or
   the popup closes and the second click hits nothing.
@@ -148,16 +163,18 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 
 ## Multi-instance (netns)
 
-`instance.sh` bootstraps one instance as a unit (prefix copy + netns + launch):
+`sf` (root entrypoint) → `lib/instance.sh` bootstraps one instance as a unit
+(prefix copy + netns + launch):
 ```
-./instance.sh up sf1 11        # provision + launch (gpu, netns); drive: SF_NAME=sf1 ./control.sh ...
-./instance.sh down sf1         # stop stack + remove netns (keeps prefix)
-./instance.sh destroy sf1      # down + delete prefix
-./instance.sh list
+./sf up sf1 11          # provision + launch (gpu, netns); drive: ./sf phase sf1
+./sf down sf1           # stop stack + remove netns (keeps prefix)
+./sf destroy sf1        # down + delete prefix
+./sf list
 ```
 Teardown kills by `ip netns pids ns-<name>` — robust vs the sudo/netns re-exec
 chain that masks process patterns (plain pkill leaves straggler sways). The
-underlying pieces (`prefix.sh`, `net.sh`, `launch.sh --netns`) compose below.
+underlying pieces (`lib/prefix.sh`, `lib/net.sh`, `lib/launch.sh --netns`)
+compose below.
 
 Many headless instances on one host: compute already isolates by `SF_NAME`
 (own sway, `wayland-N`, Xwayland `:N`, state file; GPU render node is shared
@@ -216,6 +233,6 @@ FORWARD policy may be filtering bridged frames — `net.sh` sets
   (`user.reg`: `"reswidth"=dword:00000320` 800, `"resheight"=dword:00000258`
   600), not a War3Preferences.txt. The sway output `RES` must match it or WC3
   renders smaller than the output (black margins) / stretched. Anchors are
-  captured at 800×600 (`detect.py` `CANON`); change res → recapture anchors (or
+  captured at 800×600 (`lib/detect.py` `CANON`); change res → recapture anchors (or
   rely on the canonical resize, but small-text titles degrade across a scale).
 - Commits go through PRs (squash-merged to `main`).

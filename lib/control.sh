@@ -23,7 +23,8 @@
 #   ./control.sh ls                   print the resolved session env
 set -euo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$LIB")"
 : "${SF_NAME:=sf}"
 STATE_DIR="${SF_STATE_DIR:-$HOME/.local/state/sentinelflow}"
 STATE="$STATE_DIR/$SF_NAME.env"
@@ -112,7 +113,7 @@ phase() {
   # always capture to a temp frame; pass any flags (--json, --anchor NAME) through.
   local f="/tmp/$SF_NAME-phase.png"
   shot "$f" >/dev/null
-  "$REPO/.venv/bin/python" "$REPO/detect.py" "$f" "$@"
+  "$ROOT/.venv/bin/python" "$LIB/detect.py" "$f" "$@"
 }
 
 # Live remote view via wayvnc (wlroots screencopy + virtual input — watch AND

@@ -21,8 +21,9 @@ WINE_INSTALL="${WINE_INSTALL:-/opt/wine}"
 BUILD_DIR="${BUILD_DIR:-/tmp/wine-build}"
 JOBS="${JOBS:-$(nproc)}"
 PREFIX="${PREFIX:-$HOME/.wine}"
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WC3_ARCHIVE="${WC3_ARCHIVE:-$REPO/war3-prefix.tar.zst}"
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(dirname "$LIB")"
+WC3_ARCHIVE="${WC3_ARCHIVE:-$ROOT/war3-prefix.tar.zst}"
 
 # ---- distro / package manager ------------------------------------------------
 if   command -v apt-get >/dev/null; then PM=apt
@@ -90,11 +91,11 @@ else
 fi
 
 echo ">> [4/6] build vptr + vkbd (persistent virtual pointer/keyboard for gpu mode)"
-make -C "$REPO/tools/vptr"
-make -C "$REPO/tools/vkbd"
+make -C "$LIB/tools/vptr"
+make -C "$LIB/tools/vkbd"
 
 echo ">> [5/6] python venv (.venv) with cv2/numpy"
-cd "$REPO"
+cd "$ROOT"
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install -q --upgrade pip
 .venv/bin/pip install -q numpy opencv-python-headless

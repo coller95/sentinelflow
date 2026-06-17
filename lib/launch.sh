@@ -43,7 +43,7 @@ if [ "$MODE" = xvfb ]; then : "${WC3_ARGS:=-opengl}"; else : "${WC3_ARGS=}"; fi
 WIN_TITLE='Warcraft III'
 W="${RES%x*}"; H="${RES#*x}"
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${SF_STATE_DIR:-$HOME/.local/state/sentinelflow}"
 STATE="$STATE_DIR/$SF_NAME.env"
 mkdir -p "$STATE_DIR"
@@ -64,7 +64,7 @@ if [ -n "$NETNS" ] && [ "${SF_IN_NETNS:-0}" != 1 ]; then
     env SF_IN_NETNS=1 HOME="$HOME" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
         MODE="$MODE" RES="$RES" SF_NAME="$SF_NAME" PREFIX="$PREFIX" DRM_NODE="$DRM_NODE" \
         WINE="$WINE" WINEDLLOVERRIDES="$WINEDLLOVERRIDES" \
-        "$REPO/launch.sh"
+        "$LIB/launch.sh"
 fi
 
 # ---- per-mode teardown -------------------------------------------------------
@@ -138,9 +138,9 @@ EOF
 # =============================================================================
 launch_gpu() {
   [ -e "$DRM_NODE" ] || { echo "!! no render node $DRM_NODE" >&2; exit 1; }
-  local VPTR="$REPO/tools/vptr/vptr" VKBD="$REPO/tools/vkbd/vkbd"
-  [ -x "$VPTR" ] || { echo ">> [gpu] building vptr"; make -C "$REPO/tools/vptr" >/dev/null; }
-  [ -x "$VKBD" ] || { echo ">> [gpu] building vkbd"; make -C "$REPO/tools/vkbd" >/dev/null; }
+  local VPTR="$LIB/tools/vptr/vptr" VKBD="$LIB/tools/vkbd/vkbd"
+  [ -x "$VPTR" ] || { echo ">> [gpu] building vptr"; make -C "$LIB/tools/vptr" >/dev/null; }
+  [ -x "$VKBD" ] || { echo ">> [gpu] building vkbd"; make -C "$LIB/tools/vkbd" >/dev/null; }
 
   # Headless sway: GL renderer on the GPU render node (no DRM-master conflict
   # with a desktop session), one output sized to the game res, no chrome.

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# sf — SentinelFlow entrypoint. The single exposed command; all implementation
+# lives in lib/. (See CLAUDE.md.)
+#
+#   sf bootstrap               one-time host setup (build wine, deps, golden)
+#   sf up <name> <octet>       create + launch an instance (gpu, netns)
+#   sf down <name>             stop an instance (keeps its prefix)
+#   sf destroy <name>          stop + delete its prefix
+#   sf list                    list instances
+#   sf shot  <name> [out.png]  screenshot the instance
+#   sf move  <name> <x> <y>    move the pointer
+#   sf click <name> <x> <y>    click
+#   sf key   <name> <k>        press a key
+#   sf phase <name> [--json]   detect the current screen
+#   sf view  <name>            live remote view (wayvnc)
+#   sf ls    <name>            print the instance's session env
+#   sf launch [env…]           low-level single launch (advanced; see lib/launch.sh)
+set -euo pipefail
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  bootstrap)             exec "$LIB/bootstrap.sh" "$@" ;;
+  up|down|destroy|list)  exec "$LIB/instance.sh" "$cmd" "$@" ;;
+  launch)                exec "$LIB/launch.sh" "$@" ;;
+  shot|move|click|key|phase|view|ls)
+    name="${1:?usage: sf $cmd <name> ...}"; shift
+    exec env SF_NAME="$name" "$LIB/control.sh" "$cmd" "$@" ;;
+  ""|-h|--help|help)     sed -n '5,17p' "$0" | sed 's/^#\s\?//' ;;
+  *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
+esac

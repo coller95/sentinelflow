@@ -13,7 +13,7 @@
 # Env: MODE (default gpu), plus launch.sh's (RES, DRM_NODE, ...).
 set -euo pipefail
 
-REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR="${SF_STATE_DIR:-$HOME/.local/state/sentinelflow}"
 PREFIX_ROOT="${SF_PREFIX_DIR:-$HOME/.local/share/sentinelflow/prefixes}"
 : "${MODE:=gpu}"
@@ -22,13 +22,13 @@ SUDO="${SUDO-sudo}"
 up() {
   local name="${1:?name}" octet="${2:?octet}" prefix
   mkdir -p "$STATE_DIR"
-  prefix="$("$REPO/prefix.sh" up "$name")"      # idempotent full copy of golden
-  "$REPO/net.sh" up "$name" "$octet"            # idempotent netns + bridge
+  prefix="$("$LIB/prefix.sh" up "$name")"      # idempotent full copy of golden
+  "$LIB/net.sh" up "$name" "$octet"            # idempotent netns + bridge
   echo ">> launching $name (mode=$MODE)"
   # Detached supervisor: nohup survives this shell; --netns re-execs into ns-<name>
   # (passwordless ip). Children are cleaned by launch.sh's trap on teardown.
   PREFIX="$prefix" SF_NAME="$name" MODE="$MODE" \
-    nohup "$REPO/launch.sh" --netns >"$STATE_DIR/$name.launch.log" 2>&1 &
+    nohup "$LIB/launch.sh" --netns >"$STATE_DIR/$name.launch.log" 2>&1 &
   disown
   echo ">> $name up — log: $STATE_DIR/$name.launch.log"
   echo "   drive: SF_NAME=$name ./control.sh phase"
@@ -43,8 +43,8 @@ down() {
     sleep 1
     for p in $($SUDO ip netns pids "$ns" 2>/dev/null); do kill -9 "$p" 2>/dev/null || true; done
   fi
-  WINEPREFIX="$("$REPO/prefix.sh" path "$name")" wineserver -k 2>/dev/null || true
-  "$REPO/net.sh" down "$name"
+  WINEPREFIX="$("$LIB/prefix.sh" path "$name")" wineserver -k 2>/dev/null || true
+  "$LIB/net.sh" down "$name"
   rm -f "$STATE_DIR/$name.env" "$STATE_DIR/$name.launch.log"
   echo ">> $name down"
 }
@@ -52,7 +52,7 @@ down() {
 destroy() {
   local name="${1:?name}"
   down "$name"
-  "$REPO/prefix.sh" down "$name"
+  "$LIB/prefix.sh" down "$name"
   echo ">> $name destroyed"
 }
 

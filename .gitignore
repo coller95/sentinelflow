@@ -22,10 +22,10 @@ tmp/
 *.log
 
 # wayland tool build artifacts (vptr/vkbd: scanner-generated glue + binaries)
-tools/vptr/vptr
-tools/vkbd/vkbd
-tools/*/*-protocol.c
-tools/*/*-client-protocol.h
+lib/tools/vptr/vptr
+lib/tools/vkbd/vkbd
+lib/tools/*/*-protocol.c
+lib/tools/*/*-client-protocol.h
 
 # WC3 prefix snapshots / large game archives (never commit)
 war3-prefix/
