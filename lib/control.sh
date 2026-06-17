@@ -93,10 +93,31 @@ click() {
   esac
 }
 
+# Map a named key to its Linux evdev keycode (case-insensitive); echo nothing
+# for anything that isn't a recognised name, so a single char falls through to
+# the ASCII path. WC3 leans on these (F9-F12 menus, Esc, arrows) and vkbd's
+# ASCII map can't reach them — `sf key F11` would otherwise send the chars F,1,1.
+evdev_name() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    f1) echo 59;; f2) echo 60;; f3) echo 61;; f4) echo 62;;
+    f5) echo 63;; f6) echo 64;; f7) echo 65;; f8) echo 66;;
+    f9) echo 67;; f10) echo 68;; f11) echo 87;; f12) echo 88;;
+    esc|escape) echo 1;; enter|return) echo 28;; tab) echo 15;;
+    space) echo 57;; backspace|bksp) echo 14;; delete|del) echo 111;;
+    up) echo 103;; down) echo 108;; left) echo 105;; right) echo 106;;
+    *) echo "";;
+  esac
+}
+
 key() {
-  local k="$1"   # a single character (e.g. l, a). xvfb also accepts xdotool key names.
+  local k="$1"   # a single char (l, a) OR a key name (F11, Esc, Up). xvfb also takes xdotool names.
+  local code; code="$(evdev_name "$k")"
   case "$MODE" in
-    gpu)  printf 'key %s\n' "${k:0:1}" > "$VKBD_FIFO" ;;
+    gpu)
+      # Named key -> raw evdev (vkbd 'kc'); otherwise the single ASCII char.
+      if [ -n "$code" ]; then printf 'kc %s\n' "$code" > "$VKBD_FIFO"
+      else printf 'key %s\n' "${k:0:1}" > "$VKBD_FIFO"; fi
+      ;;
     xvfb)
       local wid
       wid=$(DISPLAY="$DISPLAY" xdotool search --name "Warcraft III" 2>/dev/null | tail -1)
