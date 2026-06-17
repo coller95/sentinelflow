@@ -132,6 +132,30 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   gets wiped within ~1 min, dropping back through lobby to the menu. Act fast and
   re-confirm the phase before each in-game action.
 
+## Multi-instance (netns)
+
+Many headless instances on one host: compute already isolates by `SF_NAME`
+(own sway, `wayland-N`, Xwayland `:N`, state file; GPU render node is shared
+fine). The one collision is the **network** — WC3 LAN binds **udp/6112**, so a
+second instance can't host on the same host network.
+
+`net.sh` fixes it: a Linux **bridge** (`br-sf`, 10.0.0.0/24) plus one **netns
+per instance** (veth into the bridge). Each netns has its own 6112, but the
+bridge is one L2 domain so `255.255.255.255` LAN-discovery broadcast floods to
+all → instances see each other's games (one hosts, rest join).
+
+```
+sudo ./net.sh up sf1 11        # ns-sf1 @ 10.0.0.11
+sudo ./net.sh up sf2 12        # ns-sf2 @ 10.0.0.12
+SF_NAME=sf1 MODE=gpu ./launch.sh --netns   # runs the whole stack inside ns-sf1
+```
+
+`--netns` re-execs launch.sh through `ip netns exec` then drops back to the
+user. **gpu mode only** for netns — Wayland sockets live in `XDG_RUNTIME_DIR`
+(filesystem, netns-agnostic); xvfb's X11 **abstract** sockets are per-netns and
+would break. If discovery fails, a host FORWARD policy may be filtering bridged
+frames — `net.sh` sets `bridge-nf-call-iptables=0` best-effort.
+
 ## Conventions
 
 - `set -euo pipefail` in every shell script. Make coordinates env-overridable

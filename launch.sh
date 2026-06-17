@@ -47,6 +47,20 @@ mkdir -p "$STATE_DIR"
 : "${WINEDLLOVERRIDES:=winewayland.drv=d}"
 export WINEDLLOVERRIDES WINEPREFIX="$PREFIX"
 
+# --netns[=name]: run the whole stack inside ns-<name> (own udp/6112, shared LAN
+# via net.sh's bridge). Re-exec through `ip netns exec` (root) then drop back to
+# this user. gpu mode is netns-clean (Wayland sockets live in XDG_RUNTIME_DIR).
+NETNS=""
+for a in "$@"; do case "$a" in --netns) NETNS="$SF_NAME" ;; --netns=*) NETNS="${a#*=}" ;; esac; done
+if [ -n "$NETNS" ] && [ "${SF_IN_NETNS:-0}" != 1 ]; then
+  echo ">> re-exec into ns-$NETNS (own network namespace)"
+  exec sudo ip netns exec "ns-$NETNS" runuser -u "$(id -un)" -- \
+    env SF_IN_NETNS=1 HOME="$HOME" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+        MODE="$MODE" RES="$RES" SF_NAME="$SF_NAME" PREFIX="$PREFIX" DRM_NODE="$DRM_NODE" \
+        WINE="$WINE" WINEDLLOVERRIDES="$WINEDLLOVERRIDES" \
+        "$REPO/launch.sh"
+fi
+
 # ---- per-mode teardown -------------------------------------------------------
 XVFB_PID=""; TWM_PID=""; TWMRC=""           # xvfb mode
 SWAY_PID=""; VPTR_PID=""; VPTR_FIFO=""; VKBD_PID=""; VKBD_FIFO=""; SWAYCFG=""   # gpu mode
