@@ -41,10 +41,10 @@ present (`PHASE_RULES`, ordered — specific screens first since buttons like
 `btn_create_game`/`btn_cancel` recur). Covered: `main_menu`, `lan`,
 `map_select`, `lobby`, `dialog` (error/confirm popup — check first, dismiss via
 `btn_ok`), `in_game` (the `hud_menubar` Quests/Menu/Allies/Chat strip —
-map-independent). ⚠ **Render res moved to 640×480** (`CANON=(640,480)`) but the
-committed anchors were captured at 800×600 — small-text titles fail at 640, so
-detection is unreliable until anchors are **recaptured at 640×480** (the one
-deferred task). Transition frames (mid-animation) read `unknown` → driver
+map-independent). **Render res is 640×480** (`CANON=(640,480)`) and all anchors
+are now captured at 640×480 — every phase detects ≥0.99 (`btn_ok` is a tight
+crop of the "OK" glyphs only; a looser crop matched any blue button and made
+every screen read `dialog`). Transition frames (mid-animation) read `unknown` → driver
 retries. `loading` stays `unknown` on purpose (brief + map-specific art; waiting
 is the right behaviour). `defeat` not yet captured. A plain 1-human game can't
 start ("must have an opponent") — reach `in_game` via two instances (host+join,
@@ -157,6 +157,18 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 - **Menu buttons have keyboard hotkeys** (the underlined letter) — often more
   robust than a pixel click. Confirmed: `l` opens Local Area Network, `a`
   triggers Cancel. Prefer hotkeys where one exists (`sf key <name> <c>`).
+- **`vkbd`/`sf key` only sends ASCII** (letters, digits, enter, space, ESC-char)
+  — `evdev_for()` has no F-key mapping, so `sf key F10` sends the chars `F 1 0`,
+  not the F10 key. In-game HUD hotkeys (Quests F9 / Menu F10 / Allies F11 / Chat
+  F12) and Escape are therefore **unreachable by key — click them** (the
+  `hud_menubar` strip gives live coords). Add F-keys to `vkbd.c` if needed.
+- **LAN game list doesn't live-refresh.** A stale/empty list (or a select that
+  errors "You must specify a game to join") needs a **bounce: Cancel to main
+  menu, then re-enter LAN** (`l`) to repopulate. The join behaviour must do this
+  before selecting a host.
+- **Per-page action set = the anchors `detect.py --json` reports.** Each present
+  anchor is a clickable button with live `cx cy`, so the behaviour layer reads
+  the move-set off the live frame and picks — no hardcoded phase→coord table.
 - **Lobby dropdowns auto-close ~1s after opening.** Open-and-select must be one
   uninterrupted action — no process/tool-call boundary between the two clicks, or
   the popup closes and the second click hits nothing.
