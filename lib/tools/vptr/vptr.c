@@ -3,6 +3,9 @@
 // pointer capability and the focused surface keeps stable pointer focus.
 // Reads commands on stdin:
 //   abs X Y     absolute motion to X,Y (within EXTENT, default 1024x768)
+//   rel DX DY   relative motion by DX,DY (what a physical mouse sends — WC3's
+//               in-game UI overlays only register a click after a recent
+//               RELATIVE motion; absolute alone doesn't "wake" the seat pointer)
 //   btn         left press + release (a full click)
 //   down / up   left press / release separately
 //   q           quit
@@ -46,6 +49,9 @@ int main(int argc, char **argv) {
         int x, y;
         if (sscanf(line, "abs %d %d", &x, &y) == 2) {
             zwlr_virtual_pointer_v1_motion_absolute(p, t++, x, y, EW, EH);
+            zwlr_virtual_pointer_v1_frame(p);
+        } else if (sscanf(line, "rel %d %d", &x, &y) == 2) {
+            zwlr_virtual_pointer_v1_motion(p, t++, wl_fixed_from_int(x), wl_fixed_from_int(y));
             zwlr_virtual_pointer_v1_frame(p);
         } else if (!strncmp(line, "btn", 3)) {
             zwlr_virtual_pointer_v1_button(p, t++, BTN_LEFT, 1);
