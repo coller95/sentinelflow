@@ -70,12 +70,16 @@ click() {
   local x="$1" y="$2"
   case "$MODE" in
     gpu)
-      # The engine registers a click only if the button lands on an ALREADY
-      # hovered widget — abs+btn in one batch is dropped. Position, let a render
-      # frame process the hover, then fire. (CLICK_SETTLE overridable.)
+      # WC3 is picky about clicks: it registers one only if the button lands on
+      # an ALREADY hovered widget, and a zero-duration press (instant
+      # press+release) can be dropped — especially in-game. So make it human-like:
+      # move, let a render frame process the hover (CLICK_SETTLE), press, HOLD
+      # (CLICK_HOLD), then release. All timings overridable.
       printf 'abs %d %d\n' "$x" "$y" > "$VPTR_FIFO"
       sleep "${CLICK_SETTLE:-0.2}"
-      printf 'btn\n' > "$VPTR_FIFO"
+      printf 'down\n' > "$VPTR_FIFO"
+      sleep "${CLICK_HOLD:-0.09}"
+      printf 'up\n' > "$VPTR_FIFO"
       ;;
     xvfb)
       # The engine window id changes across menu transitions, so the WID from
