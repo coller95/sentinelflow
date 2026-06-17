@@ -1,59 +1,96 @@
 #!/usr/bin/env python3
-"""detect.py — classify the current game phase from a screenshot.
+"""detect.py — anchor-based UI detection for the headless WC3 driver.
 
-Each assets/phases/<name>.png is a small, static, phase-unique crop (a title or
-button label — never the animated menu background). The frame is resized to a
-canonical 1024x768 (4:3, res-independent) and every reference is searched across
-it (TM_CCOEFF_NORMED, best location). Highest score wins if it clears
-THRESHOLD, else "unknown".
+Each assets/anchors/<name>.png is a small, static, distinctive crop of a UI
+element (a title or button label — never the animated background). We search
+every anchor across the frame (TM_CCOEFF_NORMED) and report which ones are
+present and *where* (the match centre), so the driver gets both the situation
+and a live click target — no hardcoded coordinates.
+
+The current phase is *derived* from which anchors are present (PHASE_RULES),
+since one anchor (e.g. btn_create_game) can appear on several screens.
+
+Matching is done in a canonical 1024x768 space (res-independent); reported
+coordinates are scaled back to the frame's native resolution for clicking.
 
 Usage:
-    detect.py <frame.png>            -> "<phase> <score>"
-    detect.py <frame.png> --json     -> {"phase":..., "score":..., "scores":{...}}
-
-Add a phase: drop a small distinctive crop (from a 1024x768 frame) at
-assets/phases/<name>.png.
+    detect.py <frame.png>                 -> "<phase> <score>"
+    detect.py <frame.png> --json          -> {phase, score, anchors:{name:{...}}}
+    detect.py <frame.png> --anchor NAME   -> "<cx> <cy>"  (exit 2 if absent)
 """
 import sys, os, json, glob
 import cv2
 
 CANON = (1024, 768)
-THRESHOLD = 0.70                     # below this -> unknown
-REFDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "phases")
+THRESHOLD = 0.70
+ANCHORDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "anchors")
+
+# First phase whose listed anchors are ALL present wins. Order matters: put the
+# more specific screen first when anchors overlap (map_select shares buttons
+# with lan, so its unique title is checked first).
+PHASE_RULES = [
+    ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first
+    ("lobby",      ["btn_start_game"]),
+    ("map_select", ["title_create_settings"]),
+    ("lan",        ["title_lan"]),
+    ("main_menu",  ["btn_single_player"]),
+]
 
 
-def load_refs():
-    refs = {}
-    for p in sorted(glob.glob(os.path.join(REFDIR, "*.png"))):
-        name = os.path.splitext(os.path.basename(p))[0]
-        refs[name] = cv2.imread(p)
-    return refs
+def load_anchors():
+    out = {}
+    for p in sorted(glob.glob(os.path.join(ANCHORDIR, "*.png"))):
+        out[os.path.splitext(os.path.basename(p))[0]] = cv2.imread(p)
+    return out
 
 
-def detect(frame_path, refs=None):
-    refs = refs if refs is not None else load_refs()
+def find_anchors(frame_path, anchors=None, threshold=THRESHOLD):
+    """Return {name: {score, cx, cy, w, h}} for anchors present, native coords."""
+    anchors = anchors if anchors is not None else load_anchors()
     frame = cv2.imread(frame_path)
     if frame is None:
         raise SystemExit(f"!! cannot read frame {frame_path}")
-    frame = cv2.resize(frame, CANON)
-    scores = {}
-    for name, ref in refs.items():
-        # template (ref) is smaller than the frame -> search, take the best peak.
-        scores[name] = float(cv2.matchTemplate(frame, ref, cv2.TM_CCOEFF_NORMED).max())
-    if not scores:
-        return "unknown", 0.0, scores
-    best = max(scores, key=scores.get)
-    phase = best if scores[best] >= THRESHOLD else "unknown"
-    return phase, scores[best], scores
+    H, W = frame.shape[:2]
+    sx, sy = W / CANON[0], H / CANON[1]          # canonical -> native scale
+    canon = cv2.resize(frame, CANON)
+    found = {}
+    for name, ref in anchors.items():
+        h, w = ref.shape[:2]
+        res = cv2.matchTemplate(canon, ref, cv2.TM_CCOEFF_NORMED)
+        _, score, _, loc = cv2.minMaxLoc(res)
+        if score >= threshold:
+            cx = (loc[0] + w / 2) * sx
+            cy = (loc[1] + h / 2) * sy
+            found[name] = {"score": round(float(score), 4),
+                           "cx": int(round(cx)), "cy": int(round(cy)),
+                           "w": int(w * sx), "h": int(h * sy)}
+    return found
+
+
+def derive_phase(found):
+    for phase, need in PHASE_RULES:
+        if all(n in found for n in need):
+            return phase, min(found[n]["score"] for n in need)
+    return "unknown", 0.0
 
 
 def main(argv):
     if len(argv) < 2:
-        raise SystemExit("usage: detect.py <frame.png> [--json]")
-    phase, score, scores = detect(argv[1])
+        raise SystemExit("usage: detect.py <frame.png> [--json | --anchor NAME]")
+    found = find_anchors(argv[1])
+
+    if "--anchor" in argv:
+        name = argv[argv.index("--anchor") + 1]
+        a = found.get(name)
+        if not a:
+            print(f"!! anchor {name} not present", file=sys.stderr)
+            raise SystemExit(2)
+        print(f"{a['cx']} {a['cy']}")
+        return
+
+    phase, score = derive_phase(found)
     if "--json" in argv:
-        print(json.dumps({"phase": phase, "score": round(score, 4),
-                          "scores": {k: round(v, 4) for k, v in scores.items()}}))
+        print(json.dumps({"phase": phase, "score": round(score, 4), "anchors": found}))
     else:
         print(f"{phase} {score:.4f}")
 

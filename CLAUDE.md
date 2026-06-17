@@ -29,12 +29,19 @@ Plan, in order:
 Input on gpu mode: clicks via `tools/vptr`, keys via `tools/vkbd` (both
 persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
 
-**Phase detection** (`detect.py`, `control.sh phase`): template-match small
-static crops in `assets/phases/<phase>.png` against the frame (resized to a
-canonical 1024x768; res-independent). Covered so far: `main_menu`, `lan`,
-`map_select`. Transition frames (mid-animation, e.g. menu buttons not yet drawn)
-read as `unknown` — the driver should retry, not act. Capture in-game phases
-(`lobby`/`loading`/`in_game`/`defeat`) when behaviour scripts drive there.
+**Detection is anchor-based** (`detect.py`, `control.sh phase`), not whole-screen
+classification. `assets/anchors/<name>.png` are small static crops of UI
+elements (titles/button labels — never the animated background). detect.py
+searches each over the frame (resized to canonical 1024x768; res-independent,
+coords scaled back to native) and reports which are present *and where* — so the
+driver gets a live click target, never a hardcoded coord (`detect.py FRAME
+--anchor NAME` → `cx cy`). The **phase is derived** from which anchors are
+present (`PHASE_RULES`, ordered — specific screens first since buttons like
+`btn_create_game`/`btn_cancel` recur). Covered: `main_menu`, `lan`,
+`map_select`, `lobby`, `dialog` (error/confirm popup — check first, dismiss via
+`btn_ok`). Transition frames (mid-animation) read `unknown` → driver retries.
+`loading`/`in_game`/`defeat` need a solo-startable map (the Dark map, or an AI
+opponent in the lobby — a plain 1-human game errors "must have an opponent").
 
 ## Environment facts (each cost real debugging — keep)
 
