@@ -39,9 +39,12 @@ driver gets a live click target, never a hardcoded coord (`detect.py FRAME
 present (`PHASE_RULES`, ordered — specific screens first since buttons like
 `btn_create_game`/`btn_cancel` recur). Covered: `main_menu`, `lan`,
 `map_select`, `lobby`, `dialog` (error/confirm popup — check first, dismiss via
-`btn_ok`). Transition frames (mid-animation) read `unknown` → driver retries.
-`loading`/`in_game`/`defeat` need a solo-startable map (the Dark map, or an AI
-opponent in the lobby — a plain 1-human game errors "must have an opponent").
+`btn_ok`), `in_game` (the `hud_menubar` Quests/Menu/Allies/Chat strip —
+map-independent). Transition frames (mid-animation) read `unknown` → driver
+retries. `loading` stays `unknown` on purpose (brief + map-specific art; waiting
+is the right behaviour). `defeat` not yet captured. A plain 1-human game can't
+start ("must have an opponent") — reach `in_game` via two instances (host+join,
+below) or an AI slot.
 
 ## Environment facts (each cost real debugging — keep)
 
@@ -181,8 +184,16 @@ need root — a scoped drop-in makes it passwordless (so the agent can drive it)
 
 **gpu mode only** for netns — Wayland sockets live in `XDG_RUNTIME_DIR`
 (filesystem, netns-agnostic); xvfb's X11 **abstract** sockets are per-netns and
-would break. If discovery fails, a host FORWARD policy may be filtering bridged
-frames — `net.sh` sets `bridge-nf-call-iptables=0` best-effort.
+would break.
+
+**LAN discovery needs a limited-broadcast route.** WC3 announces/searches to
+`255.255.255.255:6112`, which has **no route** in a fresh netns (only the /24) →
+packets never egress and instances can't see each other. `net.sh` adds
+`ip route replace 255.255.255.255 dev eth0` per namespace. (Verified: two netns
+instances, sf1 hosts → sf2 sees "Local Game" in the list → joins → host Starts →
+both load → both `in_game` on the Dark map.) If discovery still fails, a host
+FORWARD policy may be filtering bridged frames — `net.sh` sets
+`bridge-nf-call-iptables=0` best-effort.
 
 ## Conventions
 

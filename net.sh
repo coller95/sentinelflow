@@ -50,6 +50,10 @@ up() {
   $SUDO ip netns exec "$ns" ip addr flush dev eth0 2>/dev/null || true
   $SUDO ip netns exec "$ns" ip addr add "$SUBNET.$octet/24" broadcast "$SUBNET.255" dev eth0
   $SUDO ip netns exec "$ns" ip link set eth0 up
+  # WC3 LAN discovery sends to the LIMITED broadcast 255.255.255.255, which has
+  # no route in a fresh netns (only the /24) — without this the announce/search
+  # packets never egress eth0 and instances can't see each other's games.
+  $SUDO ip netns exec "$ns" ip route replace 255.255.255.255 dev eth0
   echo ">> $ns up: eth0 $SUBNET.$octet/24 broadcast $SUBNET.255 on $BR"
 }
 

@@ -108,9 +108,10 @@ key() {
 }
 
 phase() {
-  local f="${1:-/tmp/$SF_NAME-phase.png}"
+  # always capture to a temp frame; pass any flags (--json, --anchor NAME) through.
+  local f="/tmp/$SF_NAME-phase.png"
   shot "$f" >/dev/null
-  "$REPO/.venv/bin/python" "$REPO/detect.py" "$f" "${@:2}"
+  "$REPO/.venv/bin/python" "$REPO/detect.py" "$f" "$@"
 }
 
 case "${1:-}" in

@@ -30,6 +30,7 @@ ANCHORDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "
 # with lan, so its unique title is checked first).
 PHASE_RULES = [
     ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first
+    ("in_game",    ["hud_menubar"]),     # Quests/Menu/Allies/Chat strip — map-independent
     ("lobby",      ["btn_start_game"]),
     ("map_select", ["title_create_settings"]),
     ("lan",        ["title_lan"]),
