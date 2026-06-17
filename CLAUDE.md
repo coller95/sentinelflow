@@ -25,9 +25,9 @@ Plan, in order:
 2. ✅ **Control** — clicks land + drive menus (`control.sh`).
 3. **Automate** (in progress) — ✅ phase detection (anchors @640, every phase
    ≥0.99), ✅ action enumeration (`sf actions`), ✅ a phase-driven behaviour
-   driver (`sf drive` reaches `in_game` by hosting a single instance, verified
-   end to end). Next: the **join** path (2-instance host+join) and the full
-   recon loop.
+   driver (`sf drive` reaches `in_game` by hosting a single instance), ✅ the
+   2-instance **join** path (`sf recon`: host + join → both `in_game`, verified
+   end to end). Next: in-game behaviours + the autonomous recon loop.
 
 Input on gpu mode: clicks via `lib/tools/vptr`, keys via `lib/tools/vkbd` (both
 persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
@@ -67,10 +67,16 @@ One exposed entrypoint at the repo root; all implementation hidden in `lib/`.
     each loop reads the live phase and clicks the advancing anchor off the frame
     (`ADVANCE` rules), dismisses `dialog` via `btn_ok`, waits out
     loading/unknown, bails if stuck. The page-driven driver, no hardcoded coords.
+  - `sf recon [host ho join jo]` (default `sf1 11 sf2 12`) orchestrates a
+    2-instance LAN session: ups both, drives the host to its lobby, navigates the
+    joiner into the host's game (row-select + Join), the host Starts, both load
+    to `in_game`. Sequential so the joiner is in before Start (no race). The
+    joiner lobby has no Start button → detect reads `unknown`, so "joined" is
+    detected as "left the `lan` screen" and the joiner needs zero further input.
 - `lib/` — `bootstrap.sh`, `launch.sh`, `control.sh`, `net.sh`, `prefix.sh`,
-  `instance.sh`, `lib/detect.py`, `lib/drive.py`, `lib/assets/anchors/`,
-  `tools/{vptr,vkbd}`. Scripts resolve siblings via `LIB` (own dir) and the repo
-  root via `ROOT` (for `.venv`, `war3-prefix.tar.zst`).
+  `instance.sh`, `lib/detect.py`, `lib/drive.py`, `lib/recon.sh`,
+  `lib/assets/anchors/`, `tools/{vptr,vkbd}`. Scripts resolve siblings via `LIB`
+  (own dir) and the repo root via `ROOT` (for `.venv`, `war3-prefix.tar.zst`).
 - Root also holds `war3-prefix.tar.zst` (golden snapshot) and `.venv` (cv2).
 - `.claude/` — `agents/sf-driver.md` (sonnet worker that does the repetitive,
   screenshot-heavy instance work and returns terse summaries) and
