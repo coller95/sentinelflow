@@ -221,6 +221,14 @@ prefixes/<name>`; ext4 has no reflink, so it's a plain copy — ~3G each, no roo
 PREFIX="$(./prefix.sh path sf1)" SF_NAME=sf1 MODE=gpu ./launch.sh --netns
 ```
 
+On provision `prefix.sh` also sets a **distinct LAN player name** per instance —
+the registry value `userlocal` under `[…\Warcraft III\String]` in `user.reg`
+(the golden prefix's is `"Host"`), rewritten to the instance name (override with
+`PLAYER_NAME`). Without this every instance shows up as `Host` and host/joiners
+are indistinguishable in the game list. Set on the fresh copy only (no
+wineserver yet, so it can't race wine rewriting `user.reg` on exit); renaming an
+existing prefix means reprovisioning or editing `user.reg` while it's down.
+
 **Network** — WC3 LAN binds **udp/6112**, so a second instance can't host on the
 same host network.
 

@@ -32,7 +32,15 @@ up() {
   mkdir -p "$ROOT"
   echo ">> copying golden prefix -> $dst (full copy, ~$(du -sh "$GOLDEN" 2>/dev/null | cut -f1))" >&2
   cp -a "$GOLDEN" "$dst.tmp"
+  # Distinct LAN player name per instance, else every instance shows up as the
+  # golden prefix's name ("Host") and host/joiners are indistinguishable in the
+  # game list. The name is the WC3 registry value userlocal under
+  # [...\Warcraft III\String]; set it on the fresh copy (no wineserver yet, so
+  # the edit can't race wine rewriting user.reg on exit). PLAYER_NAME overrides.
+  local pname="${PLAYER_NAME:-$name}"
+  sed -i "s/^\"userlocal\"=\".*\"/\"userlocal\"=\"$pname\"/" "$dst.tmp/user.reg"
   mv "$dst.tmp" "$dst"          # atomic: a half-copy never looks provisioned
+  echo ">> player name: $pname" >&2
   echo "$dst"
 }
 
