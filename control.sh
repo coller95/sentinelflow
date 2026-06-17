@@ -127,8 +127,11 @@ view() {
     runner="sudo ip netns exec $ns runuser -u $(id -un) --"
     ip=$(sudo ip netns exec "$ns" ip -4 -br addr show eth0 2>/dev/null | grep -oP '\d+(\.\d+){3}' | head -1)
   fi
+  # -S: per-instance control socket. wayvnc's default ctl socket lives in
+  # XDG_RUNTIME_DIR (shared filesystem, even across netns) so a second instance
+  # would refuse to start ("Another wayvnc process is already running").
   $runner env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" WAYLAND_DISPLAY="$WAYLAND_DISPLAY" \
-    wayvnc 0.0.0.0 "$port" >"/tmp/wayvnc-$SF_NAME.log" 2>&1 &
+    wayvnc -S "$XDG_RUNTIME_DIR/wayvnc-$SF_NAME.ctl" 0.0.0.0 "$port" >"/tmp/wayvnc-$SF_NAME.log" 2>&1 &
   sleep 1
   echo "wayvnc up on ${ip}:${port}  ->  remote-viewer vnc://${ip}:${port}"
 }
