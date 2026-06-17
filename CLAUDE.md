@@ -136,8 +136,20 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 
 Many headless instances on one host: compute already isolates by `SF_NAME`
 (own sway, `wayland-N`, Xwayland `:N`, state file; GPU render node is shared
-fine). The one collision is the **network** — WC3 LAN binds **udp/6112**, so a
-second instance can't host on the same host network.
+fine). Two more things must be isolated per instance:
+
+**Prefix** — `wineserver` is per-`WINEPREFIX`, so a shared prefix means a shared
+wineserver + registry + config + saves (instances fight). `prefix.sh` gives each
+instance a full copy of the golden prefix (`~/.local/share/sentinelflow/
+prefixes/<name>`; ext4 has no reflink, so it's a plain copy — ~3G each, no root):
+
+```
+./prefix.sh up sf1
+PREFIX="$(./prefix.sh path sf1)" SF_NAME=sf1 MODE=gpu ./launch.sh --netns
+```
+
+**Network** — WC3 LAN binds **udp/6112**, so a second instance can't host on the
+same host network.
 
 `net.sh` fixes it: a Linux **bridge** (`br-sf`, 10.0.0.0/24) plus one **netns
 per instance** (veth into the bridge). Each netns has its own 6112, but the
