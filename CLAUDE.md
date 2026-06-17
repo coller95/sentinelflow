@@ -183,29 +183,28 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   Enter, Tab, arrows; case-insensitive) to evdev and sends vkbd's `kc <code>`;
   single chars go the ASCII path. So `sf key sf1 F11` / `Escape` / `Up` work.
   (Earlier vkbd was ASCII-only — fixed.)
-- **⚠ vptr clicks don't reach in-game UI OVERLAY panels (the open input gap —
-  cost a long debug).** Where `vptr` clicks land:
-  - **Menus (lan/lobby): ✓** — the whole join + race-set is click-driven.
-  - **In-game world + HUD: ✓** — a minimap click jumps the camera (no VNC needed).
-  - **In-game overlay panels (F9-F12, e.g. F11 Allies): ✗** — a dead-on click on
-    a checkbox (or the big Accept button) = zero change, at any size/speed.
-  Keyboard is unaffected everywhere (`F10`→`e`→`q`→`Esc` quits a mission; `F11`
-  toggles Allies). The overlay boxes toggled **only** when `wayvnc` was running
-  AND a real VNC pointer had **just moved** — i.e. a connected VNC client's input
-  reaches the overlay; our virtual pointer doesn't. A relative-motion nudge from
-  vptr did NOT replicate it.
-  - **Investigation (inconclusive):** wayvnc 0.7 uses the SAME
-    `zwlr_virtual_pointer_v1` protocol — but `create_virtual_pointer_with_output`
-    (output-bound). Tried binding our vptr to the output the same way → it BROKE
-    menu/world clicks (absolute-motion routing changed; LAN button stopped
-    responding) → reverted. So the output binding is NOT the difference; the
-    overlay-reaching is more likely wayvnc keeping a connected client's pointer
-    continuously present/active, which a one-shot vptr event doesn't.
-  - **Implication:** drive in-game by **keyboard hotkeys** (clicks only for the
-    world/HUD). Overlay actions with no hotkey — **share-unit-control** (F11 →
-    Share Units checkbox) — are **unsolved headless**: settable by a real VNC
-    client but not our vptr. Possible future paths: a scripted VNC client through
-    wayvnc, or figuring out what keeps wayvnc's pointer "real" to the overlay.
+- **⚠ In-game cursor is scaled to the SWAY OUTPUT RES — this was the whole
+  "in-game clicks don't land" saga (SOLVED).** WC3 in-game renders at ~2× the
+  640×480 output (its internal frame ≈1280×960; the menu renders at the registry
+  640 and is 1:1). So with a **640 output**, the in-game cursor maps at **0.5×**
+  (`abs 640,480` → game centre; `abs 320,240` → game top-left) → the OS cursor
+  (max 640) reaches only the **top-left quarter** of the in-game frame, so most
+  in-game clicks (units AND overlay panels) silently miss. It was never "overlays
+  swallow clicks" — the targets were simply unreachable. **Fix: set the sway
+  output to WC3's in-game res so the cursor is 1:1.** Verified: at
+  `swaymsg output HEADLESS-1 mode 1280x960`, WC3 re-renders to fill it and a pure
+  headless `vptr` click toggled the F11 **Share Units** checkbox (no human, no
+  VNC) — the whole screen, overlays included, becomes clickable.
+  - The registry `reswidth/resheight` is already 640×480, yet in-game still
+    renders 2× — so it's a WC3-in-game/Xwayland behaviour, not a res key. The
+    earlier "VNC client reaches overlay, vptr doesn't" reading was WRONG: the
+    successes coincided with the output being large / a real cursor having moved
+    into the reachable area, not the input source.
+  - **640 output (cheap VNC/resources) vs full in-game clicking conflict.**
+    Planned approach: keep **640 by default**; **bump the output to 1280×960 only
+    for the moment of an in-game click, then revert** (dynamic res). Menus +
+    `sf phase` detection (canonical-resize) are res-independent. Keyboard hotkeys
+    (`F10`→`e`→`q`→`Esc`, `F11`) work in-game regardless of res.
 - **LAN game list doesn't live-refresh.** A stale/empty list (or a select that
   errors "You must specify a game to join") needs a **bounce: Cancel to main
   menu, then re-enter LAN** (`l`) to repopulate. The join behaviour must do this
