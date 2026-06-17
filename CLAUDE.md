@@ -23,7 +23,10 @@ Plan, in order:
 
 1. ✅ **Wine env** — headless WC3 up + clean teardown (`launch.sh`).
 2. ✅ **Control** — clicks land + drive menus (`control.sh`).
-3. **Automate** (in progress) — phase detection + behaviour scripts, then the
+3. **Automate** (in progress) — ✅ phase detection (anchors @640, every phase
+   ≥0.99), ✅ action enumeration (`sf actions`), ✅ a phase-driven behaviour
+   driver (`sf drive` reaches `in_game` by hosting a single instance, verified
+   end to end). Next: the **join** path (2-instance host+join) and the full
    recon loop.
 
 Input on gpu mode: clicks via `lib/tools/vptr`, keys via `lib/tools/vkbd` (both
@@ -55,16 +58,26 @@ below) or an AI slot.
 One exposed entrypoint at the repo root; all implementation hidden in `lib/`.
 
 - `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
-  (instance mgmt), `shot/move/click/key/phase/actions/view/ls <name>` (drive an
-  instance), `launch` (low-level single). `sf help` lists them. `sf actions
-  <name> [--watch]` prints the live page's move-set (the present `btn_*`/`hud_*`
-  anchors as click targets, score ≥ `ACTION_THRESHOLD`; `title_*` excluded — they
-  signal phase, aren't decisions) — what a behaviour script reads to pick a move.
+  (instance mgmt), `shot/move/click/key/phase/actions/drive/view/ls <name>`
+  (drive an instance), `launch` (low-level single). `sf help` lists them.
+  - `sf actions <name> [--watch]` prints the live page's move-set (the present
+    `btn_*`/`hud_*` anchors as click targets, score ≥ `ACTION_THRESHOLD`;
+    `title_*` excluded — they signal phase, aren't decisions).
+  - `sf drive <name> [goal]` auto-navigates to a goal screen (default `in_game`):
+    each loop reads the live phase and clicks the advancing anchor off the frame
+    (`ADVANCE` rules), dismisses `dialog` via `btn_ok`, waits out
+    loading/unknown, bails if stuck. The page-driven driver, no hardcoded coords.
 - `lib/` — `bootstrap.sh`, `launch.sh`, `control.sh`, `net.sh`, `prefix.sh`,
-  `instance.sh`, `lib/detect.py`, `lib/assets/anchors/`, `tools/{vptr,vkbd}`. Scripts
-  resolve siblings via `LIB` (own dir) and the repo root via `ROOT` (for
-  `.venv`, `war3-prefix.tar.zst`).
+  `instance.sh`, `lib/detect.py`, `lib/drive.py`, `lib/assets/anchors/`,
+  `tools/{vptr,vkbd}`. Scripts resolve siblings via `LIB` (own dir) and the repo
+  root via `ROOT` (for `.venv`, `war3-prefix.tar.zst`).
 - Root also holds `war3-prefix.tar.zst` (golden snapshot) and `.venv` (cv2).
+- `.claude/` — `agents/sf-driver.md` (sonnet worker that does the repetitive,
+  screenshot-heavy instance work and returns terse summaries) and
+  `skills/sf-task/` (entry that delegates a drive/test task to it). **Delegate
+  instance-driving / anchor-recapture / driver-testing loops to `sf-driver`** so
+  the screenshot/crop/phase-walk churn stays out of the (expensive) main
+  context; the main model designs + writes code, the subagent drives + verifies.
 
 Call sub-scripts directly (`lib/net.sh …`) only for debugging; normal use is `sf`.
 
