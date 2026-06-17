@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """service.py — the per-instance control service. After launch.sh brings up the
-infra (sway + wine + vptr/vkbd), this attaches and owns the control plane: one
-persistent i3ipc connection, the anchor templates preloaded into memory, and the
-vptr/vkbd FIFOs — so commands are fast (no per-call cv2/i3ipc cold start) and
-size/capture/input have a single stable owner.
+infra (sway + wine), this attaches and owns the control plane: one persistent
+i3ipc connection (window/output), the anchor templates preloaded into memory, and
+a persistent Xlib Display for XTEST input — so commands are fast (no per-call
+cv2/i3ipc cold start) and capture/input have a single stable owner.
 
 HTTP/REST, one server per instance. Supervised by launch.sh (gpu mode): it runs
 INSIDE the netns, binds the netns eth0 (10.0.0.<octet>), and the host client
@@ -60,12 +60,12 @@ def _phase_payload(qs):
     f = f"/tmp/{NAME}-phase.png"
     control.shot(f)
     found = detect.find_anchors(f, anchors=ANCHORS)
+    phase, score = detect.derive_phase(found)
     if "anchor" in qs:
         a = found.get(qs["anchor"][0])
         if not a:
             return 404, {"error": f"anchor {qs['anchor'][0]} not present"}
         return 200, {"cx": a["cx"], "cy": a["cy"]}
-    phase, score = detect.derive_phase(found)
     if "json" in qs:
         return 200, {"phase": phase, "score": round(score, 4), "anchors": found}
     if "actions" in qs:
@@ -132,7 +132,6 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
-        qs = parse_qs(u.query, keep_blank_values=True)
         b = self._body()
         try:
             if u.path == "/move":

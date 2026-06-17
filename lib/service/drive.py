@@ -24,7 +24,11 @@ no per-call cv2). Run via `sf drive <name>` (sets SF_NAME).
 
     SF_NAME=sf1 drive.py [GOAL]      GOAL defaults to in_game
 """
-import os, sys, time, json, subprocess
+import os
+import sys
+import time
+import json
+import subprocess
 
 LIB = os.path.dirname(os.path.abspath(__file__))
 SFCTL = [sys.executable, os.path.join(LIB, "sfctl.py")]

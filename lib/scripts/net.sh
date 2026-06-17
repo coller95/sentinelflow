@@ -60,7 +60,10 @@ up() {
 down() {
   local name="${1:?name}"
   local ns="ns-$name" vh="vh-$name"
+  # delete only if present; || true swallows any failure (idempotent teardown)
+  # shellcheck disable=SC2015
   ip netns list | grep -qw "$ns" && $SUDO ip netns del "$ns" || true   # also drops its veth peer
+  # shellcheck disable=SC2015
   ip link show "$vh" >/dev/null 2>&1 && $SUDO ip link del "$vh" || true
   echo ">> $ns down"
 }

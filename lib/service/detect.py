@@ -20,7 +20,10 @@ Usage:
     detect.py <frame.png> --actions       -> phase + the clickable buttons present
                                              (every decision available on this page)
 """
-import sys, os, json, glob
+import sys
+import os
+import json
+import glob
 import cv2
 
 CANON = (640, 480)

@@ -53,15 +53,21 @@ wait_for lan 10 || { echo "!! $NAME not at LAN" >&2; exit 1; }
 
 for attempt in $(seq 1 "$MAX_TRIES"); do
   refresh_lan                                   # current list every attempt
+  # JOIN_ROW is "x y" — two args to click, intentional split
+  # shellcheck disable=SC2086
   "$SF" click "$NAME" $JOIN_ROW >/dev/null 2>&1 # select first game row
   sleep "$SETTLE"
   if coord="$("$SF" phase "$NAME" --anchor btn_join_game 2>/dev/null)"; then
+    # coord is "x y" — two args to click, intentional split
+    # shellcheck disable=SC2086
     "$SF" click "$NAME" $coord >/dev/null 2>&1   # Join Game
     sleep "$SETTLE"
   fi
   case "$(phase_of)" in
     lan)    echo "   attempt $attempt: no game yet — refresh + retry" ;;
     dialog) echo "   attempt $attempt: 'must specify a game' — dismiss + retry"
+            # c is "x y" — two args to click, intentional split
+            # shellcheck disable=SC2086
             c="$("$SF" phase "$NAME" --anchor btn_ok 2>/dev/null)" && "$SF" click "$NAME" $c >/dev/null 2>&1
             sleep "$SETTLE" ;;
     *)      echo ">> $NAME: joined (awaiting host start)"; exit 0 ;;

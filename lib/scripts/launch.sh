@@ -3,8 +3,8 @@
 # Two display modes (see CLAUDE.md):
 #   MODE=xvfb  (default)  software GL on Xvfb + twm. No GPU; input via xdotool.
 #   MODE=gpu              hardware GL via a headless sway (wlroots) on the GPU
-#                         render node. Input via a persistent virtual pointer
-#                         (tools/vptr); capture via grim. This is the only path
+#                         render node. Input via XTEST to its nested Xwayland
+#                         (lib/service/xinput.py); capture via grim. The only path
 #                         that renders on the real GPU *and* lands clicks.
 #   MODE=desktop          attended: render on the host's live session (GNOME :0)
 #                         so a human controls it with the real mouse/keyboard
@@ -73,21 +73,25 @@ fi
 
 # ---- per-mode teardown -------------------------------------------------------
 XVFB_PID=""; TWM_PID=""; TWMRC=""           # xvfb mode
-SWAY_PID=""; VPTR_PID=""; VPTR_FIFO=""; VKBD_PID=""; VKBD_FIFO=""; SWAYCFG=""   # gpu mode
-SVC_PID=""                                  # control service (gpu mode)
+SWAY_PID=""; SWAYCFG=""                      # gpu mode
+SVC_PID=""                                   # control service (gpu mode)
 cleanup() {
+  # Best-effort teardown: guard on a set PID/path, then kill/rm; || true swallows
+  # any failure. The && / || is deliberate (not if-then-else).
   WINEPREFIX="$PREFIX" "$WINESERVER" -k 2>/dev/null || true
+  # shellcheck disable=SC2015
   [ -n "$SVC_PID" ] && kill "$SVC_PID" 2>/dev/null || true
   rm -f "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" 2>/dev/null || true
-  [ -n "$VKBD_PID" ] && kill "$VKBD_PID" 2>/dev/null || true
-  [ -n "$VPTR_PID" ] && kill "$VPTR_PID" 2>/dev/null || true
+  # shellcheck disable=SC2015
   [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null || true
+  # shellcheck disable=SC2015
   [ -n "$TWM_PID"  ] && kill "$TWM_PID"  2>/dev/null || true
+  # shellcheck disable=SC2015
   [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
+  # shellcheck disable=SC2015
   [ -n "$TWMRC"     ] && rm -f "$TWMRC"     2>/dev/null || true
+  # shellcheck disable=SC2015
   [ -n "$SWAYCFG"   ] && rm -f "$SWAYCFG"   2>/dev/null || true
-  [ -n "$VPTR_FIFO" ] && rm -f "$VPTR_FIFO" 2>/dev/null || true
-  [ -n "$VKBD_FIFO" ] && rm -f "$VKBD_FIFO" 2>/dev/null || true
   rm -f "$STATE" 2>/dev/null || true
 }
 trap cleanup INT TERM EXIT
@@ -114,8 +118,8 @@ launch_xvfb() {
   DISPLAY="$DISP" "$WINE" "$WC3" $WC3_ARGS &
 
   echo ">> [xvfb] waiting for engine window (<=45s)"
-  local WID="" i wpid w wd
-  for i in $(seq 1 90); do
+  local WID="" wpid w wd
+  for _ in $(seq 1 90); do
     wpid=$(pgrep -f 'war3\.exe' | head -1 || true)
     if [ -n "$wpid" ]; then
       for w in $(DISPLAY="$DISP" xdotool search --pid "$wpid" --name "$WIN_TITLE" 2>/dev/null); do
@@ -141,13 +145,10 @@ EOF
 }
 
 # =============================================================================
-# gpu mode — headless sway on the render node, persistent virtual pointer
+# gpu mode — headless sway on the render node; input via XTEST to its Xwayland
 # =============================================================================
 launch_gpu() {
   [ -e "$DRM_NODE" ] || { echo "!! no render node $DRM_NODE" >&2; exit 1; }
-  local VPTR="$LIBROOT/tools/vptr/vptr" VKBD="$LIBROOT/tools/vkbd/vkbd"
-  [ -x "$VPTR" ] || { echo ">> [gpu] building vptr"; make -C "$LIBROOT/tools/vptr" >/dev/null; }
-  [ -x "$VKBD" ] || { echo ">> [gpu] building vkbd"; make -C "$LIBROOT/tools/vkbd" >/dev/null; }
 
   # Headless sway: GL renderer on the GPU render node (no DRM-master conflict
   # with a desktop session), one output sized to the game res, no chrome.
@@ -160,9 +161,9 @@ launch_gpu() {
     WLR_LIBINPUT_NO_DEVICES=1 \
     sway -c "$SWAYCFG" >"$STATE_DIR/$SF_NAME.sway.log" 2>&1 &
   SWAY_PID=$!
-  local SWAYSOCK="$XDG_RUNTIME_DIR/sway-ipc.$(id -u).$SWAY_PID.sock"
-  local i
-  for i in $(seq 1 40); do [ -S "$SWAYSOCK" ] && break; sleep 0.25; done
+  local SWAYSOCK
+  SWAYSOCK="$XDG_RUNTIME_DIR/sway-ipc.$(id -u).$SWAY_PID.sock"
+  for _ in $(seq 1 40); do [ -S "$SWAYSOCK" ] && break; sleep 0.25; done
   [ -S "$SWAYSOCK" ] || { echo "!! sway IPC socket never appeared" >&2; exit 1; }
   export SWAYSOCK
 
@@ -170,46 +171,23 @@ launch_gpu() {
   # sets the right value for its exec children — ask one to report it back.
   local WDFILE="$STATE_DIR/$SF_NAME.wd" WLD=""
   swaymsg exec "sh -c 'printf %s \"\$WAYLAND_DISPLAY\" > $WDFILE'" >/dev/null
-  for i in $(seq 1 20); do [ -s "$WDFILE" ] && break; sleep 0.1; done
+  for _ in $(seq 1 20); do [ -s "$WDFILE" ] && break; sleep 0.1; done
   WLD="$(cat "$WDFILE" 2>/dev/null || true)"; rm -f "$WDFILE"
   [ -n "$WLD" ] || { echo "!! could not resolve sway WAYLAND_DISPLAY" >&2; exit 1; }
   export WAYLAND_DISPLAY="$WLD"
 
-  # Persistent virtual pointer MUST exist before wine: the seat then advertises
-  # a pointer so Xwayland creates a wl_pointer and the game window holds pointer
-  # focus. A transient (per-call) pointer leaves the cursor "over root" and
-  # clicks hit the void. Held open via a FIFO (RW fd, never EOF).
-  VPTR_FIFO="$XDG_RUNTIME_DIR/vptr-$SF_NAME.in"
-  rm -f "$VPTR_FIFO"; mkfifo "$VPTR_FIFO"
-  # fd 9 holds the FIFO read+write so vptr never sees EOF; exec replaces the
-  # bash with vptr so $! is vptr's real PID.
-  WAYLAND_DISPLAY="$WLD" bash -c \
-    "exec 9<>'$VPTR_FIFO'; exec '$VPTR' $W $H <&9" \
-    >"$STATE_DIR/$SF_NAME.vptr.log" 2>&1 &
-  VPTR_PID=$!
-  sleep 0.5
-  grep -q "vptr ready" "$STATE_DIR/$SF_NAME.vptr.log" 2>/dev/null \
-    || { echo "!! vptr failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.vptr.log" >&2; exit 1; }
-
-  # Persistent virtual keyboard (same rationale as the pointer): the seat keeps
-  # a keyboard and the game window keeps keyboard focus, so hotkeys land.
-  VKBD_FIFO="$XDG_RUNTIME_DIR/vkbd-$SF_NAME.in"
-  rm -f "$VKBD_FIFO"; mkfifo "$VKBD_FIFO"
-  WAYLAND_DISPLAY="$WLD" bash -c \
-    "exec 9<>'$VKBD_FIFO'; exec '$VKBD' <&9" \
-    >"$STATE_DIR/$SF_NAME.vkbd.log" 2>&1 &
-  VKBD_PID=$!
-  sleep 0.5
-  grep -q "vkbd ready" "$STATE_DIR/$SF_NAME.vkbd.log" 2>/dev/null \
-    || { echo "!! vkbd failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.vkbd.log" >&2; exit 1; }
+  # No virtual pointer/keyboard needed: WC3 runs as an X11 client and input goes
+  # via XTEST straight to sway's nested Xwayland (lib/service/xinput.py). Xwayland
+  # processes XTEST in X-land regardless of the wlroots seat — no pointer to seed.
 
   echo ">> [gpu] launching WC3 ($("$WINE" --version 2>/dev/null || echo wine)) args: $WC3_ARGS"
-  # shellcheck disable=SC2086 -- WC3_ARGS word-split is intentional
+  # WC3_ARGS word-split is intentional (multiple args in one var)
+  # shellcheck disable=SC2086
   swaymsg exec "env WINEPREFIX='$PREFIX' WINEDLLOVERRIDES='$WINEDLLOVERRIDES' '$WINE' '$WC3' $WC3_ARGS > '$STATE_DIR/$SF_NAME.wc3.log' 2>&1" >/dev/null
 
   echo ">> [gpu] waiting for engine window (<=45s)"
   local ready=""
-  for i in $(seq 1 90); do
+  for _ in $(seq 1 90); do
     # the engine window is a full-size xwayland surface named "Warcraft III"
     if swaymsg -t get_tree | grep -q '"name": "Warcraft III"'; then
       pgrep -f 'war3\.exe' >/dev/null && { ready=1; break; }
@@ -219,10 +197,15 @@ launch_gpu() {
   [ -n "$ready" ] || { echo "!! engine window never appeared" >&2; exit 1; }
   sleep 2   # let the menu finish its first GL blit
 
-  # Xwayland display (best-effort, for debugging; capture/input don't need it).
-  # Skip :0 — that's the host desktop's Xwayland, not sway's nested one.
-  local XW
-  XW=$(pgrep -af 'Xwayland' | grep -oP "Xwayland \K:[0-9]+" | grep -vx ':0' | head -1 || true)
+  # THIS instance's nested Xwayland display — input goes here via XTEST, so it
+  # must be the right one. A host-wide `pgrep Xwayland` is WRONG with >1 instance
+  # (each sway has its own Xwayland on its own :N / /tmp/.X11-unix/XN). sway sets
+  # $DISPLAY for its own exec children, so ask one (same trick as WAYLAND_DISPLAY).
+  local XDFILE="$STATE_DIR/$SF_NAME.xd" XW=""
+  swaymsg exec "sh -c 'printf %s \"\$DISPLAY\" > $XDFILE'" >/dev/null
+  for _ in $(seq 1 20); do [ -s "$XDFILE" ] && break; sleep 0.1; done
+  XW="$(cat "$XDFILE" 2>/dev/null || true)"; rm -f "$XDFILE"
+  [ -n "$XW" ] || { echo "!! could not resolve nested Xwayland DISPLAY" >&2; exit 1; }
 
   cat >"$STATE" <<EOF
 MODE=gpu
@@ -232,13 +215,11 @@ OUTPUT=HEADLESS-1
 SWAYSOCK=$SWAYSOCK
 WAYLAND_DISPLAY=$WLD
 XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR
-VPTR_FIFO=$VPTR_FIFO
-VKBD_FIFO=$VKBD_FIFO
-DISPLAY=${XW:-}
+DISPLAY=$XW
 EOF
 
   # Control service: attaches to the infra we just brought up (i3ipc + grim +
-  # vptr/vkbd) and serves the data-plane (shot/click/key/phase/res) over HTTP.
+  # XTEST/grim) and serves the data-plane (shot/click/key/phase/res) over HTTP.
   # Started here so it's inside the netns (binds eth0, reachable over br-sf) and a
   # child of this supervisor (cleanup kills it). Writes its URL to
   # $XDG_RUNTIME_DIR/sf-$SF_NAME.url for the client (sfctl.py).
@@ -246,13 +227,13 @@ EOF
     echo ">> [gpu] starting control service"
     SF_NAME="$SF_NAME" "$VENV" "$LIBROOT/service/service.py" >"$STATE_DIR/$SF_NAME.svc.log" 2>&1 &
     SVC_PID=$!
-    for i in $(seq 1 40); do [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] && break; sleep 0.25; done
+    for _ in $(seq 1 40); do [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] && break; sleep 0.25; done
     [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] \
       || { echo "!! control service failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.svc.log" >&2; exit 1; }
   else
     echo ">> [gpu] warn: no venv ($VENV) — skipping control service (sf data-plane needs it)" >&2
   fi
-  echo ">> [gpu] up: output=HEADLESS-1 res=$RES sway=$SWAY_PID vptr=$VPTR_PID vkbd=$VKBD_PID svc=$SVC_PID state=$STATE"
+  echo ">> [gpu] up: output=HEADLESS-1 res=$RES display=$XW sway=$SWAY_PID svc=$SVC_PID state=$STATE"
 }
 
 # =============================================================================
@@ -270,8 +251,8 @@ launch_desktop() {
   DISPLAY="$DISP" "$WINE" explorer "/desktop=sf-$SF_NAME,$RES" "$WC3" $WC3_ARGS &
 
   echo ">> [desktop] waiting for engine window (<=60s)"
-  local WID="" i wpid w wd
-  for i in $(seq 1 120); do
+  local WID="" wpid w wd
+  for _ in $(seq 1 120); do
     wpid=$(pgrep -f 'war3\.exe' | head -1 || true)
     if [ -n "$wpid" ]; then
       # the virtual-desktop window carries the render; take the biggest pid window.

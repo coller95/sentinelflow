@@ -3,14 +3,14 @@
 input that lands. Reads the instance's session env (STATE via sway.load_state)
 and drives the backend for the active MODE (see CLAUDE.md):
 
-  gpu  : window/output handle via sway.py (i3ipc); capture = grim (composited
-         GPU frame, no X roundtrip); input = persistent vptr/vkbd over FIFOs
-         (abs motion + button/key on the sway output). Res control = sway.py.
-  xvfb : capture = scrot; input = xdotool (a real XTEST event). No i3ipc.
-  desktop: attended — visual only (GNOME blocks headless capture/inject).
+  capture — gpu: grim (composited GPU frame, no X roundtrip); xvfb: scrot.
+  input   — XTEST to the instance's X display (xinput.py): gpu = the nested
+            Xwayland (:N), xvfb = the Xvfb. WC3 is an X11 client, so XTEST lands
+            at a menu or in-game with no wlroots seat pointer / no calibration.
+  desktop — attended: visual only (GNOME blocks headless capture/inject).
 
-Coordinates are OUTPUT/root pixels (the window fills the display at 0,0).
-Re-derive dynamic positions from the live frame — never hardcode a movable one.
+Coordinates are display pixels (the window fills it at 0,0). Re-derive dynamic
+positions from the live frame — never hardcode a movable one.
 
 This file is raw I/O only; flows live elsewhere (drive.py, recon.sh).
 
@@ -27,17 +27,7 @@ LIB = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB)
 from sway import Sway, load_state, STATE_DIR  # noqa: E402
 import detect  # noqa: E402
-
-# Named keys -> Linux evdev keycodes (case-insensitive). WC3 leans on these
-# (F9-F12 menus, Esc, arrows) and vkbd's ASCII map can't reach them — a single
-# char that isn't a name falls through to the ASCII path. Mirrors vkbd's `kc`.
-EVDEV = {
-    "f1": 59, "f2": 60, "f3": 61, "f4": 62, "f5": 63, "f6": 64,
-    "f7": 65, "f8": 66, "f9": 67, "f10": 68, "f11": 87, "f12": 88,
-    "esc": 1, "escape": 1, "enter": 28, "return": 28, "tab": 15,
-    "space": 57, "backspace": 14, "bksp": 14, "delete": 111, "del": 111,
-    "up": 103, "down": 108, "left": 105, "right": 106,
-}
+import xinput  # noqa: E402
 
 
 def _mode():
@@ -46,23 +36,6 @@ def _mode():
 
 def _name():
     return os.environ.get("SF_NAME", "sf")
-
-
-def _fifo(path, msg):
-    # The vptr/vkbd C tools hold the FIFO open for reading; one open/write/close
-    # per message (matches the old shell `> $FIFO` redirection).
-    with open(path, "w") as f:
-        f.write(msg if msg.endswith("\n") else msg + "\n")
-
-
-def _xvfb_wid():
-    # The engine window id changes across menu transitions, so re-derive the live
-    # "Warcraft III" window each call.
-    out = subprocess.run(["xdotool", "search", "--name", "Warcraft III"],
-                         capture_output=True, text=True).stdout.split()
-    if not out:
-        sys.exit(f"!! no Warcraft III window on {os.environ.get('DISPLAY')}")
-    return out[-1]
 
 
 # ---- capture ----------------------------------------------------------------
@@ -82,62 +55,29 @@ def shot(out=None):
     return out
 
 
-# ---- input ------------------------------------------------------------------
+# ---- input (XTEST on the instance's X display; see xinput.py) ----------------
+def _check_input_mode():
+    if _mode() == "desktop":
+        sys.exit("!! desktop is attended — use the real mouse/keyboard")
+
+
 def move(x, y):
-    m = _mode()
-    if m == "gpu":
-        _fifo(os.environ["VPTR_FIFO"], f"abs {x} {y}")
-    elif m == "xvfb":
-        subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=True)
-    elif m == "desktop":
-        sys.exit("!! desktop is attended — use the real mouse")
-    else:
-        sys.exit(f"!! unknown MODE={m}")
+    _check_input_mode()
+    xinput.get().move(x, y)
 
 
 def click(x, y):
-    # WC3 only registers a click when the button lands on an ALREADY hovered
-    # widget, and a zero-duration press can be dropped (esp. in-game). So make it
-    # human-like: move, let a frame process the hover (CLICK_SETTLE), press, HOLD
-    # (CLICK_HOLD), release. All timings overridable.
-    settle = float(os.environ.get("CLICK_SETTLE", "0.2"))
-    hold = float(os.environ.get("CLICK_HOLD", "0.09"))
-    m = _mode()
-    if m == "gpu":
-        fifo = os.environ["VPTR_FIFO"]
-        _fifo(fifo, f"abs {x} {y}")
-        time.sleep(settle)
-        _fifo(fifo, "down")
-        time.sleep(hold)
-        _fifo(fifo, "up")
-    elif m == "xvfb":
-        wid = _xvfb_wid()
-        subprocess.run(["xdotool", "windowfocus", "--sync", wid], check=True)
-        subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=True)
-        time.sleep(settle)
-        subprocess.run(["xdotool", "click", "1"], check=True)
-    elif m == "desktop":
-        sys.exit("!! desktop is attended — use the real mouse")
-    else:
-        sys.exit(f"!! unknown MODE={m}")
+    # Human-like: move, settle so a frame registers the hover, press, HOLD,
+    # release (WC3 only fires a click on an already-hovered widget). Overridable.
+    _check_input_mode()
+    xinput.get().click(x, y,
+                       settle=float(os.environ.get("CLICK_SETTLE", "0.2")),
+                       hold=float(os.environ.get("CLICK_HOLD", "0.09")))
 
 
 def key(k):
-    code = EVDEV.get(k.lower())
-    m = _mode()
-    if m == "gpu":
-        if code is not None:
-            _fifo(os.environ["VKBD_FIFO"], f"kc {code}")
-        else:
-            _fifo(os.environ["VKBD_FIFO"], f"key {k[:1]}")
-    elif m == "xvfb":
-        wid = _xvfb_wid()
-        subprocess.run(["xdotool", "windowfocus", "--sync", wid], check=True)
-        subprocess.run(["xdotool", "key", k], check=True)
-    elif m == "desktop":
-        sys.exit("!! desktop is attended — use the real keyboard")
-    else:
-        sys.exit(f"!! unknown MODE={m}")
+    _check_input_mode()
+    xinput.get().key(k)
 
 
 # ---- detection --------------------------------------------------------------

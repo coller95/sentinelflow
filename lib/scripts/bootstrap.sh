@@ -91,15 +91,13 @@ else
   sudo make install
 fi
 
-echo ">> [4/6] build vptr + vkbd (persistent virtual pointer/keyboard for gpu mode)"
-make -C "$LIBROOT/tools/vptr"
-make -C "$LIBROOT/tools/vkbd"
-
 echo ">> [5/6] python venv (.venv) with cv2/numpy + i3ipc (control service)"
 cd "$ROOT"
 [ -d .venv ] || python3 -m venv .venv
 .venv/bin/pip install -q --upgrade pip
-.venv/bin/pip install -q numpy opencv-python-headless i3ipc
+# numpy/opencv: detection; i3ipc: sway window/output; python-xlib: XTEST input
+# (pulled in by i3ipc, named for clarity); ruff: lint.
+.venv/bin/pip install -q numpy opencv-python-headless i3ipc python-xlib ruff
 
 echo ">> [6/6] restore WC3 prefix into $PREFIX"
 # WC3's own installer is interactive (GUI + CD key), so we restore a ready

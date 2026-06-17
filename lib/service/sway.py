@@ -34,7 +34,7 @@ def load_state(name=None):
     The state file is plain KEY=value lines and is AUTHORITATIVE — its values
     override the ambient env (like control.sh's `. state` did). This matters for
     WAYLAND_DISPLAY/SWAYSOCK/XDG_RUNTIME_DIR: a stale ambient WAYLAND_DISPLAY
-    (e.g. the host's wayland-0) would otherwise make grim/vptr talk to the wrong
+    (e.g. the host's wayland-0) would otherwise make grim talk to the wrong
     compositor. CLI tunables (IG_RES, CLICK_SETTLE, SVC_PORT, …) aren't in the
     file, so they stay overridable. Returns the state file path.
     """

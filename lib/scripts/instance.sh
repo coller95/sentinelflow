@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # instance.sh — create / run / destroy a single headless WC3 instance as a unit.
 # Each instance is independent: its own prefix copy, netns (own udp/6112 on the
-# shared br-sf bridge), sway/vptr/vkbd, state file. Composes prefix.sh + net.sh
+# shared br-sf bridge), sway + Xwayland, state file. Composes prefix.sh + net.sh
 # + launch.sh --netns so one command bootstraps a fresh instance. (See CLAUDE.md.)
 #
 #   ./instance.sh up      <name> <octet>   provision (prefix + netns) + launch
@@ -23,8 +23,7 @@ up() {
   local name="${1:?name}" octet="${2:?octet}" prefix
   local ns="ns-$name"
   # Already running? Relaunching a live instance starts a second stack over the
-  # same netns and orphans the input pipes (vptr/vkbd FIFOs) — capture still
-  # works but clicks/keys land nowhere. Make `up` idempotent: no-op if live.
+  # same netns (two sways / Xwaylands fighting). Make `up` idempotent: no-op if live.
   if ip netns list 2>/dev/null | grep -qw "$ns" && [ -n "$($SUDO ip netns pids "$ns" 2>/dev/null)" ]; then
     echo ">> $name already running — leaving it (use 'down $name' first to restart)" >&2
     return 0
@@ -44,7 +43,7 @@ up() {
 
 down() {
   local name="${1:?name}"; local ns="ns-$name" p
-  # Kill everything in the namespace (launcher, sway, vptr, vkbd, wine) by pid —
+  # Kill everything in the namespace (launcher, sway, Xwayland, wine) by pid —
   # robust vs the netns/sudo re-exec chain that masks process patterns.
   if ip netns list 2>/dev/null | grep -qw "$ns"; then
     for p in $($SUDO ip netns pids "$ns" 2>/dev/null); do kill "$p" 2>/dev/null || true; done

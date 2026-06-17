@@ -18,7 +18,8 @@ land. Proven end to end in **both** modes — menu navigation confirmed
 
 - `MODE=xvfb` (default): software GL on Xvfb + twm; input via xdotool.
 - `MODE=gpu`: hardware GL via a headless **sway** on the GPU render node; input
-  via a persistent virtual pointer (`lib/tools/vptr`); capture via **grim**.
+  via **XTEST** to the instance's nested Xwayland (`lib/service/xinput.py`);
+  capture via **grim**.
 
 Plan, in order:
 
@@ -30,8 +31,11 @@ Plan, in order:
    2-instance **join** path (`sf recon`: host + join → both `in_game`, verified
    end to end). Next: in-game behaviours + the autonomous recon loop.
 
-Input on gpu mode: clicks via `lib/tools/vptr`, keys via `lib/tools/vkbd` (both
-persistent; `sf click`/`key` via the service). xvfb uses xdotool for both.
+Input on gpu mode: clicks + keys via **XTEST** straight to the instance's nested
+Xwayland (`lib/service/xinput.py` holds a persistent `Xlib.display.Display`,
+`sf click`/`key` via the service). WC3 is forced to run as an X11 client
+(`WINEDLLOVERRIDES=winewayland.drv=d`), so Xwayland processes XTEST entirely in
+X-land — no wlroots-seat pointer/keyboard needed. xvfb uses xdotool for both.
 
 **Detection is anchor-based** (`lib/service/detect.py`, `sf phase`), not
 whole-screen classification. `lib/service/assets/anchors/<name>.png` are small static crops of UI
@@ -58,19 +62,20 @@ below) or an AI slot.
 
 One exposed entrypoint at the repo root; all implementation hidden in `lib/`,
 split by role: `lib/scripts/` (shell: infra + orchestration), `lib/service/`
-(python: the control plane), `lib/tools/` (C: virtual input).
+(python: the control plane). `lib/tools/` is gone (the C virtual-input tools were
+deleted when input moved to XTEST).
 
 **Control is a per-instance HTTP service** (`lib/service/service.py`), not
-per-call CLIs. `launch.sh` brings up the infra (sway + wine + vptr/vkbd) then
-supervises the service, which attaches and holds the expensive state open: one
-persistent **i3ipc** connection (window/output/res), the cv2 anchor templates
-preloaded, and the vptr/vkbd FIFOs. It runs inside the netns, binds eth0
-(`10.0.0.<octet>:8080`), and writes its URL to
-`$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-plane
+per-call CLIs. `launch.sh` brings up the infra (sway + wine) then supervises the
+service, which attaches and holds the expensive state open: one persistent
+**i3ipc** connection (window/output/res), the cv2 anchor templates preloaded, and
+a persistent `Xlib.display.Display` to the instance's nested Xwayland (XTEST
+input). It runs inside the netns, binds eth0 (`10.0.0.<octet>:8080`), and writes
+its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-plane
 (`shot/move/click/key/phase/actions/res/health`) is a thin HTTP client
 (`lib/service/sfctl.py`) that reaches the service over the `br-sf` bridge — fast
 (no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
-Single-threaded service = serial commands = no races on the shared sway/FIFOs.
+Single-threaded service = serial commands = no races on the shared X display.
 
 - `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
   (instance mgmt), `shot/move/click/key/phase/actions/res/health/drive/view/ls
@@ -96,12 +101,14 @@ Single-threaded service = serial commands = no races on the shared sway/FIFOs.
   `net.sh`, `prefix.sh`, `instance.sh`, `recon.sh`, `join.sh`, `view.sh`.
 - `lib/service/` (python control plane) — `service.py` (the HTTP service),
   `sfctl.py` (the client = `sf` data-plane), `sway.py` (i3ipc: window/output/res
-  + `load_state`), `control.py` (raw I/O: grim capture, vptr/vkbd input),
-  `detect.py` (anchor detection), `drive.py` (page-driven nav), `assets/anchors/`.
-- `lib/tools/` — `vptr`, `vkbd` (C virtual pointer/keyboard).
+  + `load_state` — a thin window/output layer, **not** input), `control.py` (raw
+  I/O: grim capture), `xinput.py` (XTEST input via a persistent
+  `Xlib.display.Display`: move/click/key), `detect.py` (anchor detection),
+  `drive.py` (page-driven nav), `assets/anchors/`.
 - Scripts in `lib/scripts/` resolve siblings via `LIB` (own dir), `lib/` via
-  `LIBROOT` (for `service/`, `tools/`), and the repo root via `ROOT` (`.venv`,
-  `war3-prefix.tar.zst`). `i3ipc` is a venv dep (added by `bootstrap.sh`).
+  `LIBROOT` (for `service/`), and the repo root via `ROOT` (`.venv`,
+  `war3-prefix.tar.zst`). `i3ipc` + `python-xlib` are venv deps (added by
+  `bootstrap.sh`; `python-xlib` arrives via `i3ipc`).
 - Root also holds `war3-prefix.tar.zst` (golden snapshot) and `.venv` (cv2).
 - `.claude/` — `agents/sf-driver.md` (sonnet worker that does the repetitive,
   screenshot-heavy instance work and returns terse summaries) and
@@ -152,27 +159,27 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   hard-won:
 
   - **sway, not weston.** `weston --backend=headless` renders hardware GL fine
-    but loads **zero input devices** → its seat has no pointer → any
-    XTEST/cursor event *crashes Xwayland*. Dead end for input. `sway` (wlroots)
+    but loads **zero input devices** → its seat has no pointer. `sway` (wlroots)
     headless works: `WLR_BACKENDS=headless WLR_RENDERER=gles2
     WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128 WLR_LIBINPUT_NO_DEVICES=1`. Gives
     guests hardware Intel GL via its Xwayland; no DRM-master conflict with GNOME.
-  - **Input needs a *persistent* virtual pointer, created BEFORE wine.** This is
-    the whole fight. With no pointer on the seat, Xwayland never makes a
-    `wl_pointer`, the cursor reads as **over root**, and clicks hit the void
-    (same symptom as the Xvfb no-WM case, different cause). Transient injectors
-    all fail: `wlrctl` makes a fresh pointer per call (position doesn't persist),
-    `swaymsg seat … cursor` needs a pointer that isn't there. Fix: hold one
-    `zwlr_virtual_pointer` open for the whole session (`lib/tools/vptr`, fed via a
-    FIFO) → seat caps gain pointer → cursor registers over the war3 window →
-    clicks land. Keyboard is the same pattern: `lib/tools/vkbd` holds a persistent
-    `zwp_virtual_keyboard`, but it must **upload an xkb keymap once** before any
-    key event (built via libxkbcommon); `key()` takes Linux **evdev** keycodes,
-    not X. Hotkeys then land (seat caps become pointer+keyboard).
+  - **Input is XTEST to the nested Xwayland — no wlroots-seat pointer needed.**
+    WC3 runs as an X11 client (`WINEDLLOVERRIDES=winewayland.drv=d`), so the whole
+    input path stays in X-land: `lib/service/xinput.py` opens a persistent
+    `Xlib.display.Display(":N")` on the instance's Xwayland and does
+    `warp_pointer` (absolute X screen coords — no extent, no reference) + `XTEST
+    fake_input` for buttons and keys. Verified end to end (menu AND in-game,
+    clicks AND keys) **even with the wlroots seat reporting zero input
+    capabilities** — Xwayland synthesises the events itself, so the old fight to
+    give the seat a persistent pointer/keyboard is moot. Each instance's Xwayland
+    has its own `:N` and `/tmp/.X11-unix/XN` socket (sf1=:2, sf2=:3); sway sets
+    `DISPLAY` for its own children, so the per-netns display resolves there. Keys
+    take X **keysyms** (`XK_*`), looked up to keycodes via the X server — no evdev
+    table, no keymap upload.
   - **Click = position, settle, THEN press.** The engine drops a button that
     arrives in the same batch as the motion; it only fires on an *already
-    hovered* widget. `control.py`'s `click()` sends `abs`, sleeps `CLICK_SETTLE`
-    (~0.2s), then `btn`.
+    hovered* widget. `xinput.py`'s `click()` warps the pointer, sleeps
+    `CLICK_SETTLE` (~0.2s), then `fake_input` press/release.
   - **Capture with `grim -o HEADLESS-1`** (native wlroots, composited GPU frame,
     no X roundtrip / GL-blit race) — not `xwd`/`scrot`.
   - **Don't click Battle.net headless** — it crashes war3 (no network/CD path).
@@ -204,10 +211,10 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 - **Menu buttons have keyboard hotkeys** (the underlined letter) — often more
   robust than a pixel click. Confirmed: `l` opens Local Area Network, `a`
   triggers Cancel. Prefer hotkeys where one exists (`sf key <name> <c>`).
-- **`sf key` sends named keys + ASCII.** `control.py` maps names (F1-F12, Esc,
-  Enter, Tab, arrows; case-insensitive) to evdev and sends vkbd's `kc <code>`;
-  single chars go the ASCII path. So `sf key sf1 F11` / `Escape` / `Up` work.
-  (Earlier vkbd was ASCII-only — fixed.)
+- **`sf key` sends named keys + ASCII.** `xinput.py` maps names (F1-F12, Esc,
+  Enter, Tab, arrows; case-insensitive) and single chars to X keysyms (`XK_*`),
+  which the X server resolves to keycodes for `XTEST fake_input`. So `sf key sf1
+  F11` / `Escape` / `Up` work.
 - **⚠ In-game renders at 640 NATIVE — do NOT bump the output res (the "cursor
   scale" saga was self-inflicted, now corrected).** WC3 renders the in-game frame
   at the registry res (640×480), same as the menu — its D3D9 backbuffer is

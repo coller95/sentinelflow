@@ -10,7 +10,6 @@
 # logs to /tmp/wayvnc-<name>.log.
 set -euo pipefail
 
-LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${SF_NAME:=sf}"
 STATE_DIR="${SF_STATE_DIR:-$HOME/.local/state/sentinelflow}"
 STATE="$STATE_DIR/$SF_NAME.env"

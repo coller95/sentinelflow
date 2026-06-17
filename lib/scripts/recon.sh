@@ -57,6 +57,8 @@ click_anchor() {  # click <name> <anchor> — resolve live coords, click, fail i
   local name="$1" anchor="$2" coord
   coord="$("$SF" phase "$name" --anchor "$anchor" 2>/dev/null)" \
     || { echo "!! $name: anchor $anchor not present" >&2; return 1; }
+  # coord is "x y" — two args to click, intentional split
+  # shellcheck disable=SC2086
   "$SF" click "$name" $coord
 }
 
@@ -83,6 +85,8 @@ echo ">> $JOIN: selecting host game row + Join"
 # Select the row, then Join. A Join without a selected row pops the "must specify
 # a game" dialog — dismiss and retry once (covers a row click that didn't land).
 for attempt in 1 2; do
+  # JOIN_ROW is "x y" — two args to click, intentional split
+  # shellcheck disable=SC2086
   "$SF" click "$JOIN" $JOIN_ROW
   sleep "$SELECT_SETTLE"
   click_anchor "$JOIN" btn_join_game || true
@@ -106,7 +110,10 @@ click_anchor "$HOST" btn_start_game
 
 echo ">> waiting for both to reach in_game (load ~25s)..."
 ok=0
+# echo never fails here; && / || is deliberate if-then-else on the wait result
+# shellcheck disable=SC2015
 wait_phase "$HOST" in_game "$LOAD_TIMEOUT" && echo "   $HOST: in_game" || { echo "   !! $HOST not in_game"; ok=1; }
+# shellcheck disable=SC2015
 wait_phase "$JOIN" in_game "$LOAD_TIMEOUT" && echo "   $JOIN: in_game" || { echo "   !! $JOIN not in_game"; ok=1; }
 
 if [ "$ok" = 0 ]; then

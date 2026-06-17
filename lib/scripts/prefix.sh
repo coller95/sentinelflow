@@ -54,6 +54,8 @@ down() {
 
 status() {
   echo "prefix root: $ROOT"
+  # listing prefix dir names for display; names are instance ids (no globs)
+  # shellcheck disable=SC2012
   [ -d "$ROOT" ] && ls -1 "$ROOT" 2>/dev/null | sed 's/^/  /' || echo "  (none)"
 }
 
