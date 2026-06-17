@@ -123,6 +123,7 @@ launch_xvfb() {
   cat >"$STATE" <<EOF
 MODE=xvfb
 RES=$RES
+PREFIX=$PREFIX
 DISPLAY=$DISP
 WID=$WID
 EOF
@@ -216,6 +217,7 @@ launch_gpu() {
   cat >"$STATE" <<EOF
 MODE=gpu
 RES=$RES
+PREFIX=$PREFIX
 OUTPUT=HEADLESS-1
 SWAYSOCK=$SWAYSOCK
 WAYLAND_DISPLAY=$WLD
@@ -259,6 +261,7 @@ launch_desktop() {
   cat >"$STATE" <<EOF
 MODE=desktop
 RES=$RES
+PREFIX=$PREFIX
 DISPLAY=$DISP
 WID=$WID
 EOF
