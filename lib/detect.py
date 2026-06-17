@@ -17,12 +17,15 @@ Usage:
     detect.py <frame.png>                 -> "<phase> <score>"
     detect.py <frame.png> --json          -> {phase, score, anchors:{name:{...}}}
     detect.py <frame.png> --anchor NAME   -> "<cx> <cy>"  (exit 2 if absent)
+    detect.py <frame.png> --actions       -> phase + the clickable buttons present
+                                             (every decision available on this page)
 """
 import sys, os, json, glob
 import cv2
 
 CANON = (640, 480)
-THRESHOLD = 0.70
+THRESHOLD = 0.70        # present-anchor floor (phase derivation)
+ACTION_THRESHOLD = 0.85 # stricter floor for the `--actions` decision list
 ANCHORDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "anchors")
 
 # First phase whose listed anchors are ALL present wins. Order matters: put the
@@ -92,6 +95,18 @@ def main(argv):
     phase, score = derive_phase(found)
     if "--json" in argv:
         print(json.dumps({"phase": phase, "score": round(score, 4), "anchors": found}))
+    elif "--actions" in argv:
+        # The move-set on this page: the clickable buttons present, each with a
+        # live target. `title_*` anchors are phase evidence, not decisions, so
+        # they're excluded; a stricter floor (ACTION_THRESHOLD) drops the
+        # marginal false matches that sit just over the detection threshold
+        # (e.g. btn_quit grazing a Cancel button at ~0.72). Sorted strongest first.
+        acts = sorted(((n, a) for n, a in found.items()
+                       if not n.startswith("title_") and a["score"] >= ACTION_THRESHOLD),
+                      key=lambda kv: -kv[1]["score"])
+        print(f"phase: {phase} ({score:.2f})  —  {len(acts)} action(s):")
+        for name, a in acts:
+            print(f"  {name:<24} click {a['cx']:>4} {a['cy']:>4}  ({a['score']:.2f})")
     else:
         print(f"{phase} {score:.4f}")
 

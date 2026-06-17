@@ -55,8 +55,11 @@ below) or an AI slot.
 One exposed entrypoint at the repo root; all implementation hidden in `lib/`.
 
 - `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
-  (instance mgmt), `shot/move/click/key/phase/view/ls <name>` (drive an
-  instance), `launch` (low-level single). `sf help` lists them.
+  (instance mgmt), `shot/move/click/key/phase/actions/view/ls <name>` (drive an
+  instance), `launch` (low-level single). `sf help` lists them. `sf actions
+  <name> [--watch]` prints the live page's move-set (the present `btn_*`/`hud_*`
+  anchors as click targets, score ≥ `ACTION_THRESHOLD`; `title_*` excluded — they
+  signal phase, aren't decisions) — what a behaviour script reads to pick a move.
 - `lib/` — `bootstrap.sh`, `launch.sh`, `control.sh`, `net.sh`, `prefix.sh`,
   `instance.sh`, `lib/detect.py`, `lib/assets/anchors/`, `tools/{vptr,vkbd}`. Scripts
   resolve siblings via `LIB` (own dir) and the repo root via `ROOT` (for

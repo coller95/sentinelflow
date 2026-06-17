@@ -12,6 +12,7 @@
 #   sf click <name> <x> <y>    click
 #   sf key   <name> <k>        press a key
 #   sf phase <name> [--json]   detect the current screen
+#   sf actions <name> [--watch] list the decisions available on the live page
 #   sf view  <name>            live remote view (wayvnc)
 #   sf ls    <name>            print the instance's session env
 #   sf launch [env…]           low-level single launch (advanced; see lib/launch.sh)
@@ -23,9 +24,9 @@ case "$cmd" in
   bootstrap)             exec "$LIB/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$LIB/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$LIB/launch.sh" "$@" ;;
-  shot|move|click|key|phase|view|ls)
+  shot|move|click|key|phase|actions|view|ls)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$LIB/control.sh" "$cmd" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,17p' "$0" | sed 's/^#\s\?//' ;;
+  ""|-h|--help|help)     sed -n '5,18p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac

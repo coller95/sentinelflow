@@ -137,13 +137,31 @@ view() {
   echo "wayvnc up on ${ip}:${port}  ->  remote-viewer vnc://${ip}:${port}"
 }
 
+# Scan the live page and list every available decision: the present anchors are
+# the clickable buttons (with live coords), so this is the move-set on this
+# screen. `actions --watch` re-scans every ACTIONS_INTERVAL (default 2s),
+# clearing between scans so you watch the options change — Ctrl-C to stop.
+actions() {
+  if [ "${1:-}" = "--watch" ]; then
+    while true; do
+      printf '\033[H\033[2J'
+      echo "[$SF_NAME] $(date +%T)"
+      phase --actions || true
+      sleep "${ACTIONS_INTERVAL:-2}"
+    done
+  else
+    phase --actions
+  fi
+}
+
 case "${1:-}" in
-  shot)  shift; shot "$@" ;;
-  move)  shift; move "$@" ;;
-  click) shift; click "$@" ;;
-  key)   shift; key "$@" ;;
-  phase) shift; phase "$@" ;;
-  view)  shift; view "$@" ;;
-  ls)    cat "$STATE" ;;
-  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|key K|phase|view|ls}" >&2; exit 1 ;;
+  shot)    shift; shot "$@" ;;
+  move)    shift; move "$@" ;;
+  click)   shift; click "$@" ;;
+  key)     shift; key "$@" ;;
+  phase)   shift; phase "$@" ;;
+  actions) shift; actions "$@" ;;
+  view)    shift; view "$@" ;;
+  ls)      cat "$STATE" ;;
+  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|key K|phase|actions [--watch]|view|ls}" >&2; exit 1 ;;
 esac
