@@ -23,11 +23,18 @@ Plan, in order:
 
 1. ✅ **Wine env** — headless WC3 up + clean teardown (`launch.sh`).
 2. ✅ **Control** — clicks land + drive menus (`control.sh`).
-3. **Automate** (next) — phase detection + behaviour scripts, then the recon
-   loop.
+3. **Automate** (in progress) — phase detection + behaviour scripts, then the
+   recon loop.
 
 Input on gpu mode: clicks via `tools/vptr`, keys via `tools/vkbd` (both
 persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
+
+**Phase detection** (`detect.py`, `control.sh phase`): template-match small
+static crops in `assets/phases/<phase>.png` against the frame (resized to a
+canonical 1024x768; res-independent). Covered so far: `main_menu`, `lan`,
+`map_select`. Transition frames (mid-animation, e.g. menu buttons not yet drawn)
+read as `unknown` — the driver should retry, not act. Capture in-game phases
+(`lobby`/`loading`/`in_game`/`defeat`) when behaviour scripts drive there.
 
 ## Environment facts (each cost real debugging — keep)
 

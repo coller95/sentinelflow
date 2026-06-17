@@ -15,9 +15,12 @@
 #   ./control.sh shot  [out.png]      capture a frame (default /tmp/<name>.png)
 #   ./control.sh move  X Y            position the pointer
 #   ./control.sh click X Y            move + left-click
+#   ./control.sh key   K              type a key (single char; xvfb also: names)
+#   ./control.sh phase                capture a frame and print the detected phase
 #   ./control.sh ls                   print the resolved session env
 set -euo pipefail
 
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${SF_NAME:=sf}"
 STATE_DIR="${SF_STATE_DIR:-$HOME/.local/state/sentinelflow}"
 STATE="$STATE_DIR/$SF_NAME.env"
@@ -91,11 +94,18 @@ key() {
   esac
 }
 
+phase() {
+  local f="${1:-/tmp/$SF_NAME-phase.png}"
+  shot "$f" >/dev/null
+  "$REPO/.venv/bin/python" "$REPO/detect.py" "$f" "${@:2}"
+}
+
 case "${1:-}" in
   shot)  shift; shot "$@" ;;
   move)  shift; move "$@" ;;
   click) shift; click "$@" ;;
   key)   shift; key "$@" ;;
+  phase) shift; phase "$@" ;;
   ls)    cat "$STATE" ;;
-  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|key K|ls}" >&2; exit 1 ;;
+  *) echo "usage: $0 {shot [out.png]|move X Y|click X Y|key K|phase|ls}" >&2; exit 1 ;;
 esac
