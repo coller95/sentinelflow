@@ -22,7 +22,7 @@
 set -euo pipefail
 
 : "${MODE:=xvfb}"
-: "${RES:=800x600}"
+: "${RES:=640x480}"
 : "${PREFIX:=$HOME/.wine}"
 : "${SF_NAME:=sf}"
 : "${DRM_NODE:=/dev/dri/renderD128}"
@@ -34,9 +34,12 @@ export XDG_RUNTIME_DIR
 [ -x "$WINE" ] || WINE=wine
 WINESERVER="$(dirname "$WINE")/wineserver"; [ -x "$WINESERVER" ] || WINESERVER=wineserver
 WC3='C:\Program Files (x86)\Warcraft III\Frozen Throne.exe'
-: "${WC3_ARGS:=-opengl}"   # fullscreen fills the display; -opengl avoids the
-                           # D3D8/dxvk CD gate. Required on xvfb (no Vulkan);
-                           # kept on gpu too (proven). word-split at call site.
+# Renderer is mode-aware: xvfb has no GPU -> software GL via -opengl (the default
+# D3D8->DXVK->Vulkan path renders black without hardware Vulkan). gpu/desktop are
+# GPU-backed (sway on the render node / mutter), so DXVK->Vulkan works and looks
+# like the desktop — no -opengl. `=` (not `:=`) so an explicit empty stays empty;
+# override WC3_ARGS to force either way. word-split at the call site.
+if [ "$MODE" = xvfb ]; then : "${WC3_ARGS:=-opengl}"; else : "${WC3_ARGS=}"; fi
 WIN_TITLE='Warcraft III'
 W="${RES%x*}"; H="${RES#*x}"
 
