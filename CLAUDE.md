@@ -32,7 +32,7 @@ persistent; `control.sh click`/`key`). xvfb uses xdotool for both.
 **Detection is anchor-based** (`lib/detect.py`, `sf phase`), not whole-screen
 classification. `lib/assets/anchors/<name>.png` are small static crops of UI
 elements (titles/button labels — never the animated background). detect.py
-searches each over the frame (resized to a canonical 800x600 = the standard
+searches each over the frame (resized to a canonical `CANON` = the standard
 render res; res-independent, coords scaled back to native) and reports which are
 present *and where* — so the
 driver gets a live click target, never a hardcoded coord (`lib/detect.py FRAME
@@ -41,7 +41,10 @@ present (`PHASE_RULES`, ordered — specific screens first since buttons like
 `btn_create_game`/`btn_cancel` recur). Covered: `main_menu`, `lan`,
 `map_select`, `lobby`, `dialog` (error/confirm popup — check first, dismiss via
 `btn_ok`), `in_game` (the `hud_menubar` Quests/Menu/Allies/Chat strip —
-map-independent). Transition frames (mid-animation) read `unknown` → driver
+map-independent). ⚠ **Render res moved to 640×480** (`CANON=(640,480)`) but the
+committed anchors were captured at 800×600 — small-text titles fail at 640, so
+detection is unreliable until anchors are **recaptured at 640×480** (the one
+deferred task). Transition frames (mid-animation) read `unknown` → driver
 retries. `loading` stays `unknown` on purpose (brief + map-specific art; waiting
 is the right behaviour). `defeat` not yet captured. A plain 1-human game can't
 start ("must have an opponent") — reach `in_game` via two instances (host+join,
@@ -229,9 +232,9 @@ FORWARD policy may be filtering bridged frames — `net.sh` sets
 - `set -euo pipefail` in every shell script. Make coordinates env-overridable
   (`: "${VAR:=default}"`) and re-derive dynamic positions from the live frame —
   never hardcode a position that can move.
-- **Standard render res is 800×600.** WC3's video res lives in the *registry*
-  (`user.reg`: `"reswidth"=dword:00000320` 800, `"resheight"=dword:00000258`
-  600), not a War3Preferences.txt. The sway output `RES` must match it or WC3
+- **Standard render res is 640×480.** WC3's video res lives in the *registry*
+  (`user.reg`: `"reswidth"=dword:00000280` 640, `"resheight"=dword:000001e0`
+  480), not a War3Preferences.txt. The sway output `RES` must match it or WC3
   renders smaller than the output (black margins) / stretched. Anchors are
   captured at 800×600 (`lib/detect.py` `CANON`); change res → recapture anchors (or
   rely on the canonical resize, but small-text titles degrade across a scale).
