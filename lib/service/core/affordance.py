@@ -28,8 +28,8 @@ from __future__ import annotations
 
 from typing import Literal, Optional, TypedDict
 
-import detect
-from detect import Found
+from core import detect
+from core.detect import Found
 
 
 # Closed DECISION vocabulary (resolution #3/#8): intents are decisions, not

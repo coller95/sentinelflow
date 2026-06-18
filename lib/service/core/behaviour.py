@@ -28,7 +28,7 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import Optional, Protocol, TypedDict
 
-from affordance import IntentId, Situation, by_intent
+from core.affordance import IntentId, Situation, by_intent
 
 
 # ---- the step + outcome -----------------------------------------------------

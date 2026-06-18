@@ -28,11 +28,11 @@ import sys
 import time
 import subprocess
 
-LIB = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
-from sway import Sway, load_state, STATE_DIR  # noqa: E402
-import detect  # noqa: E402
-import xinput  # noqa: E402
+from core.sway import Sway, load_state, STATE_DIR  # noqa: E402
+from core import detect  # noqa: E402
+from core import xinput  # noqa: E402
 
 
 def _mode() -> str:

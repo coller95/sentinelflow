@@ -21,10 +21,10 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-import behaviour  # noqa: E402
-from affordance import Found, Situation, read_situation, by_intent  # noqa: E402
-from behaviour import Outcome  # noqa: E402
-from detect import Anchor  # noqa: E402
+from core import behaviour  # noqa: E402
+from core.affordance import Found, Situation, read_situation, by_intent  # noqa: E402
+from core.behaviour import Outcome  # noqa: E402
+from core.detect import Anchor  # noqa: E402
 
 
 SCREEN = (640, 480)

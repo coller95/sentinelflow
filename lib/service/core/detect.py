@@ -37,7 +37,8 @@ from cv2.typing import MatLike
 CANON: tuple[int, int] = (640, 480)
 THRESHOLD = 0.70        # present-anchor floor (phase derivation)
 ACTION_THRESHOLD = 0.85  # stricter floor for the `--actions` decision list
-ANCHORDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "anchors")
+_PKGROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service
+ANCHORDIR = os.path.join(_PKGROOT, "apps", "wc3", "assets", "anchors")
 
 
 class Anchor(TypedDict):

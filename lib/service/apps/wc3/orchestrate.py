@@ -41,15 +41,15 @@ import time
 import subprocess
 from typing import Optional, Protocol, cast
 
-# the service modules import each other by bare name; add lib/service so
-# `import sfctl` resolves whether we are run as a script or imported in a test.
-_SVC = os.path.dirname(os.path.abspath(__file__))
+# add lib/service (the package root) so `from core.sfctl import ...` resolves
+# whether we are run as a script or imported in a test.
+_SVC = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # lib/service
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from sfctl import InstanceClient, JSON  # noqa: E402
+from core.sfctl import InstanceClient, JSON  # noqa: E402
 
-# repo root holds the `sf` entrypoint (lib/service/orchestrate.py -> ../../sf).
+# repo root holds the `sf` entrypoint (lib/service -> ../.. -> repo root).
 ROOT = os.path.dirname(os.path.dirname(_SVC))
 SF = os.path.join(ROOT, "sf")
 

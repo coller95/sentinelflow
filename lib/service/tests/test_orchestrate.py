@@ -25,8 +25,8 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-import orchestrate  # noqa: E402
-from sfctl import JSON  # noqa: E402
+from apps.wc3 import orchestrate  # noqa: E402
+from core.sfctl import JSON  # noqa: E402
 
 
 # A global, time-ordered transcript of every cross-instance event, so a single

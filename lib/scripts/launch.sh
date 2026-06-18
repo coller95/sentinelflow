@@ -164,7 +164,7 @@ EOF
   # $XDG_RUNTIME_DIR/sf-$SF_NAME.url for the client (sfctl.py).
   if [ -x "$VENV" ]; then
     echo ">> [gpu] starting control service"
-    SF_NAME="$SF_NAME" "$VENV" "$LIBROOT/service/service.py" >"$STATE_DIR/$SF_NAME.svc.log" 2>&1 &
+    SF_NAME="$SF_NAME" "$VENV" "$LIBROOT/service/core/service.py" >"$STATE_DIR/$SF_NAME.svc.log" 2>&1 &
     SVC_PID=$!
     for _ in $(seq 1 40); do [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] && break; sleep 0.25; done
     [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] \

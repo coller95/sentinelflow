@@ -50,16 +50,16 @@ import subprocess
 from typing import Any, Optional, TextIO, TypedDict, cast
 from urllib.parse import urlparse, parse_qs
 
-LIB = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
-from sway import Sway, load_state  # noqa: E402
-from detect import Anchors, Found  # noqa: E402
-from worker import run_device, prime  # noqa: E402
-import control  # noqa: E402
-import detect  # noqa: E402
-import affordance  # noqa: E402
-import behaviour  # noqa: E402
-from behaviour import Outcome, Planner, GuardFn  # noqa: E402
+from core.sway import Sway, load_state  # noqa: E402
+from core.detect import Anchors, Found  # noqa: E402
+from core.worker import run_device, prime  # noqa: E402
+from core import control  # noqa: E402
+from core import detect  # noqa: E402
+from core import affordance  # noqa: E402
+from core import behaviour  # noqa: E402
+from core.behaviour import Outcome, Planner, GuardFn  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
 # Device-owned caches, all built/used only on the worker thread (so they keep
