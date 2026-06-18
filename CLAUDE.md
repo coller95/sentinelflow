@@ -99,10 +99,14 @@ reports relaxed for cv2/i3ipc/Xlib).
   - `sf actions <name> [--watch]` prints the live page's move-set (the present
     `btn_*`/`hud_*` anchors as click targets, score ≥ `ACTION_THRESHOLD`;
     `title_*` excluded — they signal phase, aren't decisions).
-  - `sf drive <name> [goal]` auto-navigates to a goal screen (default `in_game`):
-    each loop reads the live phase and clicks the advancing anchor off the frame
-    (`ADVANCE` rules), dismisses `dialog` via `btn_ok`, waits out
-    loading/unknown, bails if stuck. The page-driven driver, no hardcoded coords.
+  - `sf drive <name> [goal]` auto-navigates to a goal screen (default `in_game`)
+    via the in-service **behaviour engine** (`POST /behaviour`, `behaviour.py`):
+    each loop reads the live **affordances** (`affordance.read_situation`) and
+    acts on the highest-priority goal intent actually present this frame — **not**
+    a `phase→coord` table (`GoalPlanner` is affordance-keyed; `tag` only
+    terminates/guards). Dismisses `dialog`, waits out loading/unknown, bails if
+    stuck. `sf drive`/`join`/`share` all `POST /behaviour`; `sf recon` execs
+    `orchestrate.py`. `sf situation <name>` prints the live affordance move-set.
   - `sf recon [host ho join jo]` (default `sf1 11 sf2 12`) orchestrates a
     2-instance LAN session: ups both, drives the host to its lobby, navigates the
     joiner into the host's game (row-select + Join), the host Starts, both load
@@ -122,15 +126,22 @@ reports relaxed for cv2/i3ipc/Xlib).
     timing (robust to load times); a `null`/`unknown` recorded phase isn't waited
     on. `/click` itself stays pixel-only — normalization lives in the
     record/replay layer.
-- `lib/scripts/` (shell infra + orchestration) — `bootstrap.sh`, `launch.sh`,
-  `net.sh`, `prefix.sh`, `instance.sh`, `recon.sh`, `join.sh`, `share.sh`,
-  `view.sh`.
-- `lib/service/` (python control plane) — `service.py` (the HTTP service),
-  `sfctl.py` (the client = `sf` data-plane), `sway.py` (i3ipc: window/output/res
+- `lib/scripts/` (shell — **pure infra only**, no game logic) — `bootstrap.sh`,
+  `launch.sh`, `net.sh`, `prefix.sh`, `instance.sh`, `view.sh`. All control, phase
+  detection, behaviour, and multi-instance orchestration moved OUT of the shell
+  into `lib/service/` (the behaviour flows `drive.py`/`join.sh`/`share.sh`/
+  `recon.sh` are gone — see `behaviour.py`/`orchestrate.py`).
+- `lib/service/` (python control plane — **everything above `instance`**) —
+  `service.py` (the async HTTP service + the `/behaviour` saga), `sfctl.py` (the
+  client = `sf` data-plane + `InstanceClient`), `sway.py` (i3ipc: window/output/res
   + `load_state` — a thin window/output layer, **not** input), `control.py` (raw
   I/O: grim capture), `xinput.py` (XTEST input via a persistent
   `Xlib.display.Display`: move/click/key), `detect.py` (anchor detection),
-  `drive.py` (page-driven nav), `assets/anchors/`.
+  `affordance.py` (pure `read_situation`: frame → the move-set of decision options,
+  page-decoupled), `behaviour.py` (the intent-sequence engine + drive/host/join/
+  share flows + the `Planner` in-game-policy seam), `orchestrate.py` (the
+  cross-instance `recon` driver — a client above the per-instance services),
+  `worker.py` (the single device worker), `assets/anchors/`.
 - Scripts in `lib/scripts/` resolve siblings via `LIB` (own dir), `lib/` via
   `LIBROOT` (for `service/`), and the repo root via `ROOT` (`.venv`,
   `war3-prefix.tar.zst`). `i3ipc` + `python-xlib` are venv deps (added by

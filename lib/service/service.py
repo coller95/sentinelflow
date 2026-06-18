@@ -29,12 +29,14 @@ Routes:
   GET  /window                         {name,class,xid,rect}
   GET  /phase[?json|?anchor=N|?actions] detection (preloaded anchors)
   GET  /situation                      the affordance view (Situation JSON)
+  GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
   POST /move    {x,y}                   pointer move
   POST /click   {x,y}                   human-like click
   POST /key     {k}                     key (name or char)
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
+  POST /behaviour {name,goal?}         start a behaviour (202 + job id; 409 if one runs)
 """
 from __future__ import annotations
 
@@ -56,6 +58,8 @@ from worker import run_device, prime  # noqa: E402
 import control  # noqa: E402
 import detect  # noqa: E402
 import affordance  # noqa: E402
+import behaviour  # noqa: E402
+from behaviour import Outcome, Planner, GuardFn  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
 # Device-owned caches, all built/used only on the worker thread (so they keep
@@ -248,6 +252,142 @@ def _job_init() -> None:
     control.screen()
 
 
+# ---- behaviour supervisor (the async saga) ----------------------------------
+# A behaviour runs MANY device ops over tens of seconds. It must NOT be one
+# run_device job (that would monopolize the single worker and head-of-line block
+# every other client). Instead it runs as an asyncio supervisor Task: each
+# capture/act is its OWN short run_device job and each settle is asyncio.sleep on
+# the event loop — so the worker is released between every step and concurrent
+# /phase, /health, /click from another client interleave freely. One active
+# behaviour per instance (a second POST /behaviour -> 409); two would fight the
+# same game.
+
+class ServiceSensor:
+    """Sensor port: situation() is ONE short run_device job (capture + detect +
+    read_situation), the same machinery _job_situation uses — so capture+decide
+    is one frame and the worker is released after it."""
+    async def situation(self) -> affordance.Situation:
+        _, payload = await run_device(_job_situation)
+        return cast(affordance.Situation, payload)
+
+
+class ServiceEffector:
+    """Effector port: click()/key() are each their OWN short run_device job (the
+    existing _job_click/_job_key — which also tap the macro recorder). wait() is
+    asyncio.sleep on the EVENT LOOP, NEVER the worker — so settles never hold the
+    device thread and /phase still answers mid-behaviour."""
+    async def click(self, x: int, y: int) -> None:
+        await run_device(lambda: _job_click(x, y))
+
+    async def key(self, k: str) -> None:
+        await run_device(lambda: _job_key(k))
+
+    async def wait(self, seconds: float) -> None:
+        await asyncio.sleep(seconds)
+
+
+class BehaviourJob(TypedDict):
+    """The tracked state of one running/finished behaviour supervisor."""
+    id: str
+    name: str
+    state: str                      # "running" | "done" | "failed"
+    outcome: Optional[Outcome]
+
+
+# At most one behaviour per instance (the worker is shared; two behaviours would
+# fight the same game). Guarded by the single event-loop thread — no lock needed.
+_behaviour: Optional[BehaviourJob] = None
+_behaviour_task: "Optional[asyncio.Task[None]]" = None
+_behaviour_done: Optional[asyncio.Event] = None
+
+
+def _make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
+    """Build the (planner, goal, guard_fn) for a named behaviour from behaviour.py.
+    Most behaviours use the standard guard; share uses guard_in_game (which does
+    NOT wait on unknown, so blind clicks inside the Alliances panel are not
+    blocked — see resolution #7)."""
+    gd = behaviour.guard                        # standard guard (menu-safe)
+    gi = behaviour.guard_in_game                # in-game guard (unknown allowed)
+    if name == "drive":
+        p, g = behaviour.make_drive(goal or "in_game")
+        return p, g, gd
+    if name == "host":
+        p, g = behaviour.make_host()
+        return p, g, gd
+    if name == "start":
+        # from the lobby, click Start and ride loading -> in_game (recon host leg
+        # 2, after the joiner is in). Same GoalPlanner as drive; lobby only
+        # affords start_game, so it clicks Start and waits out the map load.
+        p, g = behaviour.make_drive(goal or "in_game")
+        return p, g, gd
+    if name == "share":
+        p, g = behaviour.make_share()
+        return p, g, gi        # in-game guard: unknown OK (Alliances panel open)
+    if name == "join":
+        p, g = behaviour.make_join()
+        return behaviour.JoinGuard(p), g, gd
+    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share)")
+
+
+async def _run_behaviour_task(job: BehaviourJob, planner: Planner, goal: str,
+                              done: asyncio.Event,
+                              guard_fn: GuardFn = behaviour.guard) -> None:
+    """The supervisor coroutine: drive the engine to its Outcome, record it, and
+    signal completion (for ?wait long-poll). Never blocks the loop — every device
+    touch inside run_behaviour is its own short run_device job; settles sleep on
+    the loop."""
+    global _behaviour
+    try:
+        outcome = await behaviour.run_behaviour(
+            ServiceSensor(), ServiceEffector(), planner, goal=goal,
+            guard_fn=guard_fn)
+        job["state"] = "done" if outcome["ok"] else "failed"
+        job["outcome"] = outcome
+    except Exception as e:                          # a device/engine failure
+        job["state"] = "failed"
+        job["outcome"] = {"ok": False, "goal": goal, "tag": "",
+                          "steps_done": 0, "reason": f"error: {e}"}
+    finally:
+        done.set()
+
+
+def _start_behaviour(b: JSON) -> tuple[int, JSON]:
+    """POST /behaviour: start a named behaviour as a supervisor Task. 202 + a job
+    id, or 409 if one is already running. Runs on the event loop (not the worker)
+    so it can create the Task."""
+    global _behaviour, _behaviour_task, _behaviour_done
+    if _behaviour is not None and _behaviour["state"] == "running":
+        return 409, {"error": "a behaviour is already running",
+                     "job": _behaviour["id"], "name": _behaviour["name"]}
+    name = str(b.get("name", ""))
+    goal = str(b.get("goal", ""))
+    planner, g, gd = _make_planner(name, goal)
+    job_id = f"{name}-{int(time.time() * 1000)}"
+    job: BehaviourJob = {"id": job_id, "name": name, "state": "running", "outcome": None}
+    done = asyncio.Event()
+    _behaviour = job
+    _behaviour_done = done
+    _behaviour_task = asyncio.create_task(_run_behaviour_task(job, planner, g, done, gd))
+    return 202, {"job": job_id, "name": name, "state": "running"}
+
+
+async def _behaviour_status(qs: dict[str, list[str]]) -> tuple[int, JSON]:
+    """GET /behaviour: the current/last behaviour's status. ?wait=1 long-polls
+    until the running behaviour finishes (capped well under the client's 90s
+    timeout) before returning."""
+    if _behaviour is None:
+        return 404, {"error": "no behaviour has run"}
+    if "wait" in qs and _behaviour["state"] == "running" and _behaviour_done is not None:
+        try:
+            await asyncio.wait_for(_behaviour_done.wait(), timeout=BEHAVIOUR_WAIT_CAP)
+        except asyncio.TimeoutError:
+            pass                                    # still running — return current state
+    return 200, cast(JSON, dict(_behaviour))
+
+
+BEHAVIOUR_WAIT_CAP = 60.0    # ?wait long-poll cap, well under sfctl's 90s timeout
+
+
 def _eth0_ip() -> str:
     """The netns eth0 address (10.0.0.<octet>) the host reaches us by, else
     localhost (non-netns / debug)."""
@@ -286,7 +426,7 @@ def _json_response(code: int, obj: JSON) -> Response:
 
 
 _STATUS = {
-    200: "OK", 400: "Bad Request", 404: "Not Found",
+    200: "OK", 202: "Accepted", 400: "Bad Request", 404: "Not Found",
     409: "Conflict", 500: "Internal Server Error",
 }
 
@@ -353,6 +493,9 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
         if path == "/situation":
             code, payload = await run_device(_job_situation)
             return _json_response(code, payload)
+        if path == "/behaviour":
+            code, payload = await _behaviour_status(qs)
+            return _json_response(code, payload)
         if path == "/shot":
             out = qs.get("path", [f"/tmp/{NAME}.png"])[0]
             png = await run_device(lambda: _job_shot(out))
@@ -371,6 +514,11 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             if path == "/key":
                 k = str(b["k"])
                 return _json_response(200, await run_device(lambda: _job_key(k)))
+            if path == "/behaviour":
+                # runs on the event loop (creates the supervisor Task), NOT the
+                # worker — starting a behaviour must not block the device thread.
+                code, payload = _start_behaviour(b)
+                return _json_response(code, payload)
             if path == "/record":
                 return _json_response(200, await run_device(lambda: _record(b)))
             if path == "/res":

@@ -50,10 +50,14 @@ case "$cmd" in
     exec env SF_NAME="$name" "$SCRIPTS/view.sh" "$@" ;;
   drive)
     name="${1:?usage: sf drive <name> [goal]}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/drive.py" "$@" ;;
-  recon)                 exec "$SCRIPTS/recon.sh" "$@" ;;
-  join)                  exec "$SCRIPTS/join.sh" "$@" ;;
-  share)                 exec "$SCRIPTS/share.sh" "$@" ;;
+    exec env SF_NAME="$name" "$PY" "$SERVICE/sfctl.py" behaviour drive "$@" ;;
+  recon)                 exec "$PY" "$SERVICE/orchestrate.py" "$@" ;;
+  join)
+    name="${1:?usage: sf join <name>}"; shift
+    exec env SF_NAME="$name" "$PY" "$SERVICE/sfctl.py" behaviour join "$@" ;;
+  share)
+    name="${1:?usage: sf share <name>}"; shift
+    exec env SF_NAME="$name" "$PY" "$SERVICE/sfctl.py" behaviour share "$@" ;;
   ""|-h|--help|help)     sed -n '5,27p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac

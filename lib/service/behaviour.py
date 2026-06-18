@@ -152,9 +152,27 @@ def guard(s: Situation) -> Optional[Step]:
     return None
 
 
+def guard_in_game(s: Situation) -> Optional[Step]:
+    """A guard variant for in-game behaviours (e.g. share): clears dialogs and
+    waits out loading, but does NOT wait on unknown — in-game panels (Alliances)
+    cover the HUD and make the phase read unknown; that is EXPECTED during share
+    (resolution #7: Escape-as-confirm is MENU-ONLY; never sent mid-share). Without
+    this the standard guard blocks every blind click after F11 opens the panel."""
+    if s["tag"] == "dialog":
+        return Step("confirm", settle=DIALOG_SETTLE)
+    if s["tag"] == "loading":
+        return Step(wait=True, settle=WAIT_SETTLE)
+    return None
+
+
 # ---- the engine — one loop, capture/decide/act discipline -------------------
+from typing import Callable
+GuardFn = Callable[[Situation], Optional[Step]]
+
+
 async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
-                        goal: str = "", max_steps: int = MAX_STEPS) -> Outcome:
+                        goal: str = "", max_steps: int = MAX_STEPS,
+                        guard_fn: GuardFn = guard) -> Outcome:
     """Drive `planner` against the live situation until done/goal/stuck/exhausted.
 
     Each iteration: capture ONE Situation, decide (guard wins, else planner),
@@ -180,7 +198,7 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
             stuck = 0
         last_tag = tag
 
-        step = guard(s) or planner.next(s)
+        step = guard_fn(s) or planner.next(s)
         if step is None:
             return _ok(goal, tag, step_n, "planner done")
 

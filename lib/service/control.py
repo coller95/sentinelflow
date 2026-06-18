@@ -12,7 +12,7 @@ and drives the backend for the active MODE (see CLAUDE.md):
 Coordinates are display pixels (the window fills it at 0,0). Re-derive dynamic
 positions from the live frame — never hardcode a movable one.
 
-This file is raw I/O only; flows live elsewhere (drive.py, recon.sh). In the
+This file is raw I/O only; flows live elsewhere (behaviour.py, orchestrate.py). In the
 async service, every function here runs on the single device-worker thread (see
 worker.py): grim/xinput/the file writes are all single-owner, so capture and
 input never race.

@@ -7,8 +7,7 @@ URL is read from $XDG_RUNTIME_DIR/sf-<name>.url (written by the service; a
 filesystem path, host-readable even though the service runs in the netns).
 Override with SVC_URL.
 
-Output formats match the old control.sh contracts so recon.sh / join.sh /
-drive.py keep parsing `phase` the same way:
+Output formats are stable so callers can parse `phase` the same way:
   phase            -> "<phase> <score>"
   phase --anchor N -> "<cx> <cy>"   (exit 2 if absent)
   phase --json     -> the JSON
@@ -48,12 +47,15 @@ JSON = dict[str, Any]
 
 def _resolve_url(name: str) -> str:
     """The service base URL for `name`: SVC_URL override, else the URL file the
-    service wrote to $XDG_RUNTIME_DIR/sf-<name>.url."""
+    service wrote to $XDG_RUNTIME_DIR/sf-<name>.url. Raises FileNotFoundError
+    when the URL file is absent (service not yet up); callers that need a hard
+    exit (CLI) should catch it and sys.exit; the orchestrator's tag_of() catches
+    it as an ordinary Exception and retries until the boot gate passes."""
     if os.environ.get("SVC_URL"):
         return os.environ["SVC_URL"].rstrip("/")
     f = os.path.join(XDG, f"sf-{name}.url")
     if not os.path.exists(f):
-        sys.exit(f"!! no service for {name} at {f} (is it up? launch.sh starts it)")
+        raise FileNotFoundError(f"!! no service for {name} at {f} (is it up? launch.sh starts it)")
     return open(f).read().strip().rstrip("/")
 
 
@@ -61,18 +63,26 @@ class InstanceClient:
     """The HTTP half of sfctl, one per instance. Factored out so the cross-
     instance orchestrator (Phase B) can drive N services with the same client.
     The module-level base_url/req/get_json/post below are thin wrappers over an
-    InstanceClient(NAME), so the CLI stays byte-for-byte identical."""
+    InstanceClient(NAME), so the CLI stays byte-for-byte identical.
+
+    URL resolution is LAZY (on first req()): constructing InstanceClient(name)
+    succeeds even before the service is up; the URL file is read on the first
+    actual HTTP call. This lets the orchestrator call make_client() immediately
+    after sf_up() and then poll via wait_tag() — which catches FileNotFoundError
+    as an ordinary Exception and retries until the boot gate passes."""
 
     def __init__(self, name: str) -> None:
         self.name = name
-        self._base = _resolve_url(name)
+        self._base: Optional[str] = None    # resolved lazily on first req()
 
     def base_url(self) -> str:
+        if self._base is None:
+            self._base = _resolve_url(self.name)
         return self._base
 
     def req(self, method: str, path: str, body: Optional[JSON] = None,
             timeout: float = 90) -> HTTPResponse:
-        url = self._base + path
+        url = self.base_url() + path
         data = json.dumps(body).encode() if body is not None else None
         r = urllib.request.Request(url, data=data, method=method,
                                    headers={"Content-Type": "application/json"} if data else {})
@@ -86,7 +96,10 @@ class InstanceClient:
 
 
 def base_url() -> str:
-    return _resolve_url(NAME)
+    try:
+        return _resolve_url(NAME)
+    except FileNotFoundError as e:
+        sys.exit(str(e))
 
 
 def req(method: str, path: str, body: Optional[JSON] = None,
@@ -162,6 +175,40 @@ def cmd_situation(args: list[str]) -> None:
         print(f"  {a['intent']:<18} {a['kind']:<6} {tgt}  ({a['score']:.2f})")
 
 
+def cmd_behaviour(args: list[str]) -> None:
+    """Start a named behaviour on the service and poll to completion.
+
+    POST /behaviour {name, goal?} -> 202 + a job id (or 409 if one already runs);
+    then GET /behaviour?wait=1 long-polls each cycle until the job leaves
+    "running", printing the final outcome. Exit code reflects outcome["ok"].
+    Usage: sf behaviour <name> {drive|host|join|share} [goal]."""
+    if not args:
+        sys.exit("usage: sf behaviour <name> {drive|host|join|share} [goal]")
+    name = args[0]
+    body: JSON = {"name": name}
+    if name == "drive" and len(args) > 1:
+        body["goal"] = args[1]
+    try:
+        started = post("/behaviour", body)
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            sys.exit(f"!! a behaviour is already running ({e.read().decode()})")
+        if e.code == 400:
+            sys.exit(f"!! bad behaviour: {e.read().decode()}")
+        raise
+    print(f">> [{NAME}] behaviour {name} started (job {started.get('job')})", file=sys.stderr)
+    while True:
+        st = get_json("/behaviour?wait=1")
+        if st.get("state") != "running":
+            break
+    outcome = cast("Optional[JSON]", st.get("outcome"))
+    if outcome is None:
+        sys.exit(f"!! behaviour {name} ended without an outcome ({st.get('state')})")
+    print(f"{'reached' if outcome['ok'] else 'failed'} {outcome.get('goal') or name}: "
+          f"tag={outcome['tag']} steps={outcome['steps_done']} ({outcome['reason']})")
+    sys.exit(0 if outcome["ok"] else 1)
+
+
 def cmd_record(args: list[str]) -> None:
     action = args[0] if args else ""
     if action == "start":
@@ -208,7 +255,7 @@ def cmd_replay(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|move|click|key|phase|situation|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|move|click|key|phase|situation|behaviour|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -224,6 +271,8 @@ def main(argv: list[str]) -> None:
         cmd_phase(rest)
     elif cmd == "situation":
         cmd_situation(rest)
+    elif cmd == "behaviour":
+        cmd_behaviour(rest)
     elif cmd == "actions":
         cmd_actions(rest)
     elif cmd == "record":
@@ -239,4 +288,7 @@ def main(argv: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv)
+    try:
+        main(sys.argv)
+    except FileNotFoundError as e:
+        sys.exit(str(e))

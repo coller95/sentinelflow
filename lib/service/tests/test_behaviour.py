@@ -267,5 +267,44 @@ class TestJoin(unittest.TestCase):
         self.assertIn("l", keys)        # lan repopulate
 
 
+class TestSupervisorSaga(unittest.TestCase):
+    """The service supervisor pattern (service.py): run_behaviour as an asyncio
+    Task whose Effector.wait is asyncio.sleep (loop, not the worker) reaches an
+    Outcome, and a concurrent poll observes it WITHOUT blocking. Modelled on
+    _run_behaviour_task: a Task drives the engine; another coroutine awaits its
+    completion event and reads the result — proving the loop stays responsive."""
+
+    def test_task_reaches_outcome_while_pollable(self) -> None:
+        async def saga() -> tuple[Outcome, str]:
+            planner, goal = behaviour.make_drive("in_game")
+            sensor = FakeSensor([
+                (MAIN_MENU, "main_menu"), (LAN, "lan"),
+                (LOBBY, "lobby"), (IN_GAME, "in_game"),
+            ])
+            eff = FakeEffector()
+            box: dict[str, Outcome] = {}
+            done = asyncio.Event()
+
+            async def supervisor() -> None:
+                box["out"] = await behaviour.run_behaviour(sensor, eff, planner, goal=goal)
+                done.set()
+
+            task = asyncio.create_task(supervisor())
+            # a concurrent "GET /behaviour?wait=1" long-poll: it awaits the same
+            # completion event off the loop — never blocked by the running Task.
+            await asyncio.wait_for(done.wait(), timeout=5)
+            await task
+            return box["out"], "polled"
+
+        loop = asyncio.new_event_loop()
+        try:
+            out, marker = loop.run_until_complete(saga())
+        finally:
+            loop.close()
+        self.assertEqual(marker, "polled")
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["tag"], "in_game")
+
+
 if __name__ == "__main__":
     unittest.main()

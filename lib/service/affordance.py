@@ -86,14 +86,15 @@ class Situation(TypedDict):
 # type). hud_menubar is in-game EVIDENCE only (gates open_allies); it is not a
 # decision target itself, so it has no entry here.
 ANCHOR_INTENT: dict[str, IntentId] = {
-    "btn_single_player":      "single_player",
-    "btn_local_area_network": "lan",
-    "btn_create_game":        "create_game",
-    "btn_start_game":         "start_game",
-    "btn_join_game":          "join_game",
-    "btn_ok":                 "confirm",
-    "btn_cancel":             "back",
-    "btn_quit":               "quit",
+    "btn_single_player":        "single_player",
+    "btn_local_area_network":   "lan",
+    "btn_create_game":          "create_game",
+    "btn_create_game_confirm":  "create_game",  # same intent, map_select variant
+    "btn_start_game":           "start_game",
+    "btn_join_game":            "join_game",
+    "btn_ok":                   "confirm",
+    "btn_cancel":               "back",
+    "btn_quit":                 "quit",
 }
 
 # decision -> hotkey (CLAUDE.md: `l` opens LAN, F11 alliances, Escape back/dismiss).
