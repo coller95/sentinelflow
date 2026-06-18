@@ -30,7 +30,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Protocol, TypedDict
+from typing import Protocol, TypedDict, cast
 
 from core.affordance import Situation, by_intent
 
@@ -100,6 +100,24 @@ class Planner(Protocol):
     Situation, or None when the planner is done/idle. Pure, sync, testable."""
     def next(self, s: Situation) -> Step | None: ...
     def on_acted(self, step: Step) -> None: ...     # engine notifies on a successful act
+
+
+# A planner whose policy depends on SCALAR sensings (not just anchors) declares
+# the NORMALIZED regions to sample per frame; the service Sensor reads each via
+# the generic brightness sensor and fills Situation["state"][name] before the
+# planner decides. Region = (nx0,ny0,nx1,ny1). Kept app-agnostic: the engine
+# never knows WHAT a region means (e.g. an ability cooldown) — only the app's
+# planner does. A planner without this attr samples nothing (state stays {}).
+StateRegions = dict[str, tuple[float, float, float, float]]
+
+
+def planner_regions(planner: Planner) -> StateRegions:
+    """The state regions a planner wants sampled, or {} if it declares none.
+    Duck-typed (optional capability) so ScriptPlanner/GoalPlanner stay unchanged."""
+    regions: object = getattr(planner, "sensor_regions", {})
+    if not isinstance(regions, dict):
+        return {}
+    return cast(StateRegions, regions)
 
 
 @dataclass

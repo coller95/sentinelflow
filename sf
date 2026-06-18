@@ -26,7 +26,7 @@
 #   sf send-gold   <name> <row> <clicks>  in-game: send gold to ally row (F11, +100/click, Accept)
 #   sf send-lumber <name> <row> <clicks>  in-game: send lumber to ally row (F11, +100/click, Accept)
 #   sf pick-hero <name> <hero>  in-game: select typed barracks + pick hero card cell (e.g. frog)
-#   sf cast  <name> <hero> <ability> [count]  in-game cast-when-ready loop (e.g. frog stack_buff)
+#   sf cast  <name> <hero> <ability> [count]  in-game cast-when-ready behaviour (e.g. frog stack_buff)
 #   sf record <name> start <file>|stop  record inputs to a macro (JSONL)
 #   sf replay <name> <file> [--sync]    replay a macro (--sync waits per-step phase)
 #   sf view  <name>            live remote view (wayvnc)

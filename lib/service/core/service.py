@@ -354,12 +354,35 @@ def _job_init() -> None:
 # behaviour per instance (a second POST /behaviour -> 409); two would fight the
 # same game.
 
+def _job_situation_state(regions: behaviour.StateRegions) -> tuple[int, JSON]:
+    """_job_situation, plus the planner's declared SCALAR sensings read off the
+    SAME frame: for each named region, the generic brightness sensor's mean ->
+    Situation["state"][name]. One capture feeds both the affordances and the state
+    (no second screenshot), so the planner's perception is coherent. Reused frame
+    path matches _job_situation; cv2 runs on the worker."""
+    f = f"/tmp/{NAME}-sit.png"
+    control.shot(f)
+    sit = _coupler.perceive(f, control.screen())
+    if regions:
+        sit["state"] = {name: detect.region_mean(f, r) for name, r in regions.items()}
+    return 200, cast(JSON, sit)
+
+
 class ServiceSensor:
     """Sensor port: situation() is ONE short run_device job (capture + detect +
     read_situation), the same machinery _job_situation uses — so capture+decide
-    is one frame and the worker is released after it."""
+    is one frame and the worker is released after it. `regions` (a planner's
+    declared StateRegions, default none) are sampled off the SAME frame into
+    Situation["state"] — so a state-driven planner (e.g. cast-when-ready) reads
+    its cooldown brightness from the same capture as its affordances."""
+    def __init__(self, regions: behaviour.StateRegions | None = None) -> None:
+        self._regions: behaviour.StateRegions = regions or {}
+
     async def situation(self) -> affordance.Situation:
-        _, payload = await run_device(_job_situation)
+        if not self._regions:
+            _, payload = await run_device(_job_situation)
+            return cast(affordance.Situation, payload)
+        _, payload = await run_device(lambda: _job_situation_state(self._regions))
         return cast(affordance.Situation, payload)
 
 
@@ -407,8 +430,12 @@ async def _run_behaviour_task(job: BehaviourJob, planner: Planner, goal: str,
     the loop."""
     global _behaviour
     try:
+        # a state-driven planner (e.g. cast-when-ready) declares the regions to
+        # sample; the sensor fills Situation["state"] off the same frame. Plain
+        # planners declare none -> the sensor samples nothing (state stays {}).
+        sensor = ServiceSensor(behaviour.planner_regions(planner))
         outcome = await behaviour.run_behaviour(
-            ServiceSensor(), ServiceEffector(), planner, goal=goal,
+            sensor, ServiceEffector(), planner, goal=goal,
             guard_fn=guard_fn, wait_tags=_coupler.wait_tags)
         job["state"] = "done" if outcome["ok"] else "failed"
         job["outcome"] = outcome

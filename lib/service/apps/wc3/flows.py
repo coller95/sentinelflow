@@ -235,6 +235,86 @@ class PickHeroPlanner:
         self._i += 1
 
 
+@dataclass
+class CastPlanner:
+    """Cast a hero ability WHEN READY (the in-game INFERENCE loop, server-side).
+
+    The policy is state-driven, not affordance-driven: each frame the sensor fills
+    `s["state"]["cooldown"]` with the ability icon's mean brightness (the service
+    samples `sensor_regions` off the same capture). If it is above `ready_threshold`
+    the ability is OFF cooldown -> emit ONE chained click (activate the icon, then
+    click the cast target — back-to-back so the target-cursor doesn't lapse), count
+    one cast; else it is on cooldown -> emit a wait Step (the engine sleeps + re-
+    reads). Stops at `count` casts. The hero is selected up front (select_key,
+    twice — the second press centres the camera, per the in-game facts).
+
+    `sensor_regions` (read by core.behaviour.planner_regions) declares the one
+    region the engine must sample: the cooldown brightness box. This keeps the WC3
+    ability POLICY in the coupler (matching pick_hero/share) — the engine stays
+    app-agnostic and never learns what "cooldown" means."""
+    select_key: str
+    activate: tuple[float, float]
+    target: tuple[float, float]
+    cooldown_region: tuple[float, float, float, float]
+    ready_threshold: float
+    count: int
+    settle: float
+    wait_settle: float
+    sensor_regions: dict[str, tuple[float, float, float, float]] = field(default_factory=lambda: {})
+    _selects: int = 0
+    _cast: int = 0
+
+    def __post_init__(self) -> None:
+        self.sensor_regions = {"cooldown": self.cooldown_region}
+
+    def next(self, s: Situation) -> Step | None:
+        select_hero: IntentId = "select_hero"
+        cast_ability: IntentId = "cast_ability"
+        # select + centre the hero: press the select key TWICE (the 2nd press
+        # centres the camera on the hero, per the in-game facts) before casting.
+        if self._selects < 2:
+            return Step(select_hero, via="key", force_key=self.select_key, settle=0.4)
+        if self._cast >= self.count:
+            return None
+        brightness = s["state"].get("cooldown", 0.0)
+        if brightness > self.ready_threshold:
+            # READY: activate the icon then click the target, back-to-back (chained
+            # so the target-cursor doesn't lapse between the two clicks).
+            return Step(cast_ability, blind=self.activate,
+                        chain=[self.activate, self.target], settle=self.settle)
+        return Step(wait=True, settle=self.wait_settle)   # on cooldown -> re-poll
+
+    def on_acted(self, step: Step) -> None:
+        if self._selects < 2:
+            self._selects += 1
+        elif step.chain is not None:        # a real cast (not the select/wait)
+            self._cast += 1
+
+
+def make_cast(spec: str) -> tuple[CastPlanner, str]:
+    """Build a CastPlanner from `spec` = "<hero> <ability> [count]". Resolves the
+    AbilitySpec from the WC3 registry (apps.wc3.heroes). Env overrides (kept from
+    the old client loop, normalized): CAST_TARGET="nx ny", CAST_SETTLE (post-cast),
+    CAST_WAIT (on-cooldown re-poll)."""
+    parts = spec.split()
+    if len(parts) < 2:
+        raise ValueError("cast spec = '<hero> <ability> [count]'")
+    hero, ability = parts[0], parts[1]
+    count = int(parts[2]) if len(parts) > 2 else 5
+    ab = heroes.find_ability(hero, ability)
+    if ab is None:
+        raise ValueError(f"unknown ability {hero}/{ability} (see apps/wc3/heroes.py ABILITIES)")
+    target = ab["target"] or (0.5, 0.45)
+    if os.environ.get("CAST_TARGET"):
+        tx, ty = os.environ["CAST_TARGET"].split()
+        target = (float(tx), float(ty))
+    return (CastPlanner(
+        select_key=ab["select_key"], activate=ab["activate"], target=target,
+        cooldown_region=ab["cooldown_region"], ready_threshold=ab["ready_threshold"],
+        count=max(1, count), settle=float(os.environ.get("CAST_SETTLE", "0.6")),
+        wait_settle=float(os.environ.get("CAST_WAIT", "1.0"))), "")
+
+
 def make_pick_hero(spec: str) -> tuple[PickHeroPlanner, str]:
     """Build a PickHeroPlanner. `spec` is a registry hero key ("frog"/"clawed"/
     "muradin"/...) or a raw "<barracks_nx> <barracks_ny> <col> <row>". Registry mode
@@ -375,5 +455,11 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         # goal = "<hero>" (registry) or "<barracks_nx> <barracks_ny> <col> <row>".
         p, g = make_pick_hero(goal)
         return p, g, guard_in_game
+    if name == "cast":
+        # goal = "<hero> <ability> [count]". State-driven (cooldown brightness);
+        # in-game guard (the panel-free HUD reads in_game, but unknown frames mid-
+        # cast must not be waited out by the planner — guard_in_game leaves unknown).
+        p, g = make_cast(goal)
+        return p, g, guard_in_game
     raise ValueError(f"unknown behaviour {name!r} "
-                     "(want drive|host|start|join|share|send_resource|pick_hero)")
+                     "(want drive|host|start|join|share|send_resource|pick_hero|cast)")

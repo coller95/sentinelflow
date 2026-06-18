@@ -57,6 +57,10 @@ class Situation(TypedDict):
     score: float
     affordances: list[Affordance]  # the move-set: anchored (score desc) then key
     raw: Found                     # underlying anchor dict — debug / escape hatch
+    state: dict[str, float]        # named SCALAR sensings (e.g. an ability icon's
+                                   # cooldown brightness) — empty for pure perception;
+                                   # filled by a state-augmenting Sensor when a flow
+                                   # declares regions (see behaviour.StateRegions).
 
 
 class KeySpec(TypedDict):
@@ -129,7 +133,7 @@ def read_situation(found: Found, screen: tuple[int, int], tag: str,
         })
 
     return {"tag": tag, "score": round(score, 4),
-            "affordances": anchored + keys, "raw": found}
+            "affordances": anchored + keys, "raw": found, "state": {}}
 
 
 def by_intent(s: Situation, intent: str) -> Affordance | None:

@@ -46,6 +46,8 @@ IntentId = Literal[
     "set_race",          # joiner lobby: open own race dropdown + pick Human (chained blind clicks)
     "select_barracks",   # in-game: select a typed barracks (its card holds that attr's heroes)
     "pick_hero",          # in-game: click a hero's command-card cell to spawn it
+    "select_hero",        # in-game: hotkey-select the hero (cast flow; force_key)
+    "cast_ability",       # in-game: activate an ability icon + click the cast target
     "barracks_strength",     # the selected-barracks HUD name (verify the right barracks)
     "barracks_agility",
     "barracks_intelligence",
