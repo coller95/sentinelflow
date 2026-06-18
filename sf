@@ -26,6 +26,7 @@
 #   sf record <name> start <file>|stop  record inputs to a macro (JSONL)
 #   sf replay <name> <file> [--sync]    replay a macro (--sync waits per-step phase)
 #   sf view  <name>            live remote view (wayvnc)
+#   sf reload <name>           restart ONLY the control service (game stays up; reloads edited py)
 #   sf ls    <name>            print the instance's session env
 #   sf launch [env…]           low-level single launch (advanced; see lib/scripts/launch.sh)
 #
@@ -51,6 +52,7 @@ case "$cmd" in
   view)
     name="${1:?usage: sf view <name>}"; shift
     exec env SF_NAME="$name" "$SCRIPTS/view.sh" "$@" ;;
+  reload)                exec "$SCRIPTS/reload.sh" "$@" ;;
   drive)
     name="${1:?usage: sf drive <name> [goal]}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour drive "$@" ;;
@@ -64,6 +66,6 @@ case "$cmd" in
   send-gold|send-lumber)
     name="${1:?usage: sf $cmd <name> <row> <clicks>}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,30p' "$0" | sed 's/^#\s\?//' ;;
+  ""|-h|--help|help)     sed -n '5,31p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac

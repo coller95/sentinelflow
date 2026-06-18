@@ -58,6 +58,11 @@ class Step:
     repeat: int = 1                         # click this many times back-to-back in
                                             # ONE iteration (no re-capture between) —
                                             # e.g. the +100/click resource-send box
+    chain: list[tuple[float, float]] | None = None   # DISTINCT blind clicks fired
+                                            # back-to-back in ONE iteration (no
+                                            # capture between) — e.g. open a lobby
+                                            # dropdown then pick an entry before it
+                                            # auto-closes. Overrides blind/repeat.
     settle: float = 2.0
     done: Done | None = None
 
@@ -200,6 +205,11 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
         kind, nx, ny, key = target
         if kind == "key":
             await effector.key(key or "")
+        elif step.chain:
+            # DISTINCT blind clicks back-to-back, no capture between (open a lobby
+            # dropdown then pick the entry before it auto-closes).
+            for cx, cy in step.chain:
+                await effector.click(cx, cy)
         else:
             # repeat>1: fire the same blind click back-to-back in THIS iteration —
             # no re-capture/detect between (the +100/click resource-send box).
