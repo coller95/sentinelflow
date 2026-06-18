@@ -158,6 +158,30 @@ def cmd_hover(args: list[str]) -> None:
     cmd_grid(args[2:])          # the region/step/--out pass straight to the grid endpoint
 
 
+def cmd_discover(args: list[str]) -> None:
+    """Discovery scan: hover each point (NO click) and capture its tooltip box, so the
+    INTENT of each button is read before clicking. Usage:
+      sf discover <name> nx1 ny1 [nx2 ny2 ...]
+    Saves /tmp/<name>-tip<i>.png per point (read them together — the 'parallel'
+    read). Tooltip region defaults to the in-game command-tooltip box (native
+    "398 260 640 342"); SF_TIP_REGION="x0 y0 x1 y1" overrides; HOVER_SETTLE tunes the
+    dwell (default 0.9s)."""
+    nums = [a for a in args if not a.startswith("--")]
+    if len(nums) < 2 or len(nums) % 2:
+        sys.exit("usage: sf discover <name> nx1 ny1 [nx2 ny2 ...]")
+    region = os.environ.get("SF_TIP_REGION", "398 260 640 342").split()
+    q = "&".join(f"{k}={int(float(v))}" for k, v in zip(("x0", "y0", "x1", "y1"), region, strict=False))
+    settle = float(os.environ.get("HOVER_SETTLE", "0.9"))
+    for i in range(0, len(nums), 2):
+        post("/move", {"nx": float(nums[i]), "ny": float(nums[i + 1])})
+        time.sleep(settle)
+        data = req("GET", f"/grid?{q}").read()
+        out = f"/tmp/{NAME}-tip{i // 2 + 1}.png"
+        with open(out, "wb") as fh:
+            fh.write(data)
+        print(out)
+
+
 def cmd_phase(args: list[str]) -> None:
     if "--anchor" in args:
         name = args[args.index("--anchor") + 1]
@@ -332,6 +356,8 @@ def main(argv: list[str]) -> None:
         cmd_grid(rest)
     elif cmd == "hover":
         cmd_hover(rest)
+    elif cmd == "discover":
+        cmd_discover(rest)
     elif cmd == "move":
         post("/move", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "click":

@@ -10,6 +10,7 @@
 #   sf shot  <name> [out.png]  screenshot the instance
 #   sf grid  <name> [x0 y0 x1 y1] [step] [--out f]  shot + labeled native-px grid (locate)
 #   sf hover <name> <nx> <ny> [x0 y0 x1 y1]  move (no click) + settle + grid a region (read tooltip)
+#   sf discover <name> nx1 ny1 [nx2 ny2 ...]  hover each point + grab its tooltip box (read intents)
 #   sf move  <name> <nx> <ny>  move the pointer (NORMALIZED coords, 0..1)
 #   sf click <name> <nx> <ny>  click (NORMALIZED coords, 0..1)
 #   sf key   <name> <k>        press a key
@@ -48,7 +49,7 @@ case "$cmd" in
   bootstrap)             exec "$SCRIPTS/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
-  shot|grid|hover|move|click|key|phase|situation|actions|res|health|ls|record|replay)
+  shot|grid|hover|discover|move|click|key|phase|situation|actions|res|health|ls|record|replay)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
   view)
@@ -71,6 +72,6 @@ case "$cmd" in
   pick-hero)
     name="${1:?usage: sf pick-hero <name> <hero>|<barracks_nx ny col row>}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" pick-hero "$@" ;;
-  ""|-h|--help|help)     sed -n '5,33p' "$0" | sed 's/^#\s\?//' ;;
+  ""|-h|--help|help)     sed -n '5,34p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac
