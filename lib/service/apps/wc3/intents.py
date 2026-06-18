@@ -43,6 +43,11 @@ IntentId = Literal[
     "share_units_row1",  # distinct intents (resolution #6) so by_intent stays
     "share_units_row2",  # a pure first-match — the two ally rows disambiguated
     "accept",           # alias decision for the share Accept (see commit)
+    "delete",           # single_player_profiles: delete a profile
+    "select",           # single_player_profiles: select a profile
+    "gameplay",         # options: Gameplay tab
+    "video",            # options: Video tab
+    "sound",            # options: Sound tab
 ]
 
 
@@ -61,6 +66,11 @@ ANCHOR_INTENT: dict[str, IntentId] = {
     "btn_ok":                   "confirm",
     "btn_cancel":               "back",
     "btn_quit":                 "quit",
+    "btn_delete":               "delete",
+    "btn_select":               "select",
+    "btn_gameplay":             "gameplay",
+    "btn_video":                "video",
+    "btn_sound":                "sound",
 }
 
 # decision -> hotkey (CLAUDE.md: `l` opens LAN, F11 alliances, Escape back/dismiss).
