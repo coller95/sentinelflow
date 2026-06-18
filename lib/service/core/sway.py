@@ -28,8 +28,9 @@ from __future__ import annotations
 import os
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Iterator, Optional, cast
+from typing import cast
 
 from i3ipc import Connection
 
@@ -43,8 +44,8 @@ class WindowMatch:
     layer (e.g. apps/wc3 passes WC3's class/title). core/ carries no app window
     identity; window() matches a con whose X11 class == `window_class` OR whose
     title == `window_name` (either may be None to match on the other alone)."""
-    window_class: Optional[str] = None
-    window_name: Optional[str] = None
+    window_class: str | None = None
+    window_name: str | None = None
 
 
 @dataclass(frozen=True)
@@ -52,7 +53,7 @@ class Win:
     """The app window, projected from an i3ipc Con into typed fields (the i3ipc
     reply attributes are Unknown in the stubs, so we read them once here)."""
     name: str
-    window_class: Optional[str]
+    window_class: str | None
     window: int
     x: int
     y: int
@@ -60,7 +61,7 @@ class Win:
     height: int
 
 
-def load_state(name: Optional[str] = None) -> str:
+def load_state(name: str | None = None) -> str:
     """Populate os.environ from the instance's session env (written by launch.sh).
 
     The state file is plain KEY=value lines and is AUTHORITATIVE — its values
@@ -89,8 +90,8 @@ class Sway:
     """A thin i3ipc handle to the per-instance sway: find the WC3 window, read /
     set the output mode. Construct after load_state() (needs SWAYSOCK/OUTPUT)."""
 
-    def __init__(self, sock: Optional[str] = None, output: Optional[str] = None,
-                 match: Optional[WindowMatch] = None) -> None:
+    def __init__(self, sock: str | None = None, output: str | None = None,
+                 match: WindowMatch | None = None) -> None:
         self.conn = Connection(socket_path=sock or os.environ["SWAYSOCK"])
         self.output = output or os.environ.get("OUTPUT", "HEADLESS-1")
         # The app supplies the window identity (class/title); core/ holds none.
@@ -102,28 +103,28 @@ class Sway:
         for ch in children:
             yield from self._walk(ch)
 
-    def window(self) -> Optional[Win]:
+    def window(self) -> Win | None:
         """The app con projected into a typed Win (or None). Match by X11 class
         (stable) then title, per the app-supplied WindowMatch."""
         m = self.match
         for n in self._walk(self.conn.get_tree()):
-            wclass = cast(Optional[str], getattr(n, "window_class", None))
-            wname = cast(Optional[str], getattr(n, "name", None))
+            wclass = cast(str | None, getattr(n, "window_class", None))
+            wname = cast(str | None, getattr(n, "name", None))
             if ((m.window_class is not None and wclass == m.window_class)
                     or (m.window_name is not None and wname == m.window_name)):
-                rect = getattr(n, "rect")
+                rect = getattr(n, "rect")  # noqa: B009 - i3ipc con is object/Any; getattr keeps pyright strict happy
                 return Win(
                     name=cast(str, wname),
                     window_class=wclass,
-                    window=int(cast(int, getattr(n, "window"))),
-                    x=int(cast(int, getattr(rect, "x"))),
-                    y=int(cast(int, getattr(rect, "y"))),
-                    width=int(cast(int, getattr(rect, "width"))),
-                    height=int(cast(int, getattr(rect, "height"))),
+                    window=int(cast(int, getattr(n, "window"))),  # noqa: B009
+                    x=int(cast(int, getattr(rect, "x"))),  # noqa: B009
+                    y=int(cast(int, getattr(rect, "y"))),  # noqa: B009
+                    width=int(cast(int, getattr(rect, "width"))),  # noqa: B009
+                    height=int(cast(int, getattr(rect, "height"))),  # noqa: B009
                 )
         return None
 
-    def wait_window(self, timeout: float = 45.0, interval: float = 0.5) -> Optional[Win]:
+    def wait_window(self, timeout: float = 45.0, interval: float = 0.5) -> Win | None:
         """Block until the WC3 window exists (boot gate). Returns the Win or None."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -135,9 +136,9 @@ class Sway:
 
     def _output_rect(self) -> tuple[int, int]:
         for o in self.conn.get_outputs():
-            if cast(Optional[str], getattr(o, "name", None)) == self.output:
-                rect = getattr(o, "rect")
-                return int(cast(int, getattr(rect, "width"))), int(cast(int, getattr(rect, "height")))
+            if cast(str | None, getattr(o, "name", None)) == self.output:
+                rect = getattr(o, "rect")  # noqa: B009 - OutputReply.rect untyped; getattr keeps pyright strict happy
+                return int(cast(int, getattr(rect, "width"))), int(cast(int, getattr(rect, "height")))  # noqa: B009
         raise RuntimeError(f"output {self.output} not found")
 
     def get_mode(self) -> tuple[int, int]:
@@ -151,7 +152,7 @@ class Sway:
         # shows as a magnified top-left quarter. Clicks land fine at 640. This is
         # a plain utility (sf res) for deliberate res changes, not a click fix.
         for r in self.conn.command(f"output {self.output} mode {w}x{h}"):
-            if not cast(bool, getattr(r, "success")):
+            if not cast(bool, getattr(r, "success")):  # noqa: B009 - CommandReply.success untyped
                 raise RuntimeError(f"set_mode {w}x{h} failed: {cast(object, getattr(r, 'error', None))}")
 
 
@@ -170,7 +171,8 @@ def _main(argv: list[str]) -> int:
         print(f"name={w.name!r} class={w.window_class} xid={w.window} "
               f"rect={w.x},{w.y} {w.width}x{w.height}")
     elif cmd == "mode":
-        print("%dx%d" % sw.get_mode())
+        mw, mh = sw.get_mode()
+        print(f"{mw}x{mh}")
     elif cmd == "res":
         w_, h_ = argv[2].split("x")
         sw.set_mode(int(w_), int(h_))

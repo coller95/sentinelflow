@@ -22,7 +22,6 @@ from typing import Literal
 
 from core.affordance import KeySpec
 
-
 # Closed DECISION vocabulary: intents are decisions, not screen names. The wait
 # sentinel is NOT an intent (it is behaviour.Step.wait). Menu-transition intents
 # (single_player/lan/create_game/start_game/...) are an accepted menu-domain leaf;

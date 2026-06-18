@@ -16,12 +16,11 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from typing import Optional
 
 from core.affordance import Situation
-from core.behaviour import (GoalPlanner, GuardFn, Planner, ScriptPlanner, Step)
-from apps.wc3.intents import IntentId
+from core.behaviour import GoalPlanner, GuardFn, Planner, ScriptPlanner, Step
 
+from apps.wc3.intents import IntentId
 
 # ---- the shared guards (lifted from drive.py) -------------------------------
 DIALOG_SETTLE = 2.0
@@ -29,7 +28,7 @@ WAIT_SETTLE = 2.0
 WAIT_TAGS = {"loading", "unknown"}     # transient — wait + re-read, no progress
 
 
-def guard(s: Situation) -> Optional[Step]:
+def guard(s: Situation) -> Step | None:
     """A reactive override Step, or None to defer to the planner. Lifts drive.py's
     preamble: clear dialogs (confirm — Escape-as-confirm is MENU-ONLY here,
     resolution #7), wait out transient loading/unknown."""
@@ -40,7 +39,7 @@ def guard(s: Situation) -> Optional[Step]:
     return None
 
 
-def guard_in_game(s: Situation) -> Optional[Step]:
+def guard_in_game(s: Situation) -> Step | None:
     """A guard variant for in-game behaviours (e.g. share): clears dialogs and
     waits out loading, but does NOT wait on unknown — in-game panels (Alliances)
     cover the HUD and make the phase read unknown; that is EXPECTED during share
@@ -92,7 +91,7 @@ def make_host() -> tuple[GoalPlanner, str]:
     return (GoalPlanner("lobby", priority=list(priority)), "lobby")
 
 
-def make_join(row: Optional[tuple[float, float]] = None) -> tuple[ScriptPlanner, str]:
+def make_join(row: tuple[float, float] | None = None) -> tuple[ScriptPlanner, str]:
     """Join a LAN game: select the (blind) first row, click Join; success = left
     `lan` (joiner lobby reads unknown — resolution #4 done-condition). The
     refresh-bounce (resolution #5) is layered by JoinGuard below."""
@@ -148,7 +147,7 @@ class JoinGuard:
     _bounces: int = 0
     _bounce_q: list[Step] = field(default_factory=lambda: [])
 
-    def next(self, s: Situation) -> Optional[Step]:
+    def next(self, s: Situation) -> Step | None:
         if self._bounce_q:
             return self._bounce_q.pop(0)
         step = self.inner.next(s)

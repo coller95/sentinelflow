@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from typing import ClassVar
 
 # package root = lib/service (so `core.*` / `apps.*` resolve).
 _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -29,10 +30,9 @@ if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
 from core import detect  # noqa: E402
-from core.affordance import KeySpec, read_situation, by_intent  # noqa: E402
+from core.affordance import KeySpec, by_intent, read_situation  # noqa: E402
 from core.coupler import load_coupler  # noqa: E402
 from core.detect import Anchor, Found  # noqa: E402
-
 
 SCREEN = (640, 480)
 
@@ -48,9 +48,9 @@ class TestEngineSeam(unittest.TestCase):
     NO import of apps/ and NO device call."""
 
     # a toy app vocabulary — deliberately NOT WC3's anchor names.
-    INTENT_MAP = {"btn_alpha": "alpha", "btn_beta": "beta", "panel_strip": "noop"}
-    HOTKEYS = {"alpha": "a"}
-    KEY_SPECS: list[KeySpec] = [
+    INTENT_MAP: ClassVar[dict[str, str]] = {"btn_alpha": "alpha", "btn_beta": "beta", "panel_strip": "noop"}
+    HOTKEYS: ClassVar[dict[str, str]] = {"alpha": "a"}
+    KEY_SPECS: ClassVar[list[KeySpec]] = [
         # gated on a present anchor (perceived evidence)
         {"intent": "menu", "key": "M", "gate_anchor": "panel_strip", "gate_tags": ()},
         # gated on the advisory tag

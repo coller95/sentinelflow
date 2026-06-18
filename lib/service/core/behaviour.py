@@ -28,8 +28,9 @@ Resolutions honoured (docs/affordance-behaviour-design.md "Binding resolutions")
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Optional, Protocol, TypedDict
+from typing import Protocol, TypedDict
 
 from core.affordance import Situation, by_intent
 
@@ -46,15 +47,15 @@ class Step:
     perception), denormalized against the live screen at act time. `via` forces
     click vs key (default "auto": prefer the affordance's hotkey when present).
     `done` is the optional success post-condition (resolution #4)."""
-    intent: Optional[str] = None
+    intent: str | None = None
     wait: bool = False
     via: str = "auto"                       # "auto" | "click" | "key"
-    blind: Optional[tuple[float, float]] = None   # normalized (nx, ny) blind target
-    force_key: Optional[str] = None         # a literal key to send UNCONDITIONALLY
+    blind: tuple[float, float] | None = None   # normalized (nx, ny) blind target
+    force_key: str | None = None         # a literal key to send UNCONDITIONALLY
                                             # (macro keys with no affordance — e.g.
                                             # the join refresh-bounce Esc/l)
     settle: float = 2.0
-    done: Optional[Done] = None
+    done: Done | None = None
 
 
 class Done(Protocol):
@@ -86,7 +87,7 @@ class Effector(Protocol):
 class Planner(Protocol):
     """The IN-GAME POLICY SEAM. `next(s)` returns the Step to take given the live
     Situation, or None when the planner is done/idle. Pure, sync, testable."""
-    def next(self, s: Situation) -> Optional[Step]: ...
+    def next(self, s: Situation) -> Step | None: ...
     def on_acted(self, step: Step) -> None: ...     # engine notifies on a successful act
 
 
@@ -95,10 +96,10 @@ class ScriptPlanner:
     """Walk a fixed list of Steps in order; the engine calls on_acted to advance.
     `goal_tag` (if set) short-circuits to done when the live tag reaches it."""
     steps: list[Step]
-    goal_tag: Optional[str] = None
+    goal_tag: str | None = None
     _i: int = 0
 
-    def next(self, s: Situation) -> Optional[Step]:
+    def next(self, s: Situation) -> Step | None:
         if self.goal_tag is not None and s["tag"] == self.goal_tag:
             return None
         if self._i >= len(self.steps):
@@ -122,7 +123,7 @@ class GoalPlanner:
     priority: list[str]
     settle: dict[str, float] = field(default_factory=lambda: {})
 
-    def next(self, s: Situation) -> Optional[Step]:
+    def next(self, s: Situation) -> Step | None:
         if s["tag"] == self.goal_tag:
             return None
         for intent in self.priority:
@@ -140,12 +141,12 @@ class GoalPlanner:
 STUCK_LIMIT = 6                        # same actionable tag N times -> bail
 MAX_STEPS = 40                         # hard cap on loop iterations
 
-GuardFn = Callable[[Situation], Optional[Step]]
+GuardFn = Callable[[Situation], Step | None]
 
 
 async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
                         goal: str = "", max_steps: int = MAX_STEPS,
-                        guard_fn: Optional[GuardFn] = None,
+                        guard_fn: GuardFn | None = None,
                         wait_tags: frozenset[str] = frozenset()) -> Outcome:
     """Drive `planner` against the live situation until done/goal/stuck/exhausted.
 
@@ -158,7 +159,7 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
     `wait_tags` are the app's transient tags (e.g. loading/unknown — see
     apps/wc3/intents.py WAIT_TAGS): an actionable tag that recurs is "stuck",
     but a wait_tag recurring is expected and never trips stuck-detection."""
-    last_tag: Optional[str] = None
+    last_tag: str | None = None
     stuck = 0
     for step_n in range(1, max_steps + 1):
         s = await sensor.situation()
@@ -209,7 +210,7 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
     return _fail(goal, last_tag or "", max_steps, "exhausted")
 
 
-def _resolve(s: Situation, step: Step) -> Optional[tuple[str, int, int, Optional[str]]]:
+def _resolve(s: Situation, step: Step) -> tuple[str, int, int, str | None] | None:
     """(kind, x, y, key) for the step, or None if not actionable this frame.
     Blind coords (resolution #2) are denormalized against the live screen here."""
     if step.force_key is not None:
@@ -219,7 +220,7 @@ def _resolve(s: Situation, step: Step) -> Optional[tuple[str, int, int, Optional
         nx, ny = step.blind
         # the screen size lives behind perception; behaviours carry native blind
         # coords via env (see apps/wc3/flows.py), so here nx/ny are already native.
-        return ("click", int(round(nx)), int(round(ny)), None)
+        return ("click", round(nx), round(ny), None)
     if step.intent is None:
         return None
     aff = by_intent(s, step.intent)

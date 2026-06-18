@@ -18,11 +18,10 @@ from __future__ import annotations
 
 import os
 import time
-from typing import Optional
 
-from Xlib import display, X, XK
-from Xlib.ext import xtest
+from Xlib import XK, X, display
 from Xlib.display import Display
+from Xlib.ext import xtest
 
 # Friendly key-name aliases -> X keysym names. XK.string_to_keysym already
 # understands X names ("F11", "Escape", "Up", "space") and single chars ("l"),
@@ -39,7 +38,7 @@ _KEY_ALIAS.update({
 
 
 class XInput:
-    def __init__(self, disp: Optional[str] = None) -> None:
+    def __init__(self, disp: str | None = None) -> None:
         self.d: Display = display.Display(disp or os.environ["DISPLAY"])
         # screen().root and the *_in_pixels fields come back untyped (Any) from
         # the python-xlib stubs; pin them to the values we know they hold.
@@ -80,7 +79,7 @@ class XInput:
         self.d.flush()
 
 
-_xin: Optional[XInput] = None
+_xin: XInput | None = None
 
 
 def get() -> XInput:

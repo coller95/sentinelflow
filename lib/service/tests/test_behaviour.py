@@ -9,11 +9,12 @@ fixtures), and the behaviour engine is driven through FakeSensor / FakeEffector.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
-import asyncio
 import unittest
-from typing import Coroutine, Any
+from collections.abc import Coroutine
+from typing import Any
 
 # the service modules import each other by bare name (sys.path.insert(0, LIB));
 # add lib/service so `import affordance/behaviour/detect` resolve here too.
@@ -21,15 +22,18 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
+from apps.wc3 import flows  # noqa: E402
+from apps.wc3.intents import (  # noqa: E402
+    ANCHOR_INTENT,
+    INTENT_HOTKEY,
+    KEY_AFFORDANCES,
+    WAIT_TAGS,
+)
 from core import behaviour  # noqa: E402
 from core.affordance import Found, Situation, by_intent  # noqa: E402
 from core.affordance import read_situation as _read_situation  # noqa: E402
-from core.behaviour import Outcome, GuardFn, Planner, Sensor, Effector  # noqa: E402
+from core.behaviour import Effector, GuardFn, Outcome, Planner, Sensor  # noqa: E402
 from core.detect import Anchor  # noqa: E402
-from apps.wc3 import flows  # noqa: E402
-from apps.wc3.intents import (ANCHOR_INTENT, INTENT_HOTKEY,  # noqa: E402
-                              KEY_AFFORDANCES, WAIT_TAGS)
-
 
 SCREEN = (640, 480)
 

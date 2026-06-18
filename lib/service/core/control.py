@@ -24,13 +24,13 @@ CLI (via `sf <cmd> <name> ...`):
 from __future__ import annotations
 
 import os
-import sys
 import subprocess
+import sys
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
-from core.sway import Sway, STATE_DIR  # noqa: E402
 from core import xinput  # noqa: E402
+from core.sway import STATE_DIR, Sway  # noqa: E402
 
 
 def _mode() -> str:
@@ -94,4 +94,5 @@ def res(spec: str) -> None:
 
 
 def ls() -> None:
-    print(open(os.path.join(STATE_DIR, f"{_name()}.env")).read(), end="")
+    with open(os.path.join(STATE_DIR, f"{_name()}.env")) as f:
+        print(f.read(), end="")

@@ -25,10 +25,8 @@ so startup can build them on the worker thread up front.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, TypeVar
-
-T = TypeVar("T")
 
 # Exactly one worker thread: serializes all device I/O (Xlib/i3ipc/cv2/grim/
 # macro file), so concurrent HTTP requests can never touch the shared, non-
@@ -38,7 +36,7 @@ DEVICE_POOL: ThreadPoolExecutor = ThreadPoolExecutor(
 )
 
 
-async def run_device(fn: Callable[[], T]) -> T:
+async def run_device[T](fn: Callable[[], T]) -> T:
     """Run a device operation on the single worker thread and await its result.
 
     `fn` is a zero-arg callable (close over the args at the call site). It is the
@@ -49,7 +47,7 @@ async def run_device(fn: Callable[[], T]) -> T:
     return await loop.run_in_executor(DEVICE_POOL, fn)
 
 
-def prime(fn: Callable[[], T]) -> "asyncio.Future[T]":
+def prime[T](fn: Callable[[], T]) -> asyncio.Future[T]:
     """Submit `fn` to the worker pool and return an awaitable, for startup work
     that must initialize device caches (the Xlib Display, the i3ipc Connection)
     ON the worker thread so they are only ever created and used there."""

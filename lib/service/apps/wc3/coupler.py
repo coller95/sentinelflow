@@ -25,8 +25,7 @@ from core.detect import Anchors, Found
 from core.sway import WindowMatch
 
 from apps.wc3 import flows
-from apps.wc3.intents import (ANCHOR_INTENT, INTENT_HOTKEY, KEY_AFFORDANCES,
-                              WAIT_TAGS)
+from apps.wc3.intents import ANCHOR_INTENT, INTENT_HOTKEY, KEY_AFFORDANCES, WAIT_TAGS
 from apps.wc3.rules import CANON, PHASE_RULES, WINDOW
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).

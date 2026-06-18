@@ -40,26 +40,29 @@ Routes:
 """
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import json
 import os
 import re
-import sys
-import json
-import time
-import asyncio
 import subprocess
-from typing import Any, Optional, TextIO, TypedDict, cast
-from urllib.parse import urlparse, parse_qs
+import sys
+import time
+from typing import Any, TextIO, TypedDict, cast
+from urllib.parse import parse_qs, urlparse
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
-from core.sway import Sway, load_state  # noqa: E402
-from core.worker import run_device, prime  # noqa: E402
-from core import control  # noqa: E402
-from core import detect  # noqa: E402
-from core import affordance  # noqa: E402
-from core import behaviour  # noqa: E402
-from core.behaviour import Outcome, Planner, GuardFn  # noqa: E402
+from core import (  # noqa: E402
+    affordance,
+    behaviour,
+    control,
+    detect,
+)
+from core.behaviour import GuardFn, Outcome, Planner  # noqa: E402
 from core.coupler import Coupler, load_coupler  # noqa: E402
+from core.sway import Sway, load_state  # noqa: E402
+from core.worker import prime, run_device  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
 # The app coupler carries ALL game knowledge (anchors, phase rules, intent
@@ -69,7 +72,7 @@ NAME = os.environ.get("SF_NAME", "sf")
 _coupler: Coupler = load_coupler(os.environ.get("SF_APP", "wc3"))
 # Device-owned caches, all built/used only on the worker thread (so they keep
 # their single owner). Lower-case because they are mutated after init.
-_sway: Optional[Sway] = None      # persistent i3ipc handle
+_sway: Sway | None = None      # persistent i3ipc handle
 
 
 class Rec(TypedDict):
@@ -85,7 +88,7 @@ class Rec(TypedDict):
 # replay), and click/move coords NORMALIZED to the screen (res-portable). The
 # file is touched only from worker jobs (alongside the input it records), so the
 # single worker thread is its sole writer — no lock needed.
-_rec: Optional[Rec] = None      # None when not recording
+_rec: Rec | None = None      # None when not recording
 
 # Parsed JSON request body / response object.
 JSON = dict[str, Any]
@@ -115,14 +118,14 @@ def _rec_log(cmd: str, fields: JSON) -> None:
     _rec["fh"].flush()
 
 
-def _rec_capture() -> Optional[str]:
+def _rec_capture() -> str | None:
     """Phase BEFORE an input action (recorded so --sync replay can wait for it).
     Only screenshots when actually recording — zero overhead otherwise."""
     return _cur_phase() if _rec else None
 
 
-def _rec_input(cmd: str, ph: Optional[str], x: Optional[int] = None,
-               y: Optional[int] = None, k: Optional[str] = None) -> None:
+def _rec_input(cmd: str, ph: str | None, x: int | None = None,
+               y: int | None = None, k: str | None = None) -> None:
     """Append one input to the macro: coords NORMALIZED to the screen (0..1) so a
     macro replays across output resolutions; keys stored by name."""
     if not _rec:
@@ -145,7 +148,7 @@ def _record(b: JSON) -> JSON:
         if _rec:
             _rec["fh"].close()
         path = b["file"]
-        _rec = {"fh": open(path, "w"), "last": time.monotonic(), "file": path}
+        _rec = {"fh": open(path, "w"), "last": time.monotonic(), "file": path}  # noqa: SIM115 - fh persists across requests; closed on "stop"
         return {"ok": True, "recording": path}
     if action == "stop":
         path = _rec["file"] if _rec else None
@@ -165,11 +168,11 @@ def _job_health() -> JSON:
     sway = _require_sway()
     w = sway.window()
     return {"ok": True, "name": NAME, "mode": os.environ.get("MODE"),
-            "output": sway.output, "res": "%dx%d" % sway.get_mode(),
+            "output": sway.output, "res": "{}x{}".format(*sway.get_mode()),
             "screen": list(control.screen()), "window": bool(w)}
 
 
-def _job_window() -> Optional[JSON]:
+def _job_window() -> JSON | None:
     w = _require_sway().window()
     if not w:
         return None
@@ -293,14 +296,14 @@ class BehaviourJob(TypedDict):
     id: str
     name: str
     state: str                      # "running" | "done" | "failed"
-    outcome: Optional[Outcome]
+    outcome: Outcome | None
 
 
 # At most one behaviour per instance (the worker is shared; two behaviours would
 # fight the same game). Guarded by the single event-loop thread — no lock needed.
-_behaviour: Optional[BehaviourJob] = None
-_behaviour_task: "Optional[asyncio.Task[None]]" = None
-_behaviour_done: Optional[asyncio.Event] = None
+_behaviour: BehaviourJob | None = None
+_behaviour_task: asyncio.Task[None] | None = None
+_behaviour_done: asyncio.Event | None = None
 
 
 def _make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
@@ -357,10 +360,9 @@ async def _behaviour_status(qs: dict[str, list[str]]) -> tuple[int, JSON]:
     if _behaviour is None:
         return 404, {"error": "no behaviour has run"}
     if "wait" in qs and _behaviour["state"] == "running" and _behaviour_done is not None:
-        try:
+        # on timeout fall through: still running — return current state
+        with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(_behaviour_done.wait(), timeout=BEHAVIOUR_WAIT_CAP)
-        except asyncio.TimeoutError:
-            pass                                    # still running — return current state
     return 200, cast(JSON, dict(_behaviour))
 
 
@@ -392,7 +394,7 @@ class HTTPError(Exception):
 
 class Response:
     """A ready-to-write HTTP response: status, body bytes, content type."""
-    __slots__ = ("code", "body", "ctype")
+    __slots__ = ("body", "code", "ctype")
 
     def __init__(self, code: int, body: bytes, ctype: str = "application/json") -> None:
         self.code = code
@@ -412,7 +414,7 @@ _STATUS = {
 _MAX_BODY = 1 << 20   # 1 MiB cap on a request body (all real requests are tiny JSON)
 
 
-async def _read_request(reader: asyncio.StreamReader) -> Optional[tuple[str, str, dict[str, str], bytes]]:
+async def _read_request(reader: asyncio.StreamReader) -> tuple[str, str, dict[str, str], bytes] | None:
     """Read one HTTP request: returns (method, target, headers, body) or None on a
     clean EOF (client closed between requests). Headers are lower-cased keys."""
     request_line = await reader.readline()
@@ -421,7 +423,7 @@ async def _read_request(reader: asyncio.StreamReader) -> Optional[tuple[str, str
     try:
         method, target, _ = request_line.decode("latin-1").rstrip("\r\n").split(" ", 2)
     except ValueError:
-        raise HTTPError(400, "malformed request line")
+        raise HTTPError(400, "malformed request line") from None
     headers: dict[str, str] = {}
     while True:
         line = await reader.readline()
@@ -434,7 +436,7 @@ async def _read_request(reader: asyncio.StreamReader) -> Optional[tuple[str, str
     try:
         n = int(headers.get("content-length", "0") or "0")
     except ValueError:
-        raise HTTPError(400, "bad content-length")
+        raise HTTPError(400, "bad content-length") from None
     if n < 0 or n > _MAX_BODY:
         raise HTTPError(400, "content-length out of range")
     body = await reader.readexactly(n) if n else b""
@@ -581,17 +583,13 @@ async def _serve() -> None:
         async with server:
             await server.serve_forever()
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.remove(url_file)
-        except OSError:
-            pass
 
 
 def main() -> None:
-    try:
+    with contextlib.suppress(KeyboardInterrupt):
         asyncio.run(_serve())
-    except KeyboardInterrupt:
-        pass
 
 
 if __name__ == "__main__":

@@ -28,14 +28,14 @@ replay is client-side (just an orchestrated reader).
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
-import json
 import time
-import urllib.request
 import urllib.error
+import urllib.request
 from http.client import HTTPResponse
-from typing import Any, Optional, cast
+from typing import Any, cast
 
 NAME = os.environ.get("SF_NAME", "sf")
 STATE_DIR = os.environ.get("SF_STATE_DIR", os.path.expanduser("~/.local/state/sentinelflow"))
@@ -73,14 +73,14 @@ class InstanceClient:
 
     def __init__(self, name: str) -> None:
         self.name = name
-        self._base: Optional[str] = None    # resolved lazily on first req()
+        self._base: str | None = None    # resolved lazily on first req()
 
     def base_url(self) -> str:
         if self._base is None:
             self._base = _resolve_url(self.name)
         return self._base
 
-    def req(self, method: str, path: str, body: Optional[JSON] = None,
+    def req(self, method: str, path: str, body: JSON | None = None,
             timeout: float = 90) -> HTTPResponse:
         url = self.base_url() + path
         data = json.dumps(body).encode() if body is not None else None
@@ -102,7 +102,7 @@ def base_url() -> str:
         sys.exit(str(e))
 
 
-def req(method: str, path: str, body: Optional[JSON] = None,
+def req(method: str, path: str, body: JSON | None = None,
         timeout: float = 90) -> HTTPResponse:
     return InstanceClient(NAME).req(method, path, body, timeout)
 
@@ -201,7 +201,7 @@ def cmd_behaviour(args: list[str]) -> None:
         st = get_json("/behaviour?wait=1")
         if st.get("state") != "running":
             break
-    outcome = cast("Optional[JSON]", st.get("outcome"))
+    outcome = cast("JSON | None", st.get("outcome"))
     if outcome is None:
         sys.exit(f"!! behaviour {name} ended without an outcome ({st.get('state')})")
     print(f"{'reached' if outcome['ok'] else 'failed'} {outcome.get('goal') or name}: "
@@ -238,7 +238,8 @@ def cmd_replay(args: list[str]) -> None:
         sys.exit("usage: sf replay <name> <file> [--sync]")
     path = rest[0]
     w, h = get_json("/health")["screen"]
-    steps = [cast(JSON, json.loads(ln)) for ln in open(path) if ln.strip()]
+    with open(path) as fh:
+        steps = [cast(JSON, json.loads(ln)) for ln in fh if ln.strip()]
     for i, s in enumerate(steps):
         time.sleep(s["dt"])
         if sync and s.get("phase") not in (None, "unknown") and not _wait_phase(s["phase"]):
@@ -282,7 +283,8 @@ def main(argv: list[str]) -> None:
     elif cmd == "health":
         print(json.dumps(get_json("/health")))
     elif cmd == "ls":
-        print(open(os.path.join(STATE_DIR, f"{NAME}.env")).read(), end="")
+        with open(os.path.join(STATE_DIR, f"{NAME}.env")) as fh:
+            print(fh.read(), end="")
     else:
         sys.exit(f"!! unknown command {cmd}")
 

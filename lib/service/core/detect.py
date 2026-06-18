@@ -22,8 +22,8 @@ engine for the whole service and stays a single-owner resource.
 """
 from __future__ import annotations
 
-import os
 import glob
+import os
 from typing import TypedDict
 
 import cv2
@@ -83,7 +83,7 @@ def find_anchors(frame_path: str, anchors: Anchors, *,
             cx = (loc[0] + w / 2) * sx
             cy = (loc[1] + h / 2) * sy
             found[name] = {"score": round(float(score), 4),
-                           "cx": int(round(cx)), "cy": int(round(cy)),
+                           "cx": round(cx), "cy": round(cy),
                            "w": int(w * sx), "h": int(h * sy)}
     return found
 

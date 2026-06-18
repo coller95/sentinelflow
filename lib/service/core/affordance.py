@@ -29,7 +29,8 @@ masquerading as perception.
 """
 from __future__ import annotations
 
-from typing import Literal, Mapping, Optional, Sequence, TypedDict
+from collections.abc import Mapping, Sequence
+from typing import Literal, TypedDict
 
 from core import detect
 from core.detect import Found
@@ -46,7 +47,7 @@ class Affordance(TypedDict):
     kind: Literal["anchor", "key"]
     cx: int               # click target, native px (anchor only; 0 for key)
     cy: int
-    key: Optional[str]    # the hotkey when one exists ("l","F11","Escape"); else None
+    key: str | None    # the hotkey when one exists ("l","F11","Escape"); else None
     score: float          # detection confidence; 1.0 for a key affordance
     source: str           # provenance: "anchor:<name>" | "key:<k>"
 
@@ -64,7 +65,7 @@ class KeySpec(TypedDict):
     `gate_tags`). The app supplies the list (apps/wc3/intents.py KEY_AFFORDANCES)."""
     intent: str
     key: str
-    gate_anchor: Optional[str]   # emit only when this anchor is PRESENT (perceived evidence)
+    gate_anchor: str | None   # emit only when this anchor is PRESENT (perceived evidence)
     gate_tags: tuple[str, ...]   # ...or when tag is one of these (menu-domain debt)
 
 
@@ -131,7 +132,7 @@ def read_situation(found: Found, screen: tuple[int, int], tag: str,
             "affordances": anchored + keys, "raw": found}
 
 
-def by_intent(s: Situation, intent: str) -> Optional[Affordance]:
+def by_intent(s: Situation, intent: str) -> Affordance | None:
     """First affordance matching `intent`, else None. Pure first-match — because
     `affordances` is ordered anchored(score desc) then key, this returns the
     highest-confidence way to satisfy the intent (the two share rows are DISTINCT

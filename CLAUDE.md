@@ -368,4 +368,15 @@ FORWARD policy may be filtering bridged frames — `net.sh` sets
   captured at 640×480 (`lib/service/detect.py` `CANON`); change res → recapture
   anchors (or rely on the canonical resize, but small-text titles degrade across
   a scale).
+- **Type checking = `pyright --strict` (`pyrightconfig.json`); a PostToolUse hook
+  gates every `.py` edit.** *There is no "Pylance" to install/run here:* Pylance is
+  closed-source, VSCode-only, and its license forbids headless use — but its type
+  engine **is** pyright, so `pyright` (already installed) gives identical "Pylance
+  strict" results. Don't go looking for a Pylance CLI; it doesn't exist. The strict
+  run is **0 errors** across the control plane. Two reports are deliberately relaxed
+  (`reportMissingModuleSource`/`reportMissingTypeStubs=false`) only because `i3ipc`
+  ships no type stubs (none on PyPI either — cv2/Xlib now resolve clean); forcing
+  them to `error` surfaces exactly that one unavoidable `i3ipc` stub gap and nothing
+  in our code. Want *stricter than* pyright? `basedpyright` (open fork) is the only
+  installable lever — optional, not needed.
 - Commits go through PRs (squash-merged to `main`).
