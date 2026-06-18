@@ -32,7 +32,7 @@ these loops inline.**
 ## What the subagent already knows
 
 `sf-driver`'s definition carries the `sf` command surface, the anchor-recapture recipe,
-detection model, and the gotchas (no F-keys → click HUD hotkeys; LAN list needs a
-main-menu bounce; survival map wipes idle in ~1 min; single hosted instance reaches
-in_game via the computer slot). So the task prompt can be short — state the goal and the
-pass/fail bar, not the whole playbook.
+detection model, and the gotchas (`sf key` does named keys + ASCII, F-keys/Escape
+included; LAN list needs a main-menu bounce; survival map wipes idle in ~1 min; single
+hosted instance reaches in_game via the computer slot). So the task prompt can be short —
+state the goal and the pass/fail bar, not the whole playbook.

@@ -3,10 +3,10 @@
 input that lands. Reads the instance's session env (STATE via sway.load_state)
 and drives the backend for the active MODE (see CLAUDE.md):
 
-  capture — gpu: grim (composited GPU frame, no X roundtrip); xvfb: scrot.
-  input   — XTEST to the instance's X display (xinput.py): gpu = the nested
-            Xwayland (:N), xvfb = the Xvfb. WC3 is an X11 client, so XTEST lands
-            at a menu or in-game with no wlroots seat pointer / no calibration.
+  capture — gpu: grim (composited GPU frame, no X roundtrip).
+  input   — XTEST to the instance's nested Xwayland (:N) via xinput.py. WC3 is an
+            X11 client, so XTEST lands at a menu or in-game with no wlroots seat
+            pointer / no calibration.
   desktop — attended: visual only (GNOME blocks headless capture/inject).
 
 Coordinates are display pixels (the window fills it at 0,0). Re-derive dynamic
@@ -44,9 +44,6 @@ def shot(out=None):
     m = _mode()
     if m == "gpu":
         subprocess.run(["grim", "-o", os.environ["OUTPUT"], out], check=True)
-    elif m == "xvfb":
-        # `import -window root` races the GL blit; scrot is reliable.
-        subprocess.run(["scrot", "-o", out], check=True)
     elif m == "desktop":
         sys.exit("!! desktop is attended/visual-only — GNOME blocks headless "
                  "capture (use MODE=gpu)")

@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 # launch.sh — bring Warcraft III up headless, supervise it, tear down clean.
 # Two display modes (see CLAUDE.md):
-#   MODE=xvfb  (default)  software GL on Xvfb + twm. No GPU; input via xdotool.
-#   MODE=gpu              hardware GL via a headless sway (wlroots) on the GPU
+#   MODE=gpu   (default)  hardware GL via a headless sway (wlroots) on the GPU
 #                         render node. Input via XTEST to its nested Xwayland
-#                         (lib/service/xinput.py); capture via grim. The only path
-#                         that renders on the real GPU *and* lands clicks.
+#                         (lib/service/xinput.py); capture via grim. The headless
+#                         path that renders on the real GPU *and* lands clicks.
 #   MODE=desktop          attended: render on the host's live session (GNOME :0)
 #                         so a human controls it with the real mouse/keyboard
 #                         (hosting/setup). No synthetic input.
@@ -14,15 +13,15 @@
 # and (gpu) supervises the per-instance control service (lib/service.py).
 #
 # Env (overridable):
-#   MODE     xvfb | gpu                 (default xvfb)
-#   RES      display size = game res    (default 800x600)
+#   MODE     gpu | desktop              (default gpu)
+#   RES      display size = game res    (default 640x480)
 #   PREFIX   WINEPREFIX with WC3        (default ~/.wine)
 #   SF_NAME  instance name (state key)  (default sf)
-#   DISP     X display (xvfb mode)      (default :2)
+#   DISP     X display (desktop mode)   (default :0)
 #   DRM_NODE GPU render node (gpu mode) (default /dev/dri/renderD128)
 set -euo pipefail
 
-: "${MODE:=xvfb}"
+: "${MODE:=gpu}"
 : "${RES:=640x480}"
 : "${PREFIX:=$HOME/.wine}"
 : "${SF_NAME:=sf}"
@@ -35,12 +34,9 @@ export XDG_RUNTIME_DIR
 [ -x "$WINE" ] || WINE=wine
 WINESERVER="$(dirname "$WINE")/wineserver"; [ -x "$WINESERVER" ] || WINESERVER=wineserver
 WC3='C:\Program Files (x86)\Warcraft III\Frozen Throne.exe'
-# Renderer is mode-aware: xvfb has no GPU -> software GL via -opengl (the default
-# D3D8->DXVK->Vulkan path renders black without hardware Vulkan). gpu/desktop are
-# GPU-backed (sway on the render node / mutter), so DXVK->Vulkan works and looks
-# like the desktop — no -opengl. `=` (not `:=`) so an explicit empty stays empty;
-# override WC3_ARGS to force either way. word-split at the call site.
-if [ "$MODE" = xvfb ]; then : "${WC3_ARGS:=-opengl}"; else : "${WC3_ARGS=}"; fi
+# gpu/desktop are both GPU-backed (sway on the render node / mutter), so the
+# default D3D8->DXVK->Vulkan path works and looks like the desktop — no -opengl.
+# war3.exe is launched RAW (no flags).
 WIN_TITLE='Warcraft III'
 W="${RES%x*}"; H="${RES#*x}"
 
@@ -72,7 +68,6 @@ if [ -n "$NETNS" ] && [ "${SF_IN_NETNS:-0}" != 1 ]; then
 fi
 
 # ---- per-mode teardown -------------------------------------------------------
-XVFB_PID=""; TWM_PID=""; TWMRC=""           # xvfb mode
 SWAY_PID=""; SWAYCFG=""                      # gpu mode
 SVC_PID=""                                   # control service (gpu mode)
 cleanup() {
@@ -85,64 +80,10 @@ cleanup() {
   # shellcheck disable=SC2015
   [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null || true
   # shellcheck disable=SC2015
-  [ -n "$TWM_PID"  ] && kill "$TWM_PID"  2>/dev/null || true
-  # shellcheck disable=SC2015
-  [ -n "$XVFB_PID" ] && kill "$XVFB_PID" 2>/dev/null || true
-  # shellcheck disable=SC2015
-  [ -n "$TWMRC"     ] && rm -f "$TWMRC"     2>/dev/null || true
-  # shellcheck disable=SC2015
   [ -n "$SWAYCFG"   ] && rm -f "$SWAYCFG"   2>/dev/null || true
   rm -f "$STATE" 2>/dev/null || true
 }
 trap cleanup INT TERM EXIT
-
-# =============================================================================
-# xvfb mode — software GL, xdotool input
-# =============================================================================
-launch_xvfb() {
-  : "${DISP:=:2}"
-  echo ">> [xvfb] Xvfb $DISP ($RES)"
-  Xvfb "$DISP" -screen 0 "${RES}x24" & XVFB_PID=$!
-  sleep 1
-
-  # A bare Xvfb has no WM, so wine's window never gets input focus and clicks
-  # miss (pointer reads as over-root). A minimal borderless twm focuses it.
-  echo ">> [xvfb] twm"
-  TWMRC="$(mktemp)"
-  printf 'NoGrabServer\nRandomPlacement\nNoTitle\nBorderWidth 0\n' >"$TWMRC"
-  DISPLAY="$DISP" twm -f "$TWMRC" & TWM_PID=$!
-  sleep 0.5
-
-  echo ">> [xvfb] launching WC3 ($("$WINE" --version 2>/dev/null || echo wine)) args: $WC3_ARGS"
-  # shellcheck disable=SC2086
-  DISPLAY="$DISP" "$WINE" "$WC3" $WC3_ARGS &
-
-  echo ">> [xvfb] waiting for engine window (<=45s)"
-  local WID="" wpid w wd
-  for _ in $(seq 1 90); do
-    wpid=$(pgrep -f 'war3\.exe' | head -1 || true)
-    if [ -n "$wpid" ]; then
-      for w in $(DISPLAY="$DISP" xdotool search --pid "$wpid" --name "$WIN_TITLE" 2>/dev/null); do
-        wd=$(DISPLAY="$DISP" xdotool getwindowgeometry "$w" 2>/dev/null | grep -oP 'Geometry: \K[0-9]+' | head -1)
-        [ -n "$wd" ] && [ "$wd" -gt 100 ] && { WID="$w"; break; }
-      done
-    fi
-    [ -n "$WID" ] && break; sleep 0.5
-  done
-  [ -n "$WID" ] || { echo "!! engine window never appeared" >&2; exit 1; }
-
-  DISPLAY="$DISP" xdotool windowmove "$WID" 0 0
-  DISPLAY="$DISP" xdotool windowsize "$WID" "$W" "$H"
-
-  cat >"$STATE" <<EOF
-MODE=xvfb
-RES=$RES
-PREFIX=$PREFIX
-DISPLAY=$DISP
-WID=$WID
-EOF
-  echo ">> [xvfb] up: wid=$WID display=$DISP res=$RES state=$STATE"
-}
 
 # =============================================================================
 # gpu mode — headless sway on the render node; input via XTEST to its Xwayland
@@ -180,10 +121,8 @@ launch_gpu() {
   # via XTEST straight to sway's nested Xwayland (lib/service/xinput.py). Xwayland
   # processes XTEST in X-land regardless of the wlroots seat — no pointer to seed.
 
-  echo ">> [gpu] launching WC3 ($("$WINE" --version 2>/dev/null || echo wine)) args: $WC3_ARGS"
-  # WC3_ARGS word-split is intentional (multiple args in one var)
-  # shellcheck disable=SC2086
-  swaymsg exec "env WINEPREFIX='$PREFIX' WINEDLLOVERRIDES='$WINEDLLOVERRIDES' '$WINE' '$WC3' $WC3_ARGS > '$STATE_DIR/$SF_NAME.wc3.log' 2>&1" >/dev/null
+  echo ">> [gpu] launching WC3 ($("$WINE" --version 2>/dev/null || echo wine))"
+  swaymsg exec "env WINEPREFIX='$PREFIX' WINEDLLOVERRIDES='$WINEDLLOVERRIDES' '$WINE' '$WC3' > '$STATE_DIR/$SF_NAME.wc3.log' 2>&1" >/dev/null
 
   echo ">> [gpu] waiting for engine window (<=45s)"
   local ready=""
@@ -239,7 +178,7 @@ EOF
 # =============================================================================
 # desktop mode — attended: render on the host's live session (GNOME :0) so a
 # human controls it with the real mouse/keyboard. Use for hosting/setup while
-# headless bots join. No Xvfb/sway/synthetic input.
+# headless bots join. No sway/synthetic input.
 # =============================================================================
 launch_desktop() {
   : "${DISP:=:0}"                 # the host's live Xwayland
@@ -247,8 +186,7 @@ launch_desktop() {
   echo ">> [desktop] WC3 on $DISP (windowed $RES) — ATTENDED, you drive with the real mouse/keyboard"
   # winewayland off -> a normal X window mutter manages (focus + clicks for free).
   # A virtual desktop keeps it windowed (not grabbing the whole monitor).
-  # shellcheck disable=SC2086
-  DISPLAY="$DISP" "$WINE" explorer "/desktop=sf-$SF_NAME,$RES" "$WC3" $WC3_ARGS &
+  DISPLAY="$DISP" "$WINE" explorer "/desktop=sf-$SF_NAME,$RES" "$WC3" &
 
   echo ">> [desktop] waiting for engine window (<=60s)"
   local WID="" wpid w wd
@@ -277,10 +215,9 @@ EOF
 
 # ---- dispatch ----------------------------------------------------------------
 case "$MODE" in
-  xvfb)    launch_xvfb ;;
   gpu)     launch_gpu ;;
   desktop) launch_desktop ;;
-  *) echo "!! unknown MODE=$MODE (want xvfb|gpu|desktop)" >&2; exit 1 ;;
+  *) echo "!! unknown MODE=$MODE (want gpu|desktop)" >&2; exit 1 ;;
 esac
 
 echo ">> supervising — Ctrl+C to tear down."

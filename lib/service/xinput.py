@@ -6,7 +6,7 @@ so XTEST synthetic input lands directly — clicks/keys reach the game at a menu
 in-game, with NO wlroots seat pointer, NO abs-extent, NO calibration (Xwayland
 processes XTEST entirely in X-land; verified with the seat reporting zero input
 caps). This replaces the old Wayland vptr/vkbd path. DISPLAY is the instance's
-nested Xwayland (gpu, one :N per netns) or the Xvfb display (xvfb).
+nested Xwayland (gpu, one :N per netns).
 
 A cached module-level connection (get()) so the long-lived service reuses one
 persistent Display; a one-shot CLI use just opens it once.

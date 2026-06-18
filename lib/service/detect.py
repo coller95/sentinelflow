@@ -10,7 +10,7 @@ and a live click target — no hardcoded coordinates.
 The current phase is *derived* from which anchors are present (PHASE_RULES),
 since one anchor (e.g. btn_create_game) can appear on several screens.
 
-Matching is done in a canonical 1024x768 space (res-independent); reported
+Matching is done in a canonical 640x480 space (CANON; res-independent); reported
 coordinates are scaled back to the frame's native resolution for clicking.
 
 Usage:

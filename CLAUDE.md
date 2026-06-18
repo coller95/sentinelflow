@@ -9,17 +9,18 @@ survival map). No human in the loop. One idea, one loop:
 Lightweight and orchestrator-free: a screenshot-and-drive layer, not a
 game-state server.
 
-## Status: launch + control working (both display modes)
+## Status: launch + control working
 
 `launch.sh` brings WC3 up and supervises it; the per-instance control service
 (`lib/service/service.py`, driven by `sf`) screenshots and sends clicks that
-land. Proven end to end in **both** modes — menu navigation confirmed
-(main ⇄ Options).
+land. Proven end to end — menu navigation confirmed (main ⇄ Options).
 
-- `MODE=xvfb` (default): software GL on Xvfb + twm; input via xdotool.
-- `MODE=gpu`: hardware GL via a headless **sway** on the GPU render node; input
-  via **XTEST** to the instance's nested Xwayland (`lib/service/xinput.py`);
-  capture via **grim**.
+- `MODE=gpu` (default; the **only headless mode**): hardware GL via a headless
+  **sway** on the GPU render node; input via **XTEST** to the instance's nested
+  Xwayland (`lib/service/xinput.py`); capture via **grim**.
+- `MODE=desktop`: attended — render on the host's live GNOME `:0` so a human
+  drives with the real mouse/keyboard (hosting/setup while bots join). No
+  synthetic input/capture.
 
 Plan, in order:
 
@@ -35,7 +36,7 @@ Input on gpu mode: clicks + keys via **XTEST** straight to the instance's nested
 Xwayland (`lib/service/xinput.py` holds a persistent `Xlib.display.Display`,
 `sf click`/`key` via the service). WC3 is forced to run as an X11 client
 (`WINEDLLOVERRIDES=winewayland.drv=d`), so Xwayland processes XTEST entirely in
-X-land — no wlroots-seat pointer/keyboard needed. xvfb uses xdotool for both.
+X-land — no wlroots-seat pointer/keyboard needed.
 
 **Detection is anchor-based** (`lib/service/detect.py`, `sf phase`), not
 whole-screen classification. `lib/service/assets/anchors/<name>.png` are small static crops of UI
@@ -69,17 +70,19 @@ deleted when input moved to XTEST).
 per-call CLIs. `launch.sh` brings up the infra (sway + wine) then supervises the
 service, which attaches and holds the expensive state open: one persistent
 **i3ipc** connection (window/output/res), the cv2 anchor templates preloaded, and
-a persistent `Xlib.display.Display` to the instance's nested Xwayland (XTEST
-input). It runs inside the netns, binds eth0 (`10.0.0.<octet>:8080`), and writes
-its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-plane
+a persistent `Xlib.display.Display` to the instance's nested Xwayland (held in
+`xinput.py`'s module cache, in-process — XTEST input). It runs inside the netns,
+binds `0.0.0.0:8080` (advertising its eth0 IP `10.0.0.<octet>:8080` in the URL
+file), and writes its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-plane
 (`shot/move/click/key/phase/actions/res/health/record/replay`) is a thin HTTP client
 (`lib/service/sfctl.py`) that reaches the service over the `br-sf` bridge — fast
 (no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
 Single-threaded service = serial commands = no races on the shared X display.
 
 - `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
-  (instance mgmt), `shot/move/click/key/phase/actions/res/health/drive/view/ls
-  <name>` (drive an instance), `launch` (low-level single). `sf help` lists them.
+  (instance mgmt), `shot/move/click/key/phase/actions/res/health/drive/view/ls/
+  record/replay <name>` (drive an instance), `recon/join/share` (multi-instance +
+  in-game flows), `launch` (low-level single). `sf help` lists them.
   - `sf click <name> X Y` lands in-game too — WC3 is 640 native in-game (see the
     in-game note below), so clicks work at the default res; no special in-game
     click path. `sf res <name> WxH` sets the output mode (utility; don't use it to
@@ -111,7 +114,8 @@ Single-threaded service = serial commands = no races on the shared X display.
     on. `/click` itself stays pixel-only — normalization lives in the
     record/replay layer.
 - `lib/scripts/` (shell infra + orchestration) — `bootstrap.sh`, `launch.sh`,
-  `net.sh`, `prefix.sh`, `instance.sh`, `recon.sh`, `join.sh`, `view.sh`.
+  `net.sh`, `prefix.sh`, `instance.sh`, `recon.sh`, `join.sh`, `share.sh`,
+  `view.sh`.
 - `lib/service/` (python control plane) — `service.py` (the HTTP service),
   `sfctl.py` (the client = `sf` data-plane), `sway.py` (i3ipc: window/output/res
   + `load_state` — a thin window/output layer, **not** input), `control.py` (raw
@@ -143,27 +147,17 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   window-search never see it (looks like a launch timeout; the game is fine,
   just invisible). Force x11/Xwayland with `WINEDLLOVERRIDES='winewayland.drv=d'`.
 
-- **A headless Xvfb needs a window manager, or clicks miss.** With no WM, wine's
-  window never gets input focus — `XQueryPointer` reports the pointer as over
-  root (`window:0`) and `xdotool click` goes to the void. Run a minimal **twm**
-  (no titlebar/border) on the Xvfb; then the pointer registers over the window
-  and clicks land. This is what mutter does for free on a real display `:0`.
-  Click recipe: `xdotool windowfocus --sync <wid>` → `mousemove <x> <y>` (root
-  coords; the window sits at 0,0) → `click 1`. Verified: navigated the LAN menu.
-
-- **Use `-opengl`, fullscreen (no `-window`).** Headless Xvfb has no GPU, so the
-  default D3D8→DXVK→Vulkan path renders **black** (needs real hardware vulkan);
-  `-opengl` uses software GL (llvmpipe) and renders fine. `-window` also drags in
-  a CD-ROM check and a shrunk/inset render — drop it; fullscreen fills the Xvfb
-  at 1024×768 with no black margins. (wine 9.0 also churned/shrank the window;
+- **Run war3.exe RAW — no flags (no `-window`, no `-opengl`).** Both were
+  rejected: `-window` dragged in a CD-ROM check + a shrunk/inset render, and
+  `-opengl` was the retired software-GL path (only needed on the old software
+  Xvfb). gpu/desktop are GPU-backed so the default D3D8→DXVK→Vulkan path renders
+  fine fullscreen with no black margins. (wine 9.0 churned/shrank the window;
   11.11 keeps it stable at 0,0 full-size.)
 
-- **Root screenshots race the GL blit.** `import -window root` intermittently
-  returns a stale/empty frame; retry with `scrot`.
-
-- **GPU needs a GPU-backed X server — Xvfb/Xephyr are software-only.** Xvfb has
-  no GPU; Xephyr `-glamor` accelerates the *server* but still hands guests
-  llvmpipe (no DRI3 passthrough). **VirtualGL is a dead end on this wow64 wine**:
+- **GPU needs a GPU-backed X server — software X servers (Xvfb/Xephyr) can't.**
+  Xvfb has no GPU; Xephyr `-glamor` accelerates the *server* but still hands
+  guests llvmpipe (no DRI3 passthrough) — which is why the old software-Xvfb mode
+  was dropped. **VirtualGL is a dead end on this wow64 wine**:
   its faker rides `LD_PRELOAD`, which wine's preloader scrubs before war3.exe, and
   its headless EGL backend doesn't blit wine windows anyway (game runs — audio
   plays — but the window stays black). Guests get hardware GL only through a
@@ -215,9 +209,9 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   `LD_PRELOAD`, scrubbed by wine's preloader before war3.exe; its headless EGL
   backend doesn't blit wine windows anyway (game runs, audio plays, window stays
   black). Non-headless GPU also works on `:0` (GNOME): WC3 in a wine virtual
-  desktop (`wine explorer /desktop=sf,800x600 …`) renders on the Intel GPU,
-  clicks land via mutter focus; capture with `xwd -id <wid>`. Software Xvfb stays
-  the simple headless default (`MODE=xvfb`); GPU is opt-in.
+  desktop (`wine explorer /desktop=sf,640x480 …`) renders on the Intel GPU,
+  clicks land via mutter focus; capture with `xwd -id <wid>`. The headless
+  default is `MODE=gpu` (sway); the retired software-Xvfb mode is gone.
 
 ## Game facts (WC3 / Dark map)
 
@@ -329,9 +323,9 @@ need root — a scoped drop-in makes it passwordless (so the agent can drive it)
 `/etc/sudoers.d/sentinelflow`:
 `ubuntu ALL=(root) NOPASSWD: /usr/sbin/ip, /usr/bin/ip, /usr/sbin/sysctl, /usr/bin/sysctl`
 
-**gpu mode only** for netns — Wayland sockets live in `XDG_RUNTIME_DIR`
-(filesystem, netns-agnostic); xvfb's X11 **abstract** sockets are per-netns and
-would break.
+**gpu mode** (the only headless mode) is netns-clean — its Wayland sockets live
+in `XDG_RUNTIME_DIR` (filesystem, netns-agnostic). (X11 **abstract** sockets
+would be per-netns and break — one reason the software-Xvfb path was dropped.)
 
 **LAN discovery needs a limited-broadcast route.** WC3 announces/searches to
 `255.255.255.255:6112`, which has **no route** in a fresh netns (only the /24) →
