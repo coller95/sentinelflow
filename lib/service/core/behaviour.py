@@ -211,6 +211,7 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
             return _ok(goal, tag, step_n, "planner done")
 
         if step.wait:
+            stuck = 0   # planner-issued wait is deliberate polling, not stuck
             await effector.wait(step.settle)
             continue
 
