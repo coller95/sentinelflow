@@ -256,6 +256,7 @@ class JoinGuard:
     race: tuple[tuple[float, float], tuple[float, float]] = ((0.0, 0.0), (0.0, 0.0))
     max_bounces: int = 4
     _bounces: int = 0
+    _settled: bool = False
     _raced: bool = False
     _bounce_q: list[Step] = field(default_factory=lambda: [])
 
@@ -269,6 +270,13 @@ class JoinGuard:
         # lobby: set the race to Human ONCE (open the dropdown then pick Human as a
         # chained click — the list auto-closes ~1s, so no capture between), then done.
         if _left_lan(s):
+            # First SETTLE: the join->lobby transition isn't instant; firing the
+            # dropdown click on the very first lobby frame was flaky (UI not ready ->
+            # open didn't register -> race stayed Random). Wait one beat so the lobby
+            # renders AND _race_target detects the dropdown on a stable frame.
+            if not self._settled:
+                self._settled = True
+                return Step(wait=True, settle=1.5)
             if not self._raced:
                 self._raced = True
                 drop, human = self._race_target(s)
