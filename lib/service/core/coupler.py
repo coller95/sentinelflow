@@ -27,6 +27,7 @@ from typing import Protocol
 from core.affordance import Situation
 from core.behaviour import GuardFn, Planner
 from core.detect import Found
+from core.sway import WindowMatch
 
 
 class Coupler(Protocol):
@@ -34,6 +35,7 @@ class Coupler(Protocol):
     the app's preloaded anchors + data tables and binds the core engines to them."""
 
     wait_tags: frozenset[str]
+    window_match: WindowMatch   # app window identity for core.sway.Sway()
 
     def load(self) -> None:
         """Preload the app's anchor templates. Called ONCE at startup INSIDE the

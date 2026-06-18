@@ -22,11 +22,12 @@ from core import detect
 from core.affordance import Situation, read_situation
 from core.behaviour import GuardFn, Planner
 from core.detect import Anchors, Found
+from core.sway import WindowMatch
 
 from apps.wc3 import flows
 from apps.wc3.intents import (ANCHOR_INTENT, INTENT_HOTKEY, KEY_AFFORDANCES,
                               WAIT_TAGS)
-from apps.wc3.rules import CANON, PHASE_RULES
+from apps.wc3.rules import CANON, PHASE_RULES, WINDOW
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -39,6 +40,7 @@ class WC3Coupler:
     tables."""
 
     wait_tags: frozenset[str] = WAIT_TAGS
+    window_match: WindowMatch = WINDOW
 
     def __init__(self) -> None:
         self._anchors: Anchors = {}

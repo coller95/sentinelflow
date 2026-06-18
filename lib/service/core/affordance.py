@@ -82,24 +82,23 @@ def read_situation(found: Found, screen: tuple[int, int], tag: str,
     `key_specs`/`action_threshold` (apps/wc3/intents.py).
 
     Construction (no page table):
-      1. Anchored — every `found` entry not starting with `title_` with score >=
-         `action_threshold` becomes kind="anchor", intent = intent_map[name]
-         (anchors with no mapping are skipped), key = hotkeys.get(intent).
+      1. Anchored — every `found` entry with score >= `action_threshold` and a
+         mapping in `intent_map` becomes kind="anchor", intent = intent_map[name],
+         key = hotkeys.get(intent). The engine carries NO anchor-naming
+         convention: an anchor is a decision target IFF the app's `intent_map`
+         names it; anything unmapped (phase-title evidence, hud strips, ...) is
+         skipped (the app decides what is a decision vs mere evidence).
       2. Key — `key_specs` gated on perceived evidence (anchor present, or menu
          tag as documented debt). kind="key", score=1.0, cx=cy=0.
-    Order: anchored (score desc) then key. `title_*` excluded (phase evidence,
-    not decisions); an unmapped anchor (e.g. hud_menubar) is excluded as a target
-    (it gates a key affordance instead). `screen` is accepted for signature
+    Order: anchored (score desc) then key. `screen` is accepted for signature
     symmetry with the design (denormalizing blind coords lives in behaviours)."""
     _ = screen  # accepted but unused here: blind denormalization lives in behaviour.py
     anchored: list[Affordance] = []
     for name, a in found.items():
-        if name.startswith("title_"):
-            continue
         if a["score"] < action_threshold:
             continue
         intent = intent_map.get(name)
-        if intent is None:                 # unmapped anchor (e.g. hud_menubar) — not a target
+        if intent is None:                 # unmapped anchor (phase title / evidence) — not a target
             continue
         anchored.append({
             "intent": intent,

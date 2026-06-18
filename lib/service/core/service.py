@@ -248,7 +248,7 @@ def _job_init() -> None:
     thread and is only ever used there."""
     global _sway
     _coupler.load()
-    _sway = Sway()
+    _sway = Sway(match=_coupler.window_match)
     # Warm the Xlib Display so it, too, is created on the worker thread (Xlib is
     # thread-affine). control.screen() touches xinput.get() -> opens the Display.
     control.screen()

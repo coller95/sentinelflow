@@ -33,15 +33,23 @@ from typing import Iterator, Optional, cast
 
 from i3ipc import Connection
 
-WC3_NAME = "Warcraft III"
-WC3_CLASS = "war3.exe"
 STATE_DIR = os.environ.get("SF_STATE_DIR",
                            os.path.expanduser("~/.local/state/sentinelflow"))
 
 
 @dataclass(frozen=True)
+class WindowMatch:
+    """How to identify the app's window in the sway tree — supplied by the app
+    layer (e.g. apps/wc3 passes WC3's class/title). core/ carries no app window
+    identity; window() matches a con whose X11 class == `window_class` OR whose
+    title == `window_name` (either may be None to match on the other alone)."""
+    window_class: Optional[str] = None
+    window_name: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class Win:
-    """The WC3 window, projected from an i3ipc Con into typed fields (the i3ipc
+    """The app window, projected from an i3ipc Con into typed fields (the i3ipc
     reply attributes are Unknown in the stubs, so we read them once here)."""
     name: str
     window_class: Optional[str]
@@ -81,9 +89,12 @@ class Sway:
     """A thin i3ipc handle to the per-instance sway: find the WC3 window, read /
     set the output mode. Construct after load_state() (needs SWAYSOCK/OUTPUT)."""
 
-    def __init__(self, sock: Optional[str] = None, output: Optional[str] = None) -> None:
+    def __init__(self, sock: Optional[str] = None, output: Optional[str] = None,
+                 match: Optional[WindowMatch] = None) -> None:
         self.conn = Connection(socket_path=sock or os.environ["SWAYSOCK"])
         self.output = output or os.environ.get("OUTPUT", "HEADLESS-1")
+        # The app supplies the window identity (class/title); core/ holds none.
+        self.match = match or WindowMatch()
 
     def _walk(self, con: object) -> Iterator[object]:
         yield con
@@ -92,12 +103,14 @@ class Sway:
             yield from self._walk(ch)
 
     def window(self) -> Optional[Win]:
-        """The WC3 con projected into a typed Win (or None). Match by X11 class
-        (stable) then title."""
+        """The app con projected into a typed Win (or None). Match by X11 class
+        (stable) then title, per the app-supplied WindowMatch."""
+        m = self.match
         for n in self._walk(self.conn.get_tree()):
             wclass = cast(Optional[str], getattr(n, "window_class", None))
             wname = cast(Optional[str], getattr(n, "name", None))
-            if wclass == WC3_CLASS or wname == WC3_NAME:
+            if ((m.window_class is not None and wclass == m.window_class)
+                    or (m.window_name is not None and wname == m.window_name)):
                 rect = getattr(n, "rect")
                 return Win(
                     name=cast(str, wname),
@@ -144,7 +157,10 @@ class Sway:
 
 def _main(argv: list[str]) -> int:
     load_state()
-    sw = Sway()
+    # Debug CLI: app window identity comes from env (core/ holds no app data).
+    sw = Sway(match=WindowMatch(
+        window_class=os.environ.get("SF_WIN_CLASS") or None,
+        window_name=os.environ.get("SF_WIN_NAME") or None))
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd == "window":
         w = sw.window()

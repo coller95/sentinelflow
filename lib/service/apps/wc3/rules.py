@@ -8,9 +8,16 @@ holds zero game knowledge.
 """
 from __future__ import annotations
 
+from core.sway import WindowMatch
+
 # WC3 renders at 640x480 and all anchors are captured at that res (the canonical
 # match space — res-independent matching scales the frame to this before search).
 CANON: tuple[int, int] = (640, 480)
+
+# How the WC3 (war3.exe) window identifies itself in the sway tree — app data,
+# passed to the app-agnostic core.sway.Sway via the coupler. Match by X11 class
+# (stable) or title.
+WINDOW: WindowMatch = WindowMatch(window_class="war3.exe", window_name="Warcraft III")
 
 # First phase whose listed anchors are ALL present wins. Order matters: put the
 # more specific screen first when anchors overlap (map_select shares buttons
