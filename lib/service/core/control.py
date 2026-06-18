@@ -25,13 +25,11 @@ from __future__ import annotations
 
 import os
 import sys
-import time
 import subprocess
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
-from core.sway import Sway, load_state, STATE_DIR  # noqa: E402
-from core import detect  # noqa: E402
+from core.sway import Sway, STATE_DIR  # noqa: E402
 from core import xinput  # noqa: E402
 
 
@@ -87,29 +85,6 @@ def screen() -> tuple[int, int]:
     return xinput.get().size()
 
 
-# ---- detection --------------------------------------------------------------
-def phase(*flags: str) -> None:
-    # Capture a temp frame, then hand off to detect.py's CLI (so --json/--anchor/
-    # --actions and the exit-2 "anchor absent" contract stay in one place).
-    f = f"/tmp/{_name()}-phase.png"
-    shot(f)
-    detect.main(["detect.py", f, *flags])
-
-
-def actions(watch: bool = False) -> None:
-    if not watch:
-        phase("--actions")
-        return
-    while True:
-        print("\033[H\033[2J", end="")
-        print(f"[{_name()}] {time.strftime('%T')}")
-        try:
-            phase("--actions")
-        except SystemExit:
-            pass
-        time.sleep(float(os.environ.get("ACTIONS_INTERVAL", "2")))
-
-
 # ---- size / misc ------------------------------------------------------------
 def res(spec: str) -> None:
     if _mode() != "gpu":
@@ -120,32 +95,3 @@ def res(spec: str) -> None:
 
 def ls() -> None:
     print(open(os.path.join(STATE_DIR, f"{_name()}.env")).read(), end="")
-
-
-def main(argv: list[str]) -> None:
-    if len(argv) < 2:
-        sys.exit("usage: control.py {shot|move|click|key|phase|actions|res|ls} ...")
-    load_state()
-    cmd, rest = argv[1], argv[2:]
-    if cmd == "shot":
-        print(shot(rest[0] if rest else None))
-    elif cmd == "move":
-        move(int(rest[0]), int(rest[1]))
-    elif cmd == "click":
-        click(int(rest[0]), int(rest[1]))
-    elif cmd == "key":
-        key(rest[0])
-    elif cmd == "phase":
-        phase(*rest)
-    elif cmd == "actions":
-        actions(bool(rest) and rest[0] == "--watch")
-    elif cmd == "res":
-        res(rest[0])
-    elif cmd == "ls":
-        ls()
-    else:
-        sys.exit(f"!! unknown command {cmd}")
-
-
-if __name__ == "__main__":
-    main(sys.argv)

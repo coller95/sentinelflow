@@ -60,8 +60,19 @@ from core import detect  # noqa: E402
 from core import affordance  # noqa: E402
 from core import behaviour  # noqa: E402
 from core.behaviour import Outcome, Planner, GuardFn  # noqa: E402
+# TEMPORARY (Phase B): service.py still references the WC3 data + flows directly.
+# The full coupler rewire (SF_APP -> load_coupler) is Phase C; until then it
+# imports the moved WC3 tables/flows so it stays importable + byte-identical.
+from apps.wc3.rules import CANON, PHASE_RULES  # noqa: E402
+from apps.wc3.intents import (ANCHOR_INTENT, INTENT_HOTKEY,  # noqa: E402
+                              KEY_AFFORDANCES, WAIT_TAGS)
+from apps.wc3 import flows  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
+# TEMPORARY (Phase B): the WC3 anchor crops. The full coupler rewire (Phase C)
+# moves anchor loading behind coupler.load(); until then service.py loads them
+# from the wc3 app's assets directly.
+_ANCHOR_DIR = os.path.join(LIB, "apps", "wc3", "assets", "anchors")
 # Device-owned caches, all built/used only on the worker thread (so they keep
 # their single owner). Lower-case because they are mutated after init.
 _anchors: Anchors = {}            # preloaded cv2 templates
@@ -98,7 +109,8 @@ def _require_sway() -> Sway:
 def _cur_phase() -> str:
     f = f"/tmp/{NAME}-rec.png"
     control.shot(f)
-    return detect.derive_phase(detect.find_anchors(f, anchors=_anchors))[0]
+    found = detect.find_anchors(f, _anchors, canon=CANON)
+    return detect.derive_phase(found, PHASE_RULES)[0]
 
 
 def _rec_log(cmd: str, fields: JSON) -> None:
@@ -176,8 +188,8 @@ def _job_window() -> Optional[JSON]:
 def _job_phase(qs: dict[str, list[str]]) -> tuple[int, JSON]:
     f = f"/tmp/{NAME}-phase.png"
     control.shot(f)
-    found: Found = detect.find_anchors(f, anchors=_anchors)
-    phase, score = detect.derive_phase(found)
+    found: Found = detect.find_anchors(f, _anchors, canon=CANON)
+    phase, score = detect.derive_phase(found, PHASE_RULES)
     if "anchor" in qs:
         a = found.get(qs["anchor"][0])
         if not a:
@@ -202,9 +214,12 @@ def _job_situation() -> tuple[int, JSON]:
     /phase is UNCHANGED — this is an additive sibling."""
     f = f"/tmp/{NAME}-sit.png"
     control.shot(f)
-    found: Found = detect.find_anchors(f, anchors=_anchors)
-    tag, _ = detect.derive_phase(found)
-    sit = affordance.read_situation(found, control.screen(), tag)
+    found: Found = detect.find_anchors(f, _anchors, canon=CANON)
+    tag, score = detect.derive_phase(found, PHASE_RULES)
+    sit = affordance.read_situation(
+        found, control.screen(), tag, score,
+        intent_map=ANCHOR_INTENT, hotkeys=INTENT_HOTKEY,
+        key_specs=KEY_AFFORDANCES)
     return 200, cast(JSON, sit)
 
 
@@ -245,7 +260,7 @@ def _job_init() -> None:
     i3ipc Connection (Sway), and warm the Xlib Display. After this, every device
     resource has been created on the worker thread and is only ever used there."""
     global _anchors, _sway
-    _anchors = detect.load_anchors()
+    _anchors = detect.load_anchors(_ANCHOR_DIR)
     _sway = Sway()
     # Warm the Xlib Display so it, too, is created on the worker thread (Xlib is
     # thread-affine). control.screen() touches xinput.get() -> opens the Display.
@@ -302,36 +317,15 @@ _behaviour_done: Optional[asyncio.Event] = None
 
 
 def _make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
-    """Build the (planner, goal, guard_fn) for a named behaviour from behaviour.py.
-    Most behaviours use the standard guard; share uses guard_in_game (which does
-    NOT wait on unknown, so blind clicks inside the Alliances panel are not
-    blocked — see resolution #7)."""
-    gd = behaviour.guard                        # standard guard (menu-safe)
-    gi = behaviour.guard_in_game                # in-game guard (unknown allowed)
-    if name == "drive":
-        p, g = behaviour.make_drive(goal or "in_game")
-        return p, g, gd
-    if name == "host":
-        p, g = behaviour.make_host()
-        return p, g, gd
-    if name == "start":
-        # from the lobby, click Start and ride loading -> in_game (recon host leg
-        # 2, after the joiner is in). Same GoalPlanner as drive; lobby only
-        # affords start_game, so it clicks Start and waits out the map load.
-        p, g = behaviour.make_drive(goal or "in_game")
-        return p, g, gd
-    if name == "share":
-        p, g = behaviour.make_share()
-        return p, g, gi        # in-game guard: unknown OK (Alliances panel open)
-    if name == "join":
-        p, g = behaviour.make_join()
-        return behaviour.JoinGuard(p), g, gd
-    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share)")
+    """Build the (planner, goal, guard_fn) for a named behaviour. TEMPORARY
+    (Phase B): delegates to apps.wc3.flows.make_planner (the WC3 flow registry);
+    Phase C routes this through coupler.flow."""
+    return flows.make_planner(name, goal)
 
 
 async def _run_behaviour_task(job: BehaviourJob, planner: Planner, goal: str,
                               done: asyncio.Event,
-                              guard_fn: GuardFn = behaviour.guard) -> None:
+                              guard_fn: GuardFn = flows.guard) -> None:
     """The supervisor coroutine: drive the engine to its Outcome, record it, and
     signal completion (for ?wait long-poll). Never blocks the loop — every device
     touch inside run_behaviour is its own short run_device job; settles sleep on
@@ -340,7 +334,7 @@ async def _run_behaviour_task(job: BehaviourJob, planner: Planner, goal: str,
     try:
         outcome = await behaviour.run_behaviour(
             ServiceSensor(), ServiceEffector(), planner, goal=goal,
-            guard_fn=guard_fn)
+            guard_fn=guard_fn, wait_tags=WAIT_TAGS)
         job["state"] = "done" if outcome["ok"] else "failed"
         job["outcome"] = outcome
     except Exception as e:                          # a device/engine failure

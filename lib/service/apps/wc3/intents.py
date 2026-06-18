@@ -1,0 +1,95 @@
+#!/usr/bin/env python3
+"""intents.py — WC3 decision vocabulary + the perception data tables (app data).
+
+The affordance ENGINE (core.affordance) is page-decoupled and app-agnostic: it
+maps a Found anchor dict to a move-set given DATA TABLES supplied by the app. All
+that WC3 data lives here:
+
+  - IntentId: the closed DECISION vocabulary (a Literal — closed-vocab strictness
+    belongs in the app layer; the engine uses plain str).
+  - ANCHOR_INTENT: anchor name -> the decision it offers.
+  - INTENT_HOTKEY: decision -> keyboard hotkey.
+  - KEY_AFFORDANCES: key affordances that exist independent of a detected button,
+    each gated on perceived evidence.
+  - WAIT_TAGS: the transient tags the behaviour engine waits out.
+
+There is NO {page: {intent: coord}} table anywhere — only these data tables; the
+engine emits every intent whose affordance is actually present this frame.
+"""
+from __future__ import annotations
+
+from typing import Literal
+
+from core.affordance import KeySpec
+
+
+# Closed DECISION vocabulary: intents are decisions, not screen names. The wait
+# sentinel is NOT an intent (it is behaviour.Step.wait). Menu-transition intents
+# (single_player/lan/create_game/start_game/...) are an accepted menu-domain leaf;
+# they MUST NOT define in-game action selection. open_allies is the F11 KEY
+# affordance gated on the hud_menubar anchor being PERCEIVED present (in-game
+# evidence), not on tag == "in_game".
+IntentId = Literal[
+    "single_player",
+    "lan",
+    "create_game",
+    "start_game",
+    "join_game",
+    "select_row",
+    "back",
+    "quit",
+    "confirm",          # btn_ok / dialog clear (a.k.a. dismiss)
+    "commit",           # the Accept click that commits the Alliances panel
+    "open_allies",      # F11 — gated on hud_menubar being present
+    "share_units_row1",  # distinct intents (resolution #6) so by_intent stays
+    "share_units_row2",  # a pure first-match — the two ally rows disambiguated
+    "accept",           # alias decision for the share Accept (see commit)
+]
+
+
+# anchor name -> the decision it offers. Adding a btn_* anchor is one line.
+# An UNMAPPED anchor is simply NOT promoted to an affordance (IntentId is a
+# closed Literal — resolution #8: no raw-anchor-name fallback into the intent
+# type). hud_menubar is in-game EVIDENCE only (gates open_allies); it is not a
+# decision target itself, so it has no entry here.
+ANCHOR_INTENT: dict[str, IntentId] = {
+    "btn_single_player":        "single_player",
+    "btn_local_area_network":   "lan",
+    "btn_create_game":          "create_game",
+    "btn_create_game_confirm":  "create_game",  # same intent, map_select variant
+    "btn_start_game":           "start_game",
+    "btn_join_game":            "join_game",
+    "btn_ok":                   "confirm",
+    "btn_cancel":               "back",
+    "btn_quit":                 "quit",
+}
+
+# decision -> hotkey (CLAUDE.md: `l` opens LAN, F11 alliances, Escape back/dismiss).
+# Used to attach a hotkey to an ANCHORED affordance (prefer the hotkey where one
+# exists) AND to emit pure key affordances (see KEY_AFFORDANCES below).
+INTENT_HOTKEY: dict[str, str] = {
+    "lan": "l",
+    "back": "Escape",
+    "confirm": "Escape",
+    "open_allies": "F11",
+}
+
+
+# Key affordances that exist independent of a detected button, emitted only on
+# PERCEIVED evidence:
+#   - open_allies/F11: gated on the hud_menubar anchor being PRESENT (in-game
+#     evidence), NOT on tag == "in_game" (resolution #3).
+#   - back/Escape and lan/'l': menu hotkeys with no anchor — gated on the
+#     advisory `tag`. This is documented MENU-DOMAIN DEBT (resolution #3): until
+#     a real anchor exists, the menu tag is the only available evidence. They
+#     never drive in-game selection.
+KEY_AFFORDANCES: list[KeySpec] = [
+    {"intent": "open_allies", "key": "F11", "gate_anchor": "hud_menubar", "gate_tags": ()},
+    {"intent": "lan", "key": "l", "gate_anchor": None, "gate_tags": ("main_menu",)},
+    {"intent": "back", "key": "Escape", "gate_anchor": None,
+     "gate_tags": ("lan", "map_select", "lobby")},
+]
+
+
+# Transient tags the behaviour engine waits out (no progress, re-read).
+WAIT_TAGS: frozenset[str] = frozenset({"loading", "unknown"})

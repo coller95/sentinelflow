@@ -22,12 +22,34 @@ if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
 from core import behaviour  # noqa: E402
-from core.affordance import Found, Situation, read_situation, by_intent  # noqa: E402
-from core.behaviour import Outcome  # noqa: E402
+from core.affordance import Found, Situation, by_intent  # noqa: E402
+from core.affordance import read_situation as _read_situation  # noqa: E402
+from core.behaviour import Outcome, GuardFn, Planner, Sensor, Effector  # noqa: E402
 from core.detect import Anchor  # noqa: E402
+from apps.wc3 import flows  # noqa: E402
+from apps.wc3.intents import (ANCHOR_INTENT, INTENT_HOTKEY,  # noqa: E402
+                              KEY_AFFORDANCES, WAIT_TAGS)
 
 
 SCREEN = (640, 480)
+
+
+def read_situation(found: Found, screen: tuple[int, int], tag: str,
+                   score: float = 1.0) -> Situation:
+    """Test wrapper binding the WC3 perception tables to the engine's
+    read_situation (the engine now takes the data tables as params)."""
+    return _read_situation(found, screen, tag, score,
+                           intent_map=ANCHOR_INTENT, hotkeys=INTENT_HOTKEY,
+                           key_specs=KEY_AFFORDANCES)
+
+
+def run_wc3(sensor: Sensor, effector: Effector, planner: Planner,
+            goal: str = "") -> Outcome:
+    """Drive run_behaviour with the WC3 guard + wait_tags wired in (the engine
+    defaults to no guard / empty wait_tags now)."""
+    guard_fn: GuardFn = flows.guard
+    return run(behaviour.run_behaviour(sensor, effector, planner, goal=goal,
+                                       guard_fn=guard_fn, wait_tags=WAIT_TAGS))
 
 
 def anchor(name_score: float, cx: int = 100, cy: int = 100) -> Anchor:
@@ -150,7 +172,7 @@ class TestAffordance(unittest.TestCase):
 # ---- behaviour engine tests -------------------------------------------------
 class TestDrive(unittest.TestCase):
     def test_drive_reaches_goal_via_affordances(self) -> None:
-        planner, goal = behaviour.make_drive("in_game")
+        planner, goal = flows.make_drive("in_game")
         sensor = FakeSensor([
             (MAIN_MENU, "main_menu"),
             (LAN, "lan"),
@@ -158,7 +180,7 @@ class TestDrive(unittest.TestCase):
             (IN_GAME, "in_game"),
         ])
         eff = FakeEffector()
-        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        out = run_wc3(sensor, eff, planner, goal=goal)
         assert isinstance(out, dict)
         self.assertTrue(out["ok"])
         self.assertEqual(out["tag"], "in_game")
@@ -169,10 +191,10 @@ class TestDrive(unittest.TestCase):
         self.assertEqual(len([c for c in acts if c[0] == "click"]), 2)
 
     def test_host_reaches_lobby(self) -> None:
-        planner, goal = behaviour.make_host()
+        planner, goal = flows.make_host()
         sensor = FakeSensor([(MAIN_MENU, "main_menu"), (LAN, "lan"), (LOBBY, "lobby")])
         eff = FakeEffector()
-        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        out = run_wc3(sensor, eff, planner, goal=goal)
         assert isinstance(out, dict)
         self.assertTrue(out["ok"])
         self.assertEqual(out["tag"], "lobby")
@@ -181,7 +203,7 @@ class TestDrive(unittest.TestCase):
 class TestGuards(unittest.TestCase):
     def test_dialog_guard_confirms(self) -> None:
         dialog: Found = {"btn_ok": anchor(0.97, 320, 300)}
-        planner, goal = behaviour.make_drive("in_game")
+        planner, goal = flows.make_drive("in_game")
         sensor = FakeSensor([
             (dialog, "dialog"),
             (MAIN_MENU, "main_menu"),
@@ -190,7 +212,7 @@ class TestGuards(unittest.TestCase):
             (IN_GAME, "in_game"),
         ])
         eff = FakeEffector()
-        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        out = run_wc3(sensor, eff, planner, goal=goal)
         assert isinstance(out, dict)
         self.assertTrue(out["ok"])
         # the dialog frame -> confirm: prefer the Escape hotkey for btn_ok? No —
@@ -198,11 +220,11 @@ class TestGuards(unittest.TestCase):
         self.assertIn(("key", "Escape"), eff.acts())
 
     def test_stuck_bail(self) -> None:
-        planner, goal = behaviour.make_drive("in_game")
+        planner, goal = flows.make_drive("in_game")
         # main_menu forever: lan click "doesn't land", same actionable tag recurs.
         sensor = FakeSensor([(MAIN_MENU, "main_menu")])
         eff = FakeEffector()
-        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        out = run_wc3(sensor, eff, planner, goal=goal)
         assert isinstance(out, dict)
         self.assertFalse(out["ok"])
         self.assertIn("stuck", out["reason"])
@@ -210,7 +232,7 @@ class TestGuards(unittest.TestCase):
 
 class TestShare(unittest.TestCase):
     def test_share_four_step_blind_sequence(self) -> None:
-        planner, _ = behaviour.make_share()
+        planner, _ = flows.make_share()
         # panel open reads unknown after F11; we feed in_game then unknowns.
         sensor = FakeSensor([
             (IN_GAME, "in_game"),     # open_allies (F11)
@@ -220,7 +242,7 @@ class TestShare(unittest.TestCase):
             (IN_GAME, "in_game"),     # done (planner exhausted)
         ])
         eff = FakeEffector()
-        out = run(behaviour.run_behaviour(sensor, eff, planner))
+        out = run_wc3(sensor, eff, planner)
         assert isinstance(out, dict)
         acts = eff.acts()
         # F11 key, then three blind clicks (row1, row2, accept) — NEVER Escape.
@@ -238,15 +260,15 @@ class TestJoin(unittest.TestCase):
         row_pre: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99)}
         join_btn: Found = dict(row_pre)
         join_btn["btn_join_game"] = anchor(0.95, 300, 300)
-        planner, _ = behaviour.make_join()
-        wrapped = behaviour.JoinGuard(planner)
+        planner, _ = flows.make_join()
+        wrapped = flows.JoinGuard(planner)
         sensor = FakeSensor([
             (row_pre, "lan"),     # select_row (blind)
             (join_btn, "lan"),    # join_game; post-act read -> unknown (joined)
             ({}, "unknown"),      # done-check sees left lan
         ])
         eff = FakeEffector()
-        out = run(behaviour.run_behaviour(sensor, eff, wrapped))
+        out = run_wc3(sensor, eff, wrapped)
         assert isinstance(out, dict)
         self.assertTrue(out["ok"])
         self.assertEqual(out["reason"], "done")
@@ -254,13 +276,13 @@ class TestJoin(unittest.TestCase):
     def test_join_bounce_injects_back_then_lan(self) -> None:
         lan: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99),
                       "btn_join_game": anchor(0.95, 300, 300)}
-        planner, _ = behaviour.make_join()
-        wrapped = behaviour.JoinGuard(planner, max_bounces=2)
+        planner, _ = flows.make_join()
+        wrapped = flows.JoinGuard(planner, max_bounces=2)
         # stays in lan: the join never takes, so JoinGuard injects the refresh-
         # bounce (Escape -> 'l') before the list finally repopulates and joins.
         sensor = FakeSensor([(lan, "lan")] * 8 + [({}, "unknown")])
         eff = FakeEffector()
-        out = run(behaviour.run_behaviour(sensor, eff, wrapped))
+        out = run_wc3(sensor, eff, wrapped)
         assert isinstance(out, dict)
         keys = [c[1] for c in eff.acts() if c[0] == "key"]
         self.assertIn("Escape", keys)   # back
@@ -276,7 +298,7 @@ class TestSupervisorSaga(unittest.TestCase):
 
     def test_task_reaches_outcome_while_pollable(self) -> None:
         async def saga() -> tuple[Outcome, str]:
-            planner, goal = behaviour.make_drive("in_game")
+            planner, goal = flows.make_drive("in_game")
             sensor = FakeSensor([
                 (MAIN_MENU, "main_menu"), (LAN, "lan"),
                 (LOBBY, "lobby"), (IN_GAME, "in_game"),
@@ -286,7 +308,7 @@ class TestSupervisorSaga(unittest.TestCase):
             done = asyncio.Event()
 
             async def supervisor() -> None:
-                box["out"] = await behaviour.run_behaviour(sensor, eff, planner, goal=goal)
+                box["out"] = await behaviour.run_behaviour(sensor, eff, planner, goal=goal, guard_fn=flows.guard, wait_tags=WAIT_TAGS)
                 done.set()
 
             task = asyncio.create_task(supervisor())
