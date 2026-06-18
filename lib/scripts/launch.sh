@@ -62,7 +62,7 @@ if [ -n "$NETNS" ] && [ "${SF_IN_NETNS:-0}" != 1 ]; then
   echo ">> re-exec into ns-$NETNS (own network namespace)"
   exec sudo ip netns exec "ns-$NETNS" runuser -u "$(id -un)" -- \
     env SF_IN_NETNS=1 HOME="$HOME" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-        MODE="$MODE" RES="$RES" SF_NAME="$SF_NAME" PREFIX="$PREFIX" DRM_NODE="$DRM_NODE" \
+        MODE="$MODE" RES="$RES" SF_NAME="$SF_NAME" SF_APP="${SF_APP:-wc3}" PREFIX="$PREFIX" DRM_NODE="$DRM_NODE" \
         WINE="$WINE" WINEDLLOVERRIDES="$WINEDLLOVERRIDES" \
         "$LIB/launch.sh"
 fi
@@ -164,7 +164,9 @@ EOF
   # $XDG_RUNTIME_DIR/sf-$SF_NAME.url for the client (sfctl.py).
   if [ -x "$VENV" ]; then
     echo ">> [gpu] starting control service"
-    SF_NAME="$SF_NAME" "$VENV" "$LIBROOT/service/core/service.py" >"$STATE_DIR/$SF_NAME.svc.log" 2>&1 &
+    # SF_APP selects the per-app coupler (game knowledge) the service binds; the
+    # service itself is app-agnostic (core/). Defaults to wc3.
+    SF_NAME="$SF_NAME" SF_APP="${SF_APP:-wc3}" "$VENV" "$LIBROOT/service/core/service.py" >"$STATE_DIR/$SF_NAME.svc.log" 2>&1 &
     SVC_PID=$!
     for _ in $(seq 1 40); do [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] && break; sleep 0.25; done
     [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] \
