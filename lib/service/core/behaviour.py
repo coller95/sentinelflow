@@ -226,9 +226,13 @@ def _resolve(s: Situation, step: Step) -> tuple[str, int, int, str | None] | Non
     aff = by_intent(s, step.intent)
     if aff is None:
         return None
+    # PHASE A: affordance coords are now NORMALIZED [0,1]; the full denorm seam
+    # (effector/_job against the live screen) lands in Phase B. Here we keep the
+    # existing int-pixel contract by rounding — placeholder until Phase B rewires
+    # _resolve/Effector to carry normalized coords through to the single denorm.
     if step.via == "key" or (step.via == "auto" and aff["key"]):
-        return ("key", aff["cx"], aff["cy"], aff["key"])
-    return ("click", aff["cx"], aff["cy"], None)
+        return ("key", round(aff["nx"]), round(aff["ny"]), aff["key"])
+    return ("click", round(aff["nx"]), round(aff["ny"]), None)
 
 
 def _ok(goal: str, tag: str, steps: int, reason: str) -> Outcome:

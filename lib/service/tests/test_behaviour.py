@@ -57,7 +57,9 @@ def run_wc3(sensor: Sensor, effector: Effector, planner: Planner,
 
 
 def anchor(name_score: float, cx: int = 100, cy: int = 100) -> Anchor:
-    return {"score": name_score, "cx": cx, "cy": cy, "w": 40, "h": 20}
+    # cx/cy given in 640x480 pixels for readability; stored NORMALIZED [0,1].
+    return {"score": name_score, "nx": round(cx / 640, 4), "ny": round(cy / 480, 4),
+            "nw": round(40 / 640, 4), "nh": round(20 / 480, 4)}
 
 
 # literal Found fixtures (a real /phase?json capture's shape).

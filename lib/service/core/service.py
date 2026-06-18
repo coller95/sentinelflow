@@ -188,7 +188,7 @@ def _job_phase(qs: dict[str, list[str]]) -> tuple[int, JSON]:
         a = found.get(qs["anchor"][0])
         if not a:
             return 404, {"error": f"anchor {qs['anchor'][0]} not present"}
-        return 200, {"cx": a["cx"], "cy": a["cy"]}
+        return 200, {"nx": a["nx"], "ny": a["ny"]}
     if "json" in qs:
         return 200, {"phase": phase, "score": round(score, 4), "anchors": found}
     if "actions" in qs:
@@ -196,7 +196,7 @@ def _job_phase(qs: dict[str, list[str]]) -> tuple[int, JSON]:
                        if not n.startswith("title_") and a["score"] >= detect.ACTION_THRESHOLD),
                       key=lambda kv: -kv[1]["score"])
         return 200, {"phase": phase, "score": round(score, 4),
-                     "actions": [{"name": n, "cx": a["cx"], "cy": a["cy"],
+                     "actions": [{"name": n, "nx": a["nx"], "ny": a["ny"],
                                   "score": a["score"]} for n, a in acts]}
     return 200, {"phase": phase, "score": round(score, 4)}
 

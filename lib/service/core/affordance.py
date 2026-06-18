@@ -45,8 +45,8 @@ class Affordance(TypedDict):
     """
     intent: str           # an app decision id (the app owns the closed Literal)
     kind: Literal["anchor", "key"]
-    cx: int               # click target, native px (anchor only; 0 for key)
-    cy: int
+    nx: float             # click target, NORMALIZED [0,1] (anchor only; 0 for key)
+    ny: float
     key: str | None    # the hotkey when one exists ("l","F11","Escape"); else None
     score: float          # detection confidence; 1.0 for a key affordance
     source: str           # provenance: "anchor:<name>" | "key:<k>"
@@ -104,8 +104,8 @@ def read_situation(found: Found, screen: tuple[int, int], tag: str,
         anchored.append({
             "intent": intent,
             "kind": "anchor",
-            "cx": a["cx"],
-            "cy": a["cy"],
+            "nx": a["nx"],
+            "ny": a["ny"],
             "key": hotkeys.get(intent),
             "score": a["score"],
             "source": f"anchor:{name}",
@@ -121,8 +121,8 @@ def read_situation(found: Found, screen: tuple[int, int], tag: str,
         keys.append({
             "intent": spec["intent"],
             "kind": "key",
-            "cx": 0,
-            "cy": 0,
+            "nx": 0.0,
+            "ny": 0.0,
             "key": spec["key"],
             "score": 1.0,
             "source": f"key:{spec['key']}",

@@ -34,12 +34,16 @@ ACTION_THRESHOLD = 0.85  # stricter floor for the decision/action list (generic 
 
 
 class Anchor(TypedDict):
-    """One present anchor: its match score and native-pixel centre/size."""
+    """One present anchor: its match score and NORMALIZED centre/size.
+
+    nx/ny/nw/nh are floats in [0,1], the centre/size divided by the frame's own
+    dims (so res-portable). The single denorm seam (core/service.py) multiplies
+    by the live screen to recover pixels for xinput."""
     score: float
-    cx: int
-    cy: int
-    w: int
-    h: int
+    nx: float
+    ny: float
+    nw: float
+    nh: float
 
 
 # {anchor name: present-anchor record}. The driver reads click targets off this.
@@ -62,10 +66,12 @@ def load_anchors(anchor_dir: str) -> Anchors:
 def find_anchors(frame_path: str, anchors: Anchors, *,
                  canon: tuple[int, int],
                  threshold: float = THRESHOLD) -> Found:
-    """Return {name: {score, cx, cy, w, h}} for anchors present, native coords.
+    """Return {name: {score, nx, ny, nw, nh}} for anchors present, NORMALIZED.
 
     `anchors` are preloaded templates (load_anchors); `canon` is the canonical
-    match resolution the templates were captured at (res-independent matching)."""
+    match resolution the templates were captured at (res-independent matching).
+    The native-pixel centre/size are normalized by the frame's own dims (W,H)
+    before returning — floats in [0,1], rounded to 4 dp."""
     frame = cv2.imread(frame_path)
     if frame is None:
         raise SystemExit(f"!! cannot read frame {frame_path}")
@@ -80,11 +86,12 @@ def find_anchors(frame_path: str, anchors: Anchors, *,
         res = cv2.matchTemplate(resized, ref, cv2.TM_CCOEFF_NORMED)
         _, score, _, loc = cv2.minMaxLoc(res)
         if score >= threshold:
-            cx = (loc[0] + w / 2) * sx
+            cx = (loc[0] + w / 2) * sx       # native pixel centre/size ...
             cy = (loc[1] + h / 2) * sy
             found[name] = {"score": round(float(score), 4),
-                           "cx": round(cx), "cy": round(cy),
-                           "w": int(w * sx), "h": int(h * sy)}
+                           "nx": round(cx / W, 4), "ny": round(cy / H, 4),
+                           "nw": round(w * sx / W, 4),  # ... normalized by frame dims
+                           "nh": round(h * sy / H, 4)}
     return found
 
 

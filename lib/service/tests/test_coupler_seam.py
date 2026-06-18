@@ -38,7 +38,9 @@ SCREEN = (640, 480)
 
 
 def anchor(score: float, cx: int = 100, cy: int = 100) -> Anchor:
-    return {"score": score, "cx": cx, "cy": cy, "w": 40, "h": 20}
+    # cx/cy given in 640x480 pixels for readability; stored NORMALIZED [0,1].
+    return {"score": score, "nx": round(cx / 640, 4), "ny": round(cy / 480, 4),
+            "nw": round(40 / 640, 4), "nh": round(20 / 480, 4)}
 
 
 # ---- 1. engine seam: a TOY app's tables, no WC3, no device -------------------
@@ -79,7 +81,7 @@ class TestEngineSeam(unittest.TestCase):
         assert a is not None
         self.assertEqual(a["kind"], "anchor")
         self.assertEqual(a["key"], "a")
-        self.assertEqual((a["cx"], a["cy"]), (320, 200))
+        self.assertEqual((a["nx"], a["ny"]), (round(320 / 640, 4), round(200 / 480, 4)))
         # beta has no hotkey mapping.
         b = by_intent(s, "beta")
         assert b is not None
