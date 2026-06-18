@@ -205,31 +205,53 @@ def make_send_resource(kind: str, row: int, clicks: int) -> tuple[ScriptPlanner,
     return (ScriptPlanner(steps, goal_tag=None), "")
 
 
-def make_pick_hero(spec: str) -> tuple[ScriptPlanner, str]:
-    """Pick an in-game hero: select its typed barracks (its command card holds that
-    attribute's heroes), then click the hero's card cell. `spec` is either a registry
-    hero key ("frog"/"clawed"/"muradin"/...) or a raw "<barracks_nx> <barracks_ny>
-    <col> <row>". Two blind steps on the fixed barracks grid — name-detection will
-    later replace the blind barracks coord (see heroes.py). guard_in_game so the
-    in-game `unknown`/HUD-covered frames don't block the clicks."""
+@dataclass
+class PickHeroPlanner:
+    """Pick an in-game hero: select the typed barracks, VERIFY its HUD name matches
+    the expected type, then click the hero's card cell. The verify (the
+    barracks_<type> name anchor, present once the right barracks is selected) is the
+    guard against silently picking the wrong hero (the Muradin-vs-frog trap): if the
+    expected name isn't detected after the select — wrong cell / blind coord off /
+    click missed — RAISE so the behaviour reports FAILED instead of mis-picking.
+    `verify` empty = raw-coord mode, no name to check."""
+    barracks: tuple[float, float]
+    cell: tuple[float, float]
+    verify: str
+    _i: int = 0
+
+    def next(self, s: Situation) -> Step | None:
+        select_barracks: IntentId = "select_barracks"
+        pick: IntentId = "pick_hero"
+        if self._i == 0:
+            return Step(select_barracks, blind=self.barracks, settle=1.0)
+        if self._i == 1:
+            if self.verify and by_intent(s, self.verify) is None:
+                raise RuntimeError(f"pick_hero: expected {self.verify!r} not detected after "
+                                   "select — wrong barracks coord/cell (re-aim or recapture)")
+            return Step(pick, blind=self.cell, settle=1.2)
+        return None
+
+    def on_acted(self, step: Step) -> None:
+        self._i += 1
+
+
+def make_pick_hero(spec: str) -> tuple[PickHeroPlanner, str]:
+    """Build a PickHeroPlanner. `spec` is a registry hero key ("frog"/"clawed"/
+    "muradin"/...) or a raw "<barracks_nx> <barracks_ny> <col> <row>". Registry mode
+    verifies the barracks name (barracks_<type> anchor); raw mode skips verify."""
     parts = spec.split()
     if len(parts) == 1:
         h = heroes.HEROES.get(parts[0].lower())
         if h is None:
             raise ValueError(f"unknown hero {parts[0]!r} (known: {sorted(heroes.HEROES)})")
-        barracks = heroes.BARRACKS[h["barracks"]]["blind"]
-        cell = heroes.card_cell(h["col"], h["row"])
-    elif len(parts) == 4:
-        barracks = (float(parts[0]), float(parts[1]))
-        cell = heroes.card_cell(int(parts[2]), int(parts[3]))
-    else:
-        raise ValueError("pick_hero spec = '<hero>' or '<barracks_nx> <barracks_ny> <col> <row>'")
-    select_barracks: IntentId = "select_barracks"
-    pick: IntentId = "pick_hero"
-    return (ScriptPlanner([
-        Step(select_barracks, blind=barracks, settle=0.8),
-        Step(pick, blind=cell, settle=1.2),
-    ], goal_tag=None), "")
+        btype = h["barracks"]
+        return (PickHeroPlanner(heroes.BARRACKS[btype]["blind"],
+                                heroes.card_cell(h["col"], h["row"]),
+                                f"barracks_{btype}"), "")
+    if len(parts) == 4:
+        return (PickHeroPlanner((float(parts[0]), float(parts[1])),
+                                heroes.card_cell(int(parts[2]), int(parts[3])), ""), "")
+    raise ValueError("pick_hero spec = '<hero>' or '<barracks_nx> <barracks_ny> <col> <row>'")
 
 
 def _left_lan(s: Situation) -> bool:

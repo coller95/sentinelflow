@@ -46,6 +46,9 @@ IntentId = Literal[
     "set_race",          # joiner lobby: open own race dropdown + pick Human (chained blind clicks)
     "select_barracks",   # in-game: select a typed barracks (its card holds that attr's heroes)
     "pick_hero",          # in-game: click a hero's command-card cell to spawn it
+    "barracks_strength",     # the selected-barracks HUD name (verify the right barracks)
+    "barracks_agility",
+    "barracks_intelligence",
     "accept",           # alias decision for the share Accept (see commit)
     "delete",           # single_player_profiles: delete a profile
     "select",           # single_player_profiles: select a profile
@@ -79,6 +82,11 @@ ANCHOR_INTENT: dict[str, IntentId] = {
     # (others are greyed; the Team dropdown says "Team N"). Detecting it makes the
     # join race-set row-agnostic (click where it actually is, not blind row 3).
     "lobby_race_dropdown":      "set_race",
+    # selected-barracks HUD name text (verify pick-hero selected the right one;
+    # discriminates cleanly — matching ~1.0, wrong ~0.44).
+    "barracks_strength":        "barracks_strength",
+    "barracks_agility":         "barracks_agility",
+    "barracks_intelligence":    "barracks_intelligence",
 }
 
 # decision -> hotkey (CLAUDE.md: `l` opens LAN, F11 alliances, Escape back/dismiss).
