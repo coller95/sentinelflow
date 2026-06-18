@@ -211,14 +211,24 @@ def cmd_behaviour(args: list[str]) -> None:
     body: JSON = {"name": name}
     if name == "drive" and len(args) > 1:
         body["goal"] = args[1]
+    _await_outcome(name, _start_behaviour(name, body))
+
+
+def _start_behaviour(name: str, body: JSON) -> JSON:
+    """POST /behaviour, mapping the 409 (one already running) / 400 (bad) to a CLI
+    exit. Shared by cmd_behaviour and the resource-send verbs."""
     try:
-        started = post("/behaviour", body)
+        return post("/behaviour", body)
     except urllib.error.HTTPError as e:
         if e.code == 409:
             sys.exit(f"!! a behaviour is already running ({e.read().decode()})")
         if e.code == 400:
             sys.exit(f"!! bad behaviour: {e.read().decode()}")
         raise
+
+
+def _await_outcome(name: str, started: JSON) -> None:
+    """Long-poll GET /behaviour?wait=1 to completion, print the outcome, exit by ok."""
     print(f">> [{NAME}] behaviour {name} started (job {started.get('job')})", file=sys.stderr)
     while True:
         st = get_json("/behaviour?wait=1")
@@ -230,6 +240,17 @@ def cmd_behaviour(args: list[str]) -> None:
     print(f"{'reached' if outcome['ok'] else 'failed'} {outcome.get('goal') or name}: "
           f"tag={outcome['tag']} steps={outcome['steps_done']} ({outcome['reason']})")
     sys.exit(0 if outcome["ok"] else 1)
+
+
+def cmd_send(kind: str, args: list[str]) -> None:
+    """In-game resource transfer to an ally row: `sf send-gold|send-lumber <name>
+    <row> <amount>`. row is 1-based (top to bottom in the F11 Alliances panel);
+    amount rounds to the nearest 100 (the box queues +100/click) and commits via
+    Accept. Drives the send_resource behaviour and polls to completion."""
+    if len(args) < 2:
+        sys.exit(f"usage: sf send-{kind} <name> <row> <amount>")
+    body: JSON = {"name": "send_resource", "goal": f"{kind} {int(args[0])} {int(args[1])}"}
+    _await_outcome("send_resource", _start_behaviour("send_resource", body))
 
 
 def cmd_record(args: list[str]) -> None:
@@ -280,7 +301,7 @@ def cmd_replay(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|behaviour|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -300,6 +321,8 @@ def main(argv: list[str]) -> None:
         cmd_situation(rest)
     elif cmd == "behaviour":
         cmd_behaviour(rest)
+    elif cmd in ("send-gold", "send-lumber"):
+        cmd_send(cmd.split("-")[1], rest)
     elif cmd == "actions":
         cmd_actions(rest)
     elif cmd == "record":

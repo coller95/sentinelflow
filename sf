@@ -21,6 +21,8 @@
 #   sf recon [host ho join jo] 2-instance LAN recon: host + join -> both in_game
 #   sf join  <name>            join a LAN game hosted by someone else
 #   sf share <name>            in-game: share units with allies (F11 + Accept)
+#   sf send-gold   <name> <row> <amt>  in-game: send gold to ally row (F11, +100/click, Accept)
+#   sf send-lumber <name> <row> <amt>  in-game: send lumber to ally row (F11, +100/click, Accept)
 #   sf record <name> start <file>|stop  record inputs to a macro (JSONL)
 #   sf replay <name> <file> [--sync]    replay a macro (--sync waits per-step phase)
 #   sf view  <name>            live remote view (wayvnc)
@@ -59,6 +61,9 @@ case "$cmd" in
   share)
     name="${1:?usage: sf share <name>}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour share "$@" ;;
-  ""|-h|--help|help)     sed -n '5,27p' "$0" | sed 's/^#\s\?//' ;;
+  send-gold|send-lumber)
+    name="${1:?usage: sf $cmd <name> <row> <amount>}"; shift
+    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
+  ""|-h|--help|help)     sed -n '5,30p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac

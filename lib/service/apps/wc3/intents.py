@@ -42,6 +42,7 @@ IntentId = Literal[
     "open_allies",      # F11 — gated on hud_menubar being present
     "share_units_row1",  # distinct intents (resolution #6) so by_intent stays
     "share_units_row2",  # a pure first-match — the two ally rows disambiguated
+    "send_resource",     # blind click on an ally row's Resource-Trading box (gold/lumber; +100/click, queues)
     "accept",           # alias decision for the share Accept (see commit)
     "delete",           # single_player_profiles: delete a profile
     "select",           # single_player_profiles: select a profile

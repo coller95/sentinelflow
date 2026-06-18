@@ -137,6 +137,44 @@ def make_share() -> tuple[ScriptPlanner, str]:
     ], goal_tag=None), "")
 
 
+# The two Resource-Trading columns at 640x480: gold box x≈460, lumber (tree) box
+# x≈518; both share the row geometry (row-1 at y≈100, pitch≈22 native px). Per-kind
+# x overridable (GOLD_ROW1 / LUMBER_ROW1 = "x y" native); GOLD_PITCH the row pitch.
+_RES_X = {"gold": 460.0, "lumber": 518.0}
+_RES_ENV = {"gold": "GOLD_ROW1", "lumber": "LUMBER_ROW1"}
+
+
+def _res_box(kind: str, row: int) -> tuple[float, float]:
+    """The Resource-Trading box (gold or lumber) of ally `row` (1-based, top to
+    bottom in the F11 Alliances panel), NORMALIZED. Default row-1 box per `kind`
+    + (row-1)*pitch down the fixed grid. (Measured at 640x480 with `sf grid`; gold
+    row 3 = the Host ally ≈ (460,144), the verified send target.)"""
+    x, y1 = _pair(_RES_ENV[kind], _norm(_RES_X[kind], 100.0))
+    pitch = float(os.environ.get("GOLD_PITCH", "22"))
+    return (x, y1 + (row - 1) * (pitch / _CH))
+
+
+def make_send_resource(kind: str, row: int, amount: int) -> tuple[ScriptPlanner, str]:
+    """In-game resource transfer (kind=gold|lumber) to ally `row`: open Allies (F11),
+    click that row's box once per 100 (each click QUEUES +100 — the box shows a
+    running total), then Accept to COMMIT. The queued amount sends NOTHING without
+    Accept (verified: 5 clicks left the stockpile unchanged; only Accept committed
+    it) — so this is one uninterrupted script ending in commit. `amount` rounds to
+    the nearest 100 and is capped (well under the engine's MAX_STEPS)."""
+    if kind not in _RES_X:
+        raise ValueError(f"send_resource kind {kind!r} (want gold|lumber)")
+    clicks = max(1, min(round(amount / 100), 30))    # +100/click; cap 3000
+    box = _res_box(kind, row)
+    accept = _pair("ACCEPT", _norm(246, 376))
+    open_allies: IntentId = "open_allies"
+    send: IntentId = "send_resource"
+    commit: IntentId = "commit"
+    steps = [Step(open_allies, via="key", settle=1.2)]
+    steps += [Step(send, blind=box, settle=0.4) for _ in range(clicks)]
+    steps.append(Step(commit, blind=accept, settle=0.8))
+    return (ScriptPlanner(steps, goal_tag=None), "")
+
+
 def _left_lan(s: Situation) -> bool:
     """Join done-condition (resolution #4): the joiner actually left `lan`. The
     joiner lobby has no Start button -> detect reads `unknown`; `dialog` means
@@ -209,4 +247,12 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
     if name == "join":
         pj, gj = make_join()
         return JoinGuard(pj), gj, guard
-    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share)")
+    if name == "send_resource":
+        # goal = "<kind> <row> <amount>" (kind=gold|lumber). In-game guard (the
+        # Alliances panel reads unknown — blind clicks must not be blocked).
+        parts = goal.split()
+        if len(parts) < 3:
+            raise ValueError("send_resource needs goal '<gold|lumber> <row> <amount>'")
+        p, g = make_send_resource(parts[0], int(parts[1]), int(parts[2]))
+        return p, g, guard_in_game
+    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share|send_resource)")
