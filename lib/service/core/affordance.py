@@ -90,7 +90,7 @@ def read_situation(found: Found, screen: tuple[int, int], tag: str,
          names it; anything unmapped (phase-title evidence, hud strips, ...) is
          skipped (the app decides what is a decision vs mere evidence).
       2. Key — `key_specs` gated on perceived evidence (anchor present, or menu
-         tag as documented debt). kind="key", score=1.0, cx=cy=0.
+         tag as documented debt). kind="key", score=1.0, nx=ny=0.
     Order: anchored (score desc) then key. `screen` is accepted for signature
     symmetry with the design (denormalizing blind coords lives in behaviours)."""
     _ = screen  # accepted but unused here: blind denormalization lives in behaviour.py
