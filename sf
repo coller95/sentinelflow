@@ -8,6 +8,7 @@
 #   sf destroy <name>          stop + delete its prefix
 #   sf list                    list instances
 #   sf shot  <name> [out.png]  screenshot the instance
+#   sf grid  <name> [x0 y0 x1 y1] [step] [--out f]  shot + labeled native-px grid (locate)
 #   sf move  <name> <nx> <ny>  move the pointer (NORMALIZED coords, 0..1)
 #   sf click <name> <nx> <ny>  click (NORMALIZED coords, 0..1)
 #   sf key   <name> <k>        press a key
@@ -42,7 +43,7 @@ case "$cmd" in
   bootstrap)             exec "$SCRIPTS/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
-  shot|move|click|key|phase|situation|actions|res|health|ls|record|replay)
+  shot|grid|move|click|key|phase|situation|actions|res|health|ls|record|replay)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
   view)

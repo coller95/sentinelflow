@@ -31,6 +31,7 @@ Routes:
   GET  /situation                      the affordance view (Situation JSON)
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
+  GET  /grid[?x0&y0&x1&y1&step]         image/png: frame upscaled + labeled native-px grid (locate)
   POST /move    {nx,ny}                 pointer move (NORMALIZED [0,1]; denorm at the seam)
   POST /click   {nx,ny}                 human-like click (NORMALIZED [0,1]; denorm at the seam)
   POST /key     {k}                     key (name or char)
@@ -50,6 +51,8 @@ import sys
 import time
 from typing import Any, TextIO, TypedDict, cast
 from urllib.parse import parse_qs, urlparse
+
+import cv2  # grid overlay; cv2 is already the service's matching engine (detect.py)
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
@@ -216,6 +219,61 @@ def _job_shot(out: str) -> bytes:
     control.shot(out)
     with open(out, "rb") as fh:
         return fh.read()
+
+
+GRID_TARGET = 1200    # upscale the region's longest side to ~this many px (legibility)
+
+
+def _auto_step(span: int) -> int:
+    """Grid step (native px) for a region `span` px wide: coarse 40 for a full
+    frame, finer (multiple of 5, ~12 lines across) when zoomed into a region."""
+    return 40 if span >= 480 else max(5, round(span / 12 / 5) * 5)
+
+
+def _job_grid(out: str, x0: int, y0: int, x1: int, y1: int, step: int) -> bytes:
+    """Capture a frame and return it upscaled with a labeled NATIVE-px grid
+    (drawn with cv2 — the service's existing image engine), so a coordinate can be
+    read off in ONE look instead of iterative crop-and-zoom. Region defaults to the
+    whole frame; step auto-scales to the region. Labels are native px — the SAME
+    coords sf click normalizes (nx=px/W, ny=px/H), so read a box centre off the
+    labels and divide by the frame dims. Vertical lines yellow, horizontal cyan."""
+    control.shot(out)
+    frame = cv2.imread(out)
+    if frame is None:
+        raise SystemExit(f"!! cannot read frame {out}")
+    h_full, w_full = int(frame.shape[0]), int(frame.shape[1])
+    if x1 <= x0 or y1 <= y0:                       # default / invalid -> whole frame
+        x0, y0, x1, y1 = 0, 0, w_full, h_full
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(w_full, x1), min(h_full, y1)
+    if step <= 0:
+        step = _auto_step(x1 - x0)
+    s = max(1, round(GRID_TARGET / max(x1 - x0, y1 - y0)))
+    crop = cv2.resize(frame[y0:y1, x0:x1], ((x1 - x0) * s, (y1 - y0) * s),
+                      interpolation=cv2.INTER_LANCZOS4)
+    ch, cw = int(crop.shape[0]), int(crop.shape[1])
+    ystep = max(5, step // 2)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    for nx in range(x0 + (step - x0 % step) % step, x1 + 1, step):
+        gx = (nx - x0) * s
+        cv2.line(crop, (gx, 0), (gx, ch), (0, 255, 255), 1)
+        cv2.putText(crop, str(nx), (gx + 1, 12), font, 0.35, (60, 60, 255), 1, cv2.LINE_AA)
+    for ny in range(y0 + (ystep - y0 % ystep) % ystep, y1 + 1, ystep):
+        gy = (ny - y0) * s
+        cv2.line(crop, (0, gy), (cw, gy), (255, 255, 0), 1)
+        cv2.putText(crop, str(ny), (1, gy - 2), font, 0.35, (60, 60, 255), 1, cv2.LINE_AA)
+    ok, buf = cv2.imencode(".png", crop)
+    if not ok:
+        raise SystemExit("!! cannot encode grid PNG")
+    return buf.tobytes()
+
+
+def _qint(qs: dict[str, list[str]], key: str, default: int = 0) -> int:
+    """Parse a query-string int (the /grid region/step params), default on absent/bad."""
+    try:
+        return int(qs[key][0]) if key in qs else default
+    except (ValueError, IndexError):
+        return default
 
 
 def _denorm(nx: float, ny: float) -> tuple[int, int]:
@@ -491,6 +549,12 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
         if path == "/shot":
             out = qs.get("path", [f"/tmp/{NAME}.png"])[0]
             png = await run_device(lambda: _job_shot(out))
+            return Response(200, png, ctype="image/png")
+        if path == "/grid":
+            out = qs.get("path", [f"/tmp/{NAME}-grid.png"])[0]
+            x0, y0 = _qint(qs, "x0"), _qint(qs, "y0")
+            x1, y1, step = _qint(qs, "x1"), _qint(qs, "y1"), _qint(qs, "step")
+            png = await run_device(lambda: _job_grid(out, x0, y0, x1, y1, step))
             return Response(200, png, ctype="image/png")
         return _json_response(404, {"error": f"no route {path}"})
 

@@ -127,6 +127,25 @@ def cmd_shot(args: list[str]) -> None:
     print(out)
 
 
+def cmd_grid(args: list[str]) -> None:
+    """Capture + a labeled NATIVE-px grid overlay (server-side cv2), saved as PNG —
+    fast visual locate: read a box centre off the labels, divide by the frame dims
+    for normalized coords. Usage: sf grid <name> [x0 y0 x1 y1] [step] [--out FILE].
+    Default = whole frame coarse; pass a box to zoom + auto-fine-step. Fire several
+    in parallel with distinct --out and Read them in one message."""
+    out = f"/tmp/{NAME}-grid.png"
+    rest = list(args)
+    if "--out" in rest:
+        i = rest.index("--out")
+        out = rest[i + 1]
+        del rest[i:i + 2]
+    q = "&".join(f"{k}={int(v)}" for k, v in zip(("x0", "y0", "x1", "y1", "step"), rest, strict=False))
+    data = req("GET", "/grid" + (f"?{q}" if q else "")).read()
+    with open(out, "wb") as fh:
+        fh.write(data)
+    print(out)
+
+
 def cmd_phase(args: list[str]) -> None:
     if "--anchor" in args:
         name = args[args.index("--anchor") + 1]
@@ -261,10 +280,12 @@ def cmd_replay(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|move|click|key|phase|situation|behaviour|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|behaviour|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
+    elif cmd == "grid":
+        cmd_grid(rest)
     elif cmd == "move":
         post("/move", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "click":
