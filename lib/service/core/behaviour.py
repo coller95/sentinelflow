@@ -55,6 +55,9 @@ class Step:
     force_key: str | None = None         # a literal key to send UNCONDITIONALLY
                                             # (macro keys with no affordance — e.g.
                                             # the join refresh-bounce Esc/l)
+    repeat: int = 1                         # click this many times back-to-back in
+                                            # ONE iteration (no re-capture between) —
+                                            # e.g. the +100/click resource-send box
     settle: float = 2.0
     done: Done | None = None
 
@@ -198,7 +201,10 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
         if kind == "key":
             await effector.key(key or "")
         else:
-            await effector.click(nx, ny)
+            # repeat>1: fire the same blind click back-to-back in THIS iteration —
+            # no re-capture/detect between (the +100/click resource-send box).
+            for _ in range(max(1, step.repeat)):
+                await effector.click(nx, ny)
         planner.on_acted(step)
         await effector.wait(step.settle)
 

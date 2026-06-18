@@ -170,9 +170,15 @@ def make_send_resource(kind: str, row: int, clicks: int) -> tuple[ScriptPlanner,
     open_allies: IntentId = "open_allies"
     send: IntentId = "send_resource"
     commit: IntentId = "commit"
-    steps = [Step(open_allies, via="key", settle=1.2)]
-    steps += [Step(send, blind=box, settle=0.4) for _ in range(clicks)]
-    steps.append(Step(commit, blind=accept, settle=0.8))
+    # Three steps total (open, ALL clicks in one repeat-step, commit) — the clicks
+    # fire back-to-back with NO capture/detect between them (resolution: blind
+    # clicks need no perception), so the cost is ~3 captures regardless of `clicks`
+    # instead of one per click. Settles trimmed (the panel is already open).
+    steps = [
+        Step(open_allies, via="key", settle=0.8),
+        Step(send, blind=box, repeat=clicks, settle=0.4),
+        Step(commit, blind=accept, settle=0.5),
+    ]
     return (ScriptPlanner(steps, goal_tag=None), "")
 
 
