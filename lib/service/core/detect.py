@@ -14,8 +14,9 @@ from which anchors are present via `derive_phase(found, rules)`, since one ancho
 (e.g. btn_create_game) can appear on several screens.
 
 Matching runs in a caller-supplied canonical space (`canon`, res-independent);
-reported coordinates are scaled back to the frame's native resolution for
-clicking.
+reported coordinates are NORMALIZED to [0,1] by the frame's own dims (nx/ny/nw/nh)
+— res-portable. The single denorm seam (core/service.py) multiplies by the live
+screen to recover pixels for xinput at click time; nothing above the metal is pixels.
 
 cv2 calls run on the device worker thread (see worker.py) — cv2 is the matching
 engine for the whole service and stays a single-owner resource.

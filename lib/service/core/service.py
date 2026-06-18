@@ -31,8 +31,8 @@ Routes:
   GET  /situation                      the affordance view (Situation JSON)
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
-  POST /move    {x,y}                   pointer move
-  POST /click   {x,y}                   human-like click
+  POST /move    {nx,ny}                 pointer move (NORMALIZED [0,1]; denorm at the seam)
+  POST /click   {nx,ny}                 human-like click (NORMALIZED [0,1]; denorm at the seam)
   POST /key     {k}                     key (name or char)
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)

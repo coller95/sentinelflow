@@ -187,7 +187,8 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
             continue
 
         # resolve the target from THIS capture (anchor/key off the live frame, or
-        # the behaviour-supplied blind coord denormalized against the live screen).
+        # the behaviour-supplied blind coord) — all NORMALIZED [0,1]; the service
+        # Effector is the single seam that denorms to pixels against the live screen.
         target = _resolve(s, step)
         if target is None:
             # required intent not affordable on this frame -> wait + retry.

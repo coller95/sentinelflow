@@ -42,10 +42,10 @@ X-land — no wlroots-seat pointer/keyboard needed.
 whole-screen classification. `lib/service/assets/anchors/<name>.png` are small static crops of UI
 elements (titles/button labels — never the animated background). detect.py
 searches each over the frame (resized to a canonical `CANON` = the standard
-render res; res-independent, coords scaled back to native) and reports which are
-present *and where* — so the
-driver gets a live click target, never a hardcoded coord (`lib/service/detect.py FRAME
---anchor NAME` → `cx cy`). The **phase is derived** from which anchors are
+render res; res-independent, coords NORMALIZED to [0,1] by the frame's own dims)
+and reports which are present *and where* — so the
+driver gets a live click target, never a hardcoded coord (`sf phase <name>
+--anchor NAME` → `nx ny`, normalized floats). The **phase is derived** from which anchors are
 present (`PHASE_RULES`, ordered — specific screens first since buttons like
 `btn_create_game`/`btn_cancel` recur). Covered: `main_menu`, `lan`,
 `map_select`, `lobby`, `dialog` (error/confirm popup — check first, dismiss via
@@ -92,10 +92,12 @@ reports relaxed for cv2/i3ipc/Xlib).
   (instance mgmt), `shot/move/click/key/phase/actions/res/health/drive/view/ls/
   record/replay <name>` (drive an instance), `recon/join/share` (multi-instance +
   in-game flows), `launch` (low-level single). `sf help` lists them.
-  - `sf click <name> X Y` lands in-game too — WC3 is 640 native in-game (see the
-    in-game note below), so clicks work at the default res; no special in-game
-    click path. `sf res <name> WxH` sets the output mode (utility; don't use it to
-    "match" the in-game res — that desyncs the swapchain).
+  - `sf click <name> NX NY` takes NORMALIZED coords (floats 0..1; nx=px/W,
+    ny=py/H against the live screen) and lands in-game too — clicks work at any
+    output res because the single denorm seam (`_job_click`/`_job_move` in
+    `core/service.py`) multiplies by the live `control.screen()` to recover pixels
+    for xinput; no special in-game click path. `sf res <name> WxH` sets the output
+    mode (utility; don't use it to "match" the in-game res — that desyncs the swapchain).
   - `sf actions <name> [--watch]` prints the live page's move-set (the present
     `btn_*`/`hud_*` anchors as click targets, score ≥ `ACTION_THRESHOLD`;
     `title_*` excluded — they signal phase, aren't decisions).
@@ -117,15 +119,16 @@ reports relaxed for cv2/i3ipc/Xlib).
     macros. Recording is a **server-side input tap**: the service appends every
     input it executes (whatever the source — `sf click`, `drive`, `recon`) to a
     JSONL macro, one line per action `{dt, phase, cmd, nx, ny | k}` — coords
-    NORMALIZED to the screen (0..1, res-portable), `phase` the screen it was
+    are NORMALIZED [0,1] (the whole control plane is; the tap stores the nx/ny it
+    received STRAIGHT, no divide-by-screen at record), `phase` the screen it was
     performed on, `dt` the inter-step delay. Replay is a **client-side reader**
-    (`sfctl.py`): it denormalizes coords with the live `/health` `screen` and
-    drives the macro back through the normal `/move|/click|/key` routes — so a
-    macro recorded at one output res replays at another. `--sync` waits for each
-    step's recorded `phase` (poll `/phase`) before sending, instead of raw `dt`
-    timing (robust to load times); a `null`/`unknown` recorded phase isn't waited
-    on. `/click` itself stays pixel-only — normalization lives in the
-    record/replay layer.
+    (`sfctl.py`): it passes the stored nx/ny STRAIGHT to `/move|/click|/key` (no
+    client-side denorm) — the service's single denorm seam recovers pixels against
+    the live screen, so a macro recorded at one output res replays at another.
+    `--sync` waits for each step's recorded `phase` (poll `/phase`) before sending,
+    instead of raw `dt` timing (robust to load times); a `null`/`unknown` recorded
+    phase isn't waited on. `/click` takes normalized floats; the ONLY pixel
+    conversion in the system is the `_job_click`/`_job_move` denorm seam.
 - `lib/scripts/` (shell — **pure infra only**, no game logic) — `bootstrap.sh`,
   `launch.sh`, `net.sh`, `prefix.sh`, `instance.sh`, `view.sh`. All control, phase
   detection, behaviour, and multi-instance orchestration moved OUT of the shell
@@ -246,10 +249,10 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   scale" saga was self-inflicted, now corrected).** WC3 renders the in-game frame
   at the registry res (640×480), same as the menu — its D3D9 backbuffer is
   *requested* at 640 (confirmed in the wc3 DXVK log: `Requested Presentation
-  Parameters … Width: 640`). A plain `sf click` at 640 lands in-game on overlay
-  panels (verified: clicking the top-bar **Quests** button toggled the panel;
-  headless, no VNC). **There is no in-game cursor scaling and no special in-game
-  click path.**
+  Parameters … Width: 640`). A plain `sf click` (NORMALIZED coords — the denorm
+  seam multiplies by the live screen) lands in-game on overlay panels (verified:
+  clicking the top-bar **Quests** button toggled the panel; headless, no VNC).
+  **There is no in-game cursor scaling and no special in-game click path.**
   - **What actually caused the old "2× / top-left-quarter" symptom: bumping the
     output res ourselves.** Setting `swaymsg output … mode 1280x960` makes DXVK's
     Vulkan *present* swapchain follow the surface to 1280×960 and **stick there**
@@ -267,9 +270,9 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   errors "You must specify a game to join") needs a **bounce: Cancel to main
   menu, then re-enter LAN** (`l`) to repopulate. The join behaviour must do this
   before selecting a host.
-- **Per-page action set = the anchors `detect.py --json` reports.** Each present
-  anchor is a clickable button with live `cx cy`, so the behaviour layer reads
-  the move-set off the live frame and picks — no hardcoded phase→coord table.
+- **Per-page action set = the anchors `sf phase --json` reports.** Each present
+  anchor is a clickable button with live NORMALIZED `nx ny`, so the behaviour layer
+  reads the move-set off the live frame and picks — no hardcoded phase→coord table.
 - **Lobby dropdowns auto-close ~1s after opening.** Open-and-select must be one
   uninterrupted action — no process/tool-call boundary between the two clicks, or
   the popup closes and the second click hits nothing.
@@ -282,7 +285,9 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
   shares nothing. `sf share <name>` does the whole flow. Verified end to end
   (headless, XTEST). The panel is a fixed grid at 640: Share Units is the 3rd
   column (x≈384), ally rows at y≈101/144, Accept ≈(246,376) — all overridable
-  (`SHARE_BOXES`, `ACCEPT`). While the panel is open, `sf phase` reads `unknown`
+  (`SHARE_BOXES`, `ACCEPT`; the blind defaults + env overrides are authored as
+  native 640×480 px and normalized on read in `apps/wc3/flows.py`, so the engine
+  only ever sees [0,1]). While the panel is open, `sf phase` reads `unknown`
   (it covers `hud_menubar`); after Accept it's back to `in_game`.
 
 ## Multi-instance (netns)
@@ -361,6 +366,15 @@ FORWARD policy may be filtering bridged frames — `net.sh` sets
 - `set -euo pipefail` in every shell script. Make coordinates env-overridable
   (`: "${VAR:=default}"`) and re-derive dynamic positions from the live frame —
   never hardcode a position that can move.
+- **ALL coords above the metal are NORMALIZED [0,1]** (nx=px/W, ny=py/H against
+  the live screen = `control.screen()` = the captured frame's dims). detect
+  (`nx/ny/nw/nh`), affordance/situation (`nx/ny`), behaviour steps + blind
+  targets, the `/phase`/`/situation`/`/click`/`/move` payloads, `sf click`/`move`,
+  and the record/replay macro format are ALL normalized. There is exactly ONE
+  denorm seam — `_job_click`/`_job_move` in `core/service.py` (`px = round(nx*W)`)
+  — and `xinput.py` is THE METAL (pixel in, the proven XTEST path), unchanged.
+  Blind defaults/env overrides authored as native 640×480 px are normalized on
+  read (`apps/wc3/flows.py`), so users' env px strings still work.
 - **Standard render res is 640×480.** WC3's video res lives in the *registry*
   (`user.reg`: `"reswidth"=dword:00000280` 640, `"resheight"=dword:000001e0`
   480), not a War3Preferences.txt. The sway output `RES` must match it or WC3
