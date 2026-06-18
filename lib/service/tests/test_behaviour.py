@@ -54,10 +54,10 @@ def read_situation(found: Found, screen: tuple[int, int], tag: str,
 
 
 def run_wc3(sensor: Sensor, effector: Effector, planner: Planner,
-            goal: str = "") -> Outcome:
+            goal: str = "", guard_fn: GuardFn = flows.guard) -> Outcome:
     """Drive run_behaviour with the WC3 guard + wait_tags wired in (the engine
-    defaults to no guard / empty wait_tags now)."""
-    guard_fn: GuardFn = flows.guard
+    defaults to no guard / empty wait_tags now). guard_fn defaults to the menu-safe
+    guard; pass guard_in_game for in-game/join flows that act on the `unknown` tag."""
     return run(behaviour.run_behaviour(sensor, effector, planner, goal=goal,
                                        guard_fn=guard_fn, wait_tags=WAIT_TAGS))
 
@@ -271,22 +271,27 @@ class TestShare(unittest.TestCase):
 
 
 class TestJoin(unittest.TestCase):
-    def test_join_done_on_leaving_lan(self) -> None:
+    def test_join_done_on_leaving_lan_then_sets_race(self) -> None:
         row_pre: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99)}
         join_btn: Found = dict(row_pre)
         join_btn["btn_join_game"] = anchor(0.95, 300, 300)
         planner, _ = flows.make_join()
-        wrapped = flows.JoinGuard(planner)
+        race = (norm(200, 87), norm(195, 117))
+        wrapped = flows.JoinGuard(planner, race=race)
         sensor = FakeSensor([
             (row_pre, "lan"),     # select_row (blind)
-            (join_btn, "lan"),    # join_game; post-act read -> unknown (joined)
-            ({}, "unknown"),      # done-check sees left lan
+            (join_btn, "lan"),    # join_game
+            ({}, "unknown"),      # left lan -> joined; JoinGuard injects race-set
         ])
         eff = FakeEffector()
-        out = run_wc3(sensor, eff, wrapped)
+        out = run_wc3(sensor, eff, wrapped, guard_fn=flows.guard_in_game)
         assert isinstance(out, dict)
         self.assertTrue(out["ok"])
-        self.assertEqual(out["reason"], "done")
+        # joined the lobby, then set race to Human as a chained click (open the
+        # dropdown, then pick Human — the last two clicks, at the race coords).
+        clicks = [c[1] for c in eff.acts() if c[0] == "click"]
+        self.assertEqual(clicks[-2], race[0])    # open own race dropdown
+        self.assertEqual(clicks[-1], race[1])    # pick Human
 
     def test_join_bounce_injects_back_then_lan(self) -> None:
         lan: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99),

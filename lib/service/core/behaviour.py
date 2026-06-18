@@ -63,6 +63,8 @@ class Step:
                                             # capture between) — e.g. open a lobby
                                             # dropdown then pick an entry before it
                                             # auto-closes. Overrides blind/repeat.
+    chain_delay: float = 0.0                # wait between chain clicks (let the
+                                            # dropdown list render before the pick)
     settle: float = 2.0
     done: Done | None = None
 
@@ -207,8 +209,11 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
             await effector.key(key or "")
         elif step.chain:
             # DISTINCT blind clicks back-to-back, no capture between (open a lobby
-            # dropdown then pick the entry before it auto-closes).
-            for cx, cy in step.chain:
+            # dropdown then pick the entry before it auto-closes). chain_delay lets
+            # the opened list render before the pick lands.
+            for i, (cx, cy) in enumerate(step.chain):
+                if i and step.chain_delay:
+                    await effector.wait(step.chain_delay)
                 await effector.click(cx, cy)
         else:
             # repeat>1: fire the same blind click back-to-back in THIS iteration —

@@ -106,16 +106,25 @@ def make_host() -> tuple[GoalPlanner, str]:
     return (GoalPlanner("lobby", priority=list(priority)), "lobby")
 
 
+def _race_select() -> tuple[tuple[float, float], tuple[float, float]]:
+    """The bot's joiner-lobby race control, NORMALIZED: (own Random dropdown, the
+    Human entry in the opened list). Defaults captured live at 640x480 (sf1 row 3:
+    dropdown (200,87), Human (195,117)); RACE_DROPDOWN / RACE_HUMAN env = "x y"
+    native px. Slot order can shift the row — override if the bot isn't row 3."""
+    return (_pair("RACE_DROPDOWN", _norm(200, 87)), _pair("RACE_HUMAN", _norm(195, 117)))
+
+
 def make_join(row: tuple[float, float] | None = None) -> tuple[ScriptPlanner, str]:
-    """Join a LAN game: select the (blind) first row, click Join; success = left
-    `lan` (joiner lobby reads unknown — resolution #4 done-condition). The
-    refresh-bounce (resolution #5) is layered by JoinGuard below."""
+    """Join a LAN game: select the (blind) first row, click Join. Success = left
+    `lan` (joiner lobby reads unknown). The post-join RACE-SET (set race to Human)
+    and the refresh-bounce (resolution #5) are both layered by JoinGuard below — so
+    join_game carries NO terminating `done` here (JoinGuard must run after it)."""
     r = row if row is not None else _pair("JOIN_ROW", _norm(160, 147))
     select_row: IntentId = "select_row"
     join_game: IntentId = "join_game"
     return (ScriptPlanner([
         Step(select_row, blind=r, settle=1.0),
-        Step(join_game, settle=1.0, done=_left_lan),
+        Step(join_game, settle=1.5),
     ], goal_tag=None), "")
 
 
@@ -198,13 +207,15 @@ class JoinGuard:
     list needs Esc->main, `l`->lan to repopulate.
 
     Model = join.sh's retry loop: run one select_row+join_game CYCLE; if it left
-    `lan` the engine's done-condition reports success; if we are STILL in `lan`
-    after the cycle exhausts, inject the bounce (Escape -> `l`) and RESET the
-    inner script for another attempt. The bounce fires per failed cycle, not
-    mid-cycle, and is capped at max_bounces."""
+    `lan` we are joined -> inject the RACE-SET (open own dropdown, pick Human) ONCE,
+    then we are done; if we are STILL in `lan` after the cycle exhausts, inject the
+    bounce (Escape -> `l`) and RESET the inner script for another attempt. The bounce
+    fires per failed cycle, not mid-cycle, and is capped at max_bounces."""
     inner: ScriptPlanner
+    race: tuple[tuple[float, float], tuple[float, float]] = ((0.0, 0.0), (0.0, 0.0))
     max_bounces: int = 4
     _bounces: int = 0
+    _raced: bool = False
     _bounce_q: list[Step] = field(default_factory=lambda: [])
 
     def next(self, s: Situation) -> Step | None:
@@ -213,9 +224,18 @@ class JoinGuard:
         step = self.inner.next(s)
         if step is not None:
             return step
-        # the script ran a full select+join cycle. If we left lan, we are done;
-        # the engine's done-condition already returned ok. Reaching here with the
-        # script exhausted AND still in lan means the join didn't take -> bounce.
+        # the script ran a full select+join cycle. If we LEFT lan we joined the
+        # lobby: set the race to Human ONCE (open the dropdown then pick Human as a
+        # chained click — the list auto-closes ~1s, so no capture between), then done.
+        if _left_lan(s):
+            if not self._raced:
+                self._raced = True
+                drop, human = self.race
+                set_race: IntentId = "set_race"
+                return Step(set_race, blind=drop, chain=[drop, human],
+                            chain_delay=0.4, settle=1.0)
+            return None
+        # still in lan -> the join didn't take -> bounce + retry.
         if s["tag"] == "lan" and self._bounces < self.max_bounces:
             self._bounces += 1
             self.inner.reset()         # reset for the next attempt
@@ -225,7 +245,7 @@ class JoinGuard:
         return None
 
     def on_acted(self, step: Step) -> None:
-        # bounce steps don't advance the inner script; real join steps do.
+        # bounce + race-set steps don't advance the inner script; real join steps do.
         if step.intent in ("select_row", "join_game"):
             self.inner.on_acted(step)
 
@@ -252,8 +272,11 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         p, g = make_share()
         return p, g, guard_in_game     # in-game guard: unknown OK (Alliances panel open)
     if name == "join":
+        # guard_in_game (NOT the menu guard): the joiner lobby reads `unknown` and
+        # we must ACT there (set race), not wait it out — so unknown must reach the
+        # JoinGuard planner. Dialogs still cleared; lan-bounce lives in JoinGuard.
         pj, gj = make_join()
-        return JoinGuard(pj), gj, guard
+        return JoinGuard(pj, race=_race_select()), gj, guard_in_game
     if name == "send_resource":
         # goal = "<kind> <row> <clicks>" (kind=gold|lumber; clicks = +100 each). In-
         # game guard (the Alliances panel reads unknown — blind clicks not blocked).
