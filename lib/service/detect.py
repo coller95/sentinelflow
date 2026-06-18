@@ -13,6 +13,9 @@ since one anchor (e.g. btn_create_game) can appear on several screens.
 Matching is done in a canonical 640x480 space (CANON; res-independent); reported
 coordinates are scaled back to the frame's native resolution for clicking.
 
+cv2 calls run on the device worker thread (see worker.py) — cv2 is the matching
+engine for the whole service and stays a single-owner resource.
+
 Usage:
     detect.py <frame.png>                 -> "<phase> <score>"
     detect.py <frame.png> --json          -> {phase, score, anchors:{name:{...}}}
@@ -20,21 +23,41 @@ Usage:
     detect.py <frame.png> --actions       -> phase + the clickable buttons present
                                              (every decision available on this page)
 """
+from __future__ import annotations
+
 import sys
 import os
 import json
 import glob
-import cv2
+from typing import TypedDict
 
-CANON = (640, 480)
+import cv2
+from cv2.typing import MatLike
+
+CANON: tuple[int, int] = (640, 480)
 THRESHOLD = 0.70        # present-anchor floor (phase derivation)
-ACTION_THRESHOLD = 0.85 # stricter floor for the `--actions` decision list
+ACTION_THRESHOLD = 0.85  # stricter floor for the `--actions` decision list
 ANCHORDIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets", "anchors")
+
+
+class Anchor(TypedDict):
+    """One present anchor: its match score and native-pixel centre/size."""
+    score: float
+    cx: int
+    cy: int
+    w: int
+    h: int
+
+
+# {anchor name: present-anchor record}. The driver reads click targets off this.
+Found = dict[str, Anchor]
+# {anchor name: preloaded cv2 template (BGR image)}.
+Anchors = dict[str, MatLike]
 
 # First phase whose listed anchors are ALL present wins. Order matters: put the
 # more specific screen first when anchors overlap (map_select shares buttons
 # with lan, so its unique title is checked first).
-PHASE_RULES = [
+PHASE_RULES: list[tuple[str, list[str]]] = [
     ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first
     ("in_game",    ["hud_menubar"]),     # Quests/Menu/Allies/Chat strip — map-independent
     ("lobby",      ["btn_start_game"]),
@@ -44,25 +67,31 @@ PHASE_RULES = [
 ]
 
 
-def load_anchors():
-    out = {}
+def load_anchors() -> Anchors:
+    out: Anchors = {}
     for p in sorted(glob.glob(os.path.join(ANCHORDIR, "*.png"))):
-        out[os.path.splitext(os.path.basename(p))[0]] = cv2.imread(p)
+        img = cv2.imread(p)
+        if img is None:
+            raise SystemExit(f"!! cannot read anchor {p}")
+        out[os.path.splitext(os.path.basename(p))[0]] = img
     return out
 
 
-def find_anchors(frame_path, anchors=None, threshold=THRESHOLD):
+def find_anchors(frame_path: str, anchors: Anchors | None = None,
+                 threshold: float = THRESHOLD) -> Found:
     """Return {name: {score, cx, cy, w, h}} for anchors present, native coords."""
     anchors = anchors if anchors is not None else load_anchors()
     frame = cv2.imread(frame_path)
     if frame is None:
         raise SystemExit(f"!! cannot read frame {frame_path}")
-    H, W = frame.shape[:2]
+    H = int(frame.shape[0])
+    W = int(frame.shape[1])
     sx, sy = W / CANON[0], H / CANON[1]          # canonical -> native scale
     canon = cv2.resize(frame, CANON)
-    found = {}
+    found: Found = {}
     for name, ref in anchors.items():
-        h, w = ref.shape[:2]
+        h = int(ref.shape[0])
+        w = int(ref.shape[1])
         res = cv2.matchTemplate(canon, ref, cv2.TM_CCOEFF_NORMED)
         _, score, _, loc = cv2.minMaxLoc(res)
         if score >= threshold:
@@ -74,14 +103,14 @@ def find_anchors(frame_path, anchors=None, threshold=THRESHOLD):
     return found
 
 
-def derive_phase(found):
+def derive_phase(found: Found) -> tuple[str, float]:
     for phase, need in PHASE_RULES:
         if all(n in found for n in need):
             return phase, min(found[n]["score"] for n in need)
     return "unknown", 0.0
 
 
-def main(argv):
+def main(argv: list[str]) -> None:
     if len(argv) < 2:
         raise SystemExit("usage: detect.py <frame.png> [--json | --anchor NAME]")
     found = find_anchors(argv[1])

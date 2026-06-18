@@ -29,13 +29,16 @@ import sys
 import time
 import json
 import subprocess
+from typing import cast
+
+from detect import Found
 
 LIB = os.path.dirname(os.path.abspath(__file__))
 SFCTL = [sys.executable, os.path.join(LIB, "sfctl.py")]
 
 # What to click to advance FROM each phase toward hosting. The value is an
 # anchor name; its live coordinates come from the frame, so nothing is hardcoded.
-ADVANCE = {
+ADVANCE: dict[str, str] = {
     "main_menu":  "btn_local_area_network",
     "lan":        "btn_create_game",
     "map_select": "btn_create_game",
@@ -43,7 +46,7 @@ ADVANCE = {
 }
 # Seconds to wait after clicking out of a phase, before re-reading. Start Game
 # kicks off the map load (tens of seconds); the rest are quick transitions.
-SETTLE = {"lobby": 25.0}
+SETTLE: dict[str, float] = {"lobby": 25.0}
 SETTLE_DEFAULT = 2.0
 
 WAIT_PHASES = {"loading", "unknown"}  # transient — wait, don't act
@@ -51,20 +54,21 @@ MAX_STEPS = 40                        # hard cap on loop iterations
 STUCK_LIMIT = 6                       # same non-advancing phase N times → bail
 
 
-def click(x, y):
+def click(x: int, y: int) -> None:
     subprocess.run([*SFCTL, "click", str(x), str(y)], check=True,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def read_phase():
+def read_phase() -> tuple[str, float, Found]:
     # One service call: phase + live anchor coords (preloaded templates).
     out = subprocess.run([*SFCTL, "phase", "--json"], check=True,
                          capture_output=True, text=True).stdout
-    d = json.loads(out)
-    return d["phase"], d["score"], d.get("anchors", {})
+    d = cast("dict[str, object]", json.loads(out))
+    return (cast(str, d["phase"]), cast(float, d["score"]),
+            cast(Found, d.get("anchors", {})))
 
 
-def main(argv):
+def main(argv: list[str]) -> int:
     goal = argv[1] if len(argv) > 1 else "in_game"
     last, stuck = None, 0
 

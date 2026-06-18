@@ -27,19 +27,26 @@ change. --sync waits for each step's recorded phase before sending (vs raw dt
 timing). Recording is server-side (catches every input regardless of source);
 replay is client-side (just an orchestrated reader).
 """
+from __future__ import annotations
+
 import os
 import sys
 import json
 import time
 import urllib.request
 import urllib.error
+from http.client import HTTPResponse
+from typing import Any, Optional, cast
 
 NAME = os.environ.get("SF_NAME", "sf")
 STATE_DIR = os.environ.get("SF_STATE_DIR", os.path.expanduser("~/.local/state/sentinelflow"))
 XDG = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 
+# Parsed JSON object from a service response.
+JSON = dict[str, Any]
 
-def base_url():
+
+def base_url() -> str:
     if os.environ.get("SVC_URL"):
         return os.environ["SVC_URL"].rstrip("/")
     f = os.path.join(XDG, f"sf-{NAME}.url")
@@ -48,23 +55,24 @@ def base_url():
     return open(f).read().strip().rstrip("/")
 
 
-def req(method, path, body=None, timeout=90):
+def req(method: str, path: str, body: Optional[JSON] = None,
+        timeout: float = 90) -> HTTPResponse:
     url = base_url() + path
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(url, data=data, method=method,
                                headers={"Content-Type": "application/json"} if data else {})
-    return urllib.request.urlopen(r, timeout=timeout)
+    return cast(HTTPResponse, urllib.request.urlopen(r, timeout=timeout))
 
 
-def get_json(path, timeout=90):
-    return json.loads(req("GET", path, timeout=timeout).read())
+def get_json(path: str, timeout: float = 90) -> JSON:
+    return cast(JSON, json.loads(req("GET", path, timeout=timeout).read()))
 
 
-def post(path, body, timeout=90):
-    return json.loads(req("POST", path, body, timeout=timeout).read())
+def post(path: str, body: JSON, timeout: float = 90) -> JSON:
+    return cast(JSON, json.loads(req("POST", path, body, timeout=timeout).read()))
 
 
-def cmd_shot(args):
+def cmd_shot(args: list[str]) -> None:
     out = args[0] if args else f"/tmp/{NAME}.png"
     data = req("GET", "/shot").read()
     with open(out, "wb") as fh:
@@ -72,7 +80,7 @@ def cmd_shot(args):
     print(out)
 
 
-def cmd_phase(args):
+def cmd_phase(args: list[str]) -> None:
     if "--anchor" in args:
         name = args[args.index("--anchor") + 1]
         try:
@@ -87,7 +95,7 @@ def cmd_phase(args):
         print(json.dumps(get_json("/phase?json")))
     elif "--actions" in args:
         d = get_json("/phase?actions")
-        acts = d.get("actions", [])
+        acts = cast("list[JSON]", d.get("actions", []))
         print(f"phase: {d['phase']} ({d['score']:.2f})  —  {len(acts)} action(s):")
         for a in acts:
             print(f"  {a['name']:<24} click {a['cx']:>4} {a['cy']:>4}  ({a['score']:.2f})")
@@ -96,7 +104,7 @@ def cmd_phase(args):
         print(f"{d['phase']} {d['score']:.4f}")
 
 
-def cmd_actions(args):
+def cmd_actions(args: list[str]) -> None:
     if args[:1] != ["--watch"]:
         cmd_phase(["--actions"])
         return
@@ -110,7 +118,7 @@ def cmd_actions(args):
         time.sleep(float(os.environ.get("ACTIONS_INTERVAL", "2")))
 
 
-def cmd_record(args):
+def cmd_record(args: list[str]) -> None:
     action = args[0] if args else ""
     if action == "start":
         if len(args) < 2:
@@ -123,7 +131,7 @@ def cmd_record(args):
         sys.exit("usage: sf record <name> {start <file>|stop}")
 
 
-def _wait_phase(target, timeout=30.0, interval=1.0):
+def _wait_phase(target: str, timeout: float = 30.0, interval: float = 1.0) -> bool:
     end = time.time() + timeout
     while time.time() < end:
         if get_json("/phase")["phase"] == target:
@@ -132,14 +140,14 @@ def _wait_phase(target, timeout=30.0, interval=1.0):
     return False
 
 
-def cmd_replay(args):
+def cmd_replay(args: list[str]) -> None:
     sync = "--sync" in args
     rest = [a for a in args if not a.startswith("--")]
     if not rest:
         sys.exit("usage: sf replay <name> <file> [--sync]")
     path = rest[0]
     w, h = get_json("/health")["screen"]
-    steps = [json.loads(ln) for ln in open(path) if ln.strip()]
+    steps = [cast(JSON, json.loads(ln)) for ln in open(path) if ln.strip()]
     for i, s in enumerate(steps):
         time.sleep(s["dt"])
         if sync and s.get("phase") not in (None, "unknown") and not _wait_phase(s["phase"]):
@@ -154,7 +162,7 @@ def cmd_replay(args):
     print(f">> replayed {len(steps)} step(s) from {path}")
 
 
-def main(argv):
+def main(argv: list[str]) -> None:
     if len(argv) < 2:
         sys.exit("usage: sfctl.py {shot|move|click|key|phase|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]

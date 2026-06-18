@@ -12,12 +12,17 @@ and drives the backend for the active MODE (see CLAUDE.md):
 Coordinates are display pixels (the window fills it at 0,0). Re-derive dynamic
 positions from the live frame — never hardcode a movable one.
 
-This file is raw I/O only; flows live elsewhere (drive.py, recon.sh).
+This file is raw I/O only; flows live elsewhere (drive.py, recon.sh). In the
+async service, every function here runs on the single device-worker thread (see
+worker.py): grim/xinput/the file writes are all single-owner, so capture and
+input never race.
 
 CLI (via `sf <cmd> <name> ...`):
   shot [out.png] | move X Y | click X Y | key K | phase [flags] |
   actions [--watch] | res WxH | ls
 """
+from __future__ import annotations
+
 import os
 import sys
 import time
@@ -30,16 +35,16 @@ import detect  # noqa: E402
 import xinput  # noqa: E402
 
 
-def _mode():
+def _mode() -> str:
     return os.environ["MODE"]
 
 
-def _name():
+def _name() -> str:
     return os.environ.get("SF_NAME", "sf")
 
 
 # ---- capture ----------------------------------------------------------------
-def shot(out=None):
+def shot(out: str | None = None) -> str:
     out = out or f"/tmp/{_name()}.png"
     m = _mode()
     if m == "gpu":
@@ -53,17 +58,17 @@ def shot(out=None):
 
 
 # ---- input (XTEST on the instance's X display; see xinput.py) ----------------
-def _check_input_mode():
+def _check_input_mode() -> None:
     if _mode() == "desktop":
         sys.exit("!! desktop is attended — use the real mouse/keyboard")
 
 
-def move(x, y):
+def move(x: int, y: int) -> None:
     _check_input_mode()
     xinput.get().move(x, y)
 
 
-def click(x, y):
+def click(x: int, y: int) -> None:
     # Human-like: move, settle so a frame registers the hover, press, HOLD,
     # release (WC3 only fires a click on an already-hovered widget). Overridable.
     _check_input_mode()
@@ -72,18 +77,18 @@ def click(x, y):
                        hold=float(os.environ.get("CLICK_HOLD", "0.09")))
 
 
-def key(k):
+def key(k: str) -> None:
     _check_input_mode()
     xinput.get().key(k)
 
 
-def screen():
+def screen() -> tuple[int, int]:
     """Screen (W, H) — for normalizing/denormalizing macro coords."""
     return xinput.get().size()
 
 
 # ---- detection --------------------------------------------------------------
-def phase(*flags):
+def phase(*flags: str) -> None:
     # Capture a temp frame, then hand off to detect.py's CLI (so --json/--anchor/
     # --actions and the exit-2 "anchor absent" contract stay in one place).
     f = f"/tmp/{_name()}-phase.png"
@@ -91,7 +96,7 @@ def phase(*flags):
     detect.main(["detect.py", f, *flags])
 
 
-def actions(watch=False):
+def actions(watch: bool = False) -> None:
     if not watch:
         phase("--actions")
         return
@@ -106,18 +111,18 @@ def actions(watch=False):
 
 
 # ---- size / misc ------------------------------------------------------------
-def res(spec):
+def res(spec: str) -> None:
     if _mode() != "gpu":
         sys.exit(f"!! res needs gpu mode (got {_mode()})")
     w, h = spec.split("x")
     Sway().set_mode(int(w), int(h))
 
 
-def ls():
+def ls() -> None:
     print(open(os.path.join(STATE_DIR, f"{_name()}.env")).read(), end="")
 
 
-def main(argv):
+def main(argv: list[str]) -> None:
     if len(argv) < 2:
         sys.exit("usage: control.py {shot|move|click|key|phase|actions|res|ls} ...")
     load_state()
@@ -125,9 +130,9 @@ def main(argv):
     if cmd == "shot":
         print(shot(rest[0] if rest else None))
     elif cmd == "move":
-        move(rest[0], rest[1])
+        move(int(rest[0]), int(rest[1]))
     elif cmd == "click":
-        click(rest[0], rest[1])
+        click(int(rest[0]), int(rest[1]))
     elif cmd == "key":
         key(rest[0])
     elif cmd == "phase":

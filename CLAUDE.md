@@ -77,7 +77,16 @@ file), and writes its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-pla
 (`shot/move/click/key/phase/actions/res/health/record/replay`) is a thin HTTP client
 (`lib/service/sfctl.py`) that reaches the service over the `br-sf` bridge — fast
 (no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
-Single-threaded service = serial commands = no races on the shared X display.
+**Async + single device worker** (`lib/service/service.py` on asyncio,
+`lib/service/worker.py`): the event loop pipelines concurrent HTTP/1.1 clients,
+but EVERY device op (Xlib/i3ipc/cv2/grim + the macro file) runs on ONE
+`ThreadPoolExecutor(max_workers=1)` worker via `run_device()`. python-xlib's
+Display and i3ipc's Connection are thread-affine + not thread-safe, so funnelling
+all device I/O onto that single thread serializes it (no races on the shared X
+display) while the loop stays responsive — replacing the old single-threaded
+http.server that head-of-line-stalled concurrent requests. The whole control
+plane is `pyright --strict` clean (`pyrightconfig.json`; only the missing-stub
+reports relaxed for cv2/i3ipc/Xlib).
 
 - `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
   (instance mgmt), `shot/move/click/key/phase/actions/res/health/drive/view/ls/

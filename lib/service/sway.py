@@ -4,6 +4,13 @@ and read/set the output res. A thin, stable window/output handle for the control
 service (health, window info, the `sf res` utility), replacing swaymsg-shell
 calls. gpu mode only.
 
+i3ipc's Connection is NOT thread-safe, so the async service only ever drives a
+Sway() from inside the single device-worker thread (see worker.py) — one owner,
+no concurrent IPC. The i3ipc reply objects (Con/OutputReply/CommandReply) are
+loosely typed by the stubs (dynamic attributes read back as Unknown); window()
+projects the handful of fields we need into a typed `Win`, isolating that
+boundary so the rest of the service stays fully typed.
+
 NOTE: WC3 renders in-game at the 640 NATIVE res (the registry res) — the same as
 the menu. Do NOT bump the output to "match" the in-game frame: bumping desyncs
 the DXVK present swapchain (it sticks at the bumped size) so the game shows as a
@@ -16,9 +23,13 @@ CLI (debug only — normal use is via control.py / `sf`):
     sway.py mode          print the output's current WxH
     sway.py res WxH       set the output mode
 """
+from __future__ import annotations
+
 import os
 import sys
 import time
+from dataclasses import dataclass
+from typing import Iterator, Optional, cast
 
 from i3ipc import Connection
 
@@ -28,7 +39,20 @@ STATE_DIR = os.environ.get("SF_STATE_DIR",
                            os.path.expanduser("~/.local/state/sentinelflow"))
 
 
-def load_state(name=None):
+@dataclass(frozen=True)
+class Win:
+    """The WC3 window, projected from an i3ipc Con into typed fields (the i3ipc
+    reply attributes are Unknown in the stubs, so we read them once here)."""
+    name: str
+    window_class: Optional[str]
+    window: int
+    x: int
+    y: int
+    width: int
+    height: int
+
+
+def load_state(name: Optional[str] = None) -> str:
     """Populate os.environ from the instance's session env (written by launch.sh).
 
     The state file is plain KEY=value lines and is AUTHORITATIVE — its values
@@ -57,24 +81,37 @@ class Sway:
     """A thin i3ipc handle to the per-instance sway: find the WC3 window, read /
     set the output mode. Construct after load_state() (needs SWAYSOCK/OUTPUT)."""
 
-    def __init__(self, sock=None, output=None):
+    def __init__(self, sock: Optional[str] = None, output: Optional[str] = None) -> None:
         self.conn = Connection(socket_path=sock or os.environ["SWAYSOCK"])
         self.output = output or os.environ.get("OUTPUT", "HEADLESS-1")
 
-    def _walk(self, con):
+    def _walk(self, con: object) -> Iterator[object]:
         yield con
-        for ch in con.nodes + con.floating_nodes:
+        children = cast(list[object], getattr(con, "nodes", []) + getattr(con, "floating_nodes", []))
+        for ch in children:
             yield from self._walk(ch)
 
-    def window(self):
-        """The WC3 con (or None). Match by X11 class (stable) then title."""
+    def window(self) -> Optional[Win]:
+        """The WC3 con projected into a typed Win (or None). Match by X11 class
+        (stable) then title."""
         for n in self._walk(self.conn.get_tree()):
-            if n.window_class == WC3_CLASS or n.name == WC3_NAME:
-                return n
+            wclass = cast(Optional[str], getattr(n, "window_class", None))
+            wname = cast(Optional[str], getattr(n, "name", None))
+            if wclass == WC3_CLASS or wname == WC3_NAME:
+                rect = getattr(n, "rect")
+                return Win(
+                    name=cast(str, wname),
+                    window_class=wclass,
+                    window=int(cast(int, getattr(n, "window"))),
+                    x=int(cast(int, getattr(rect, "x"))),
+                    y=int(cast(int, getattr(rect, "y"))),
+                    width=int(cast(int, getattr(rect, "width"))),
+                    height=int(cast(int, getattr(rect, "height"))),
+                )
         return None
 
-    def wait_window(self, timeout=45.0, interval=0.5):
-        """Block until the WC3 window exists (boot gate). Returns the con or None."""
+    def wait_window(self, timeout: float = 45.0, interval: float = 0.5) -> Optional[Win]:
+        """Block until the WC3 window exists (boot gate). Returns the Win or None."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             w = self.window()
@@ -83,29 +120,29 @@ class Sway:
             time.sleep(interval)
         return None
 
-    def _output(self):
+    def _output_rect(self) -> tuple[int, int]:
         for o in self.conn.get_outputs():
-            if o.name == self.output:
-                return o
+            if cast(Optional[str], getattr(o, "name", None)) == self.output:
+                rect = getattr(o, "rect")
+                return int(cast(int, getattr(rect, "width"))), int(cast(int, getattr(rect, "height")))
         raise RuntimeError(f"output {self.output} not found")
 
-    def get_mode(self):
+    def get_mode(self) -> tuple[int, int]:
         """Current output mode as (w, h)."""
-        o = self._output()
-        return o.rect.width, o.rect.height
+        return self._output_rect()
 
-    def set_mode(self, w, h):
+    def set_mode(self, w: int, h: int) -> None:
         # NOTE: WC3 renders in-game at 640 NATIVE (the registry res) — do NOT bump
         # the output to "match" an imagined in-game res. Bumping desyncs the DXVK
         # present swapchain (it sticks at the bumped size) and the game frame then
         # shows as a magnified top-left quarter. Clicks land fine at 640. This is
         # a plain utility (sf res) for deliberate res changes, not a click fix.
         for r in self.conn.command(f"output {self.output} mode {w}x{h}"):
-            if not r.success:
-                raise RuntimeError(f"set_mode {w}x{h} failed: {r.error}")
+            if not cast(bool, getattr(r, "success")):
+                raise RuntimeError(f"set_mode {w}x{h} failed: {cast(object, getattr(r, 'error', None))}")
 
 
-def _main(argv):
+def _main(argv: list[str]) -> int:
     load_state()
     sw = Sway()
     cmd = argv[1] if len(argv) > 1 else ""
@@ -115,12 +152,12 @@ def _main(argv):
             print("(no WC3 window)")
             return 1
         print(f"name={w.name!r} class={w.window_class} xid={w.window} "
-              f"rect={w.rect.x},{w.rect.y} {w.rect.width}x{w.rect.height}")
+              f"rect={w.x},{w.y} {w.width}x{w.height}")
     elif cmd == "mode":
         print("%dx%d" % sw.get_mode())
     elif cmd == "res":
-        w, h = argv[2].split("x")
-        sw.set_mode(int(w), int(h))
+        w_, h_ = argv[2].split("x")
+        sw.set_mode(int(w_), int(h_))
     else:
         print("usage: sway.py {window|mode|res WxH}", file=sys.stderr)
         return 1

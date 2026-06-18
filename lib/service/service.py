@@ -5,16 +5,27 @@ i3ipc connection (window/output), the anchor templates preloaded into memory, an
 a persistent Xlib Display for XTEST input — so commands are fast (no per-call
 cv2/i3ipc cold start) and capture/input have a single stable owner.
 
-HTTP/REST, one server per instance. Supervised by launch.sh (gpu mode): it runs
-INSIDE the netns, binds the netns eth0 (10.0.0.<octet>), and the host client
-reaches it over the br-sf bridge — same path `sf view` uses. The reachable URL is
-written to $XDG_RUNTIME_DIR/sf-<name>.url for the client to read.
+HTTP/REST on asyncio (stdlib only), one server per instance. Supervised by
+launch.sh (gpu mode): it runs INSIDE the netns, binds the netns eth0
+(10.0.0.<octet>), and the host client reaches it over the br-sf bridge — same
+path `sf view` uses. The reachable URL is written to $XDG_RUNTIME_DIR/sf-<name>.url
+for the client to read.
 
-Single-threaded on purpose: clicks/captures share the held Sway + FIFOs, so
-serial handling avoids races (each command is quick).
+Async + single device worker (NOT single-threaded): the event loop accepts and
+pipelines concurrent clients (HTTP/1.1 keep-alive), but EVERY operation that
+touches a non-thread-safe device resource — the Xlib Display (xinput), the i3ipc
+Connection (sway), cv2 matching (detect), the grim capture + PNG writes
+(control), and the macro-record file — runs on ONE dedicated worker thread via
+`worker.run_device(...)`. python-xlib's Display and i3ipc's Connection are
+thread-affine (create+use on the same thread) and not thread-safe; funnelling all
+device I/O onto that single thread serializes them (preserving the old "single
+owner, no races" guarantee) while the loop stays responsive. The event-loop
+thread NEVER calls Xlib/i3ipc/cv2/grim directly. The caches behind those
+resources (xinput.get(), the module _sway) are therefore only ever reached from
+inside worker jobs; startup primes them on the worker thread up front.
 
 Routes:
-  GET  /health                         {ok,name,mode,output,res,window}
+  GET  /health                         {ok,name,mode,output,res,screen,window}
   GET  /window                         {name,class,xid,rect}
   GET  /phase[?json|?anchor=N|?actions] detection (preloaded anchors)
   GET  /shot[?path=...]                 image/png bytes (capture)
@@ -24,103 +35,142 @@ Routes:
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
 """
+from __future__ import annotations
+
 import os
 import re
 import sys
 import json
 import time
+import asyncio
 import subprocess
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any, Optional, TextIO, TypedDict, cast
 from urllib.parse import urlparse, parse_qs
 
 LIB = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, LIB)
 from sway import Sway, load_state  # noqa: E402
+from detect import Anchors, Found  # noqa: E402
+from worker import run_device, prime  # noqa: E402
 import control  # noqa: E402
 import detect  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
-ANCHORS = None   # preloaded cv2 templates
-SWAY = None      # persistent i3ipc handle
+# Device-owned caches, all built/used only on the worker thread (so they keep
+# their single owner). Lower-case because they are mutated after init.
+_anchors: Anchors = {}            # preloaded cv2 templates
+_sway: Optional[Sway] = None      # persistent i3ipc handle
+
+
+class Rec(TypedDict):
+    """Active macro-recording state: the open JSONL handle, the monotonic time of
+    the previous action (for the inter-step delay), and the macro path."""
+    fh: TextIO
+    last: float
+    file: str
+
 
 # Macro recording: when on, each input is appended to a JSONL file with the
 # delay since the previous action, the phase it was performed on (for --sync
-# replay), and click/move coords NORMALIZED to the screen (res-portable).
-_REC = None      # {"fh": file, "last": monotonic} | None
+# replay), and click/move coords NORMALIZED to the screen (res-portable). The
+# file is touched only from worker jobs (alongside the input it records), so the
+# single worker thread is its sole writer — no lock needed.
+_rec: Optional[Rec] = None      # None when not recording
+
+# Parsed JSON request body / response object.
+JSON = dict[str, Any]
 
 
-def _cur_phase():
+def _require_sway() -> Sway:
+    """The module Sway (built at startup on the worker thread). Only reached from
+    inside worker jobs, so the i3ipc Connection stays on its owner thread."""
+    if _sway is None:
+        raise RuntimeError("service not initialized (_sway is None)")
+    return _sway
+
+
+def _cur_phase() -> str:
     f = f"/tmp/{NAME}-rec.png"
     control.shot(f)
-    return detect.derive_phase(detect.find_anchors(f, anchors=ANCHORS))[0]
+    return detect.derive_phase(detect.find_anchors(f, anchors=_anchors))[0]
 
 
-def _rec_log(cmd, fields):
-    if not _REC:
+def _rec_log(cmd: str, fields: JSON) -> None:
+    if not _rec:
         return
     now = time.monotonic()
-    dt = round(now - _REC["last"], 3)
-    _REC["last"] = now
-    _REC["fh"].write(json.dumps({"dt": dt, **fields, "cmd": cmd}) + "\n")
-    _REC["fh"].flush()
+    dt = round(now - _rec["last"], 3)
+    _rec["last"] = now
+    _rec["fh"].write(json.dumps({"dt": dt, **fields, "cmd": cmd}) + "\n")
+    _rec["fh"].flush()
 
 
-def _rec_capture():
+def _rec_capture() -> Optional[str]:
     """Phase BEFORE an input action (recorded so --sync replay can wait for it).
     Only screenshots when actually recording — zero overhead otherwise."""
-    return _cur_phase() if _REC else None
+    return _cur_phase() if _rec else None
 
 
-def _rec_input(cmd, ph, x=None, y=None, k=None):
+def _rec_input(cmd: str, ph: Optional[str], x: Optional[int] = None,
+               y: Optional[int] = None, k: Optional[str] = None) -> None:
     """Append one input to the macro: coords NORMALIZED to the screen (0..1) so a
     macro replays across output resolutions; keys stored by name."""
-    if not _REC:
+    if not _rec:
         return
     if k is not None:
         _rec_log(cmd, {"phase": ph, "k": k})
     else:
+        assert x is not None and y is not None
         w, h = control.screen()
         _rec_log(cmd, {"phase": ph, "nx": round(x / w, 4), "ny": round(y / h, 4)})
 
 
-def _record(b):
+def _record(b: JSON) -> JSON:
     """Start/stop recording. action=start needs file=<path> (service-side fs,
-    shared with the host via the mount ns). Returns the recording state."""
-    global _REC
+    shared with the host via the mount ns). Returns the recording state. Runs on
+    the worker thread (it opens/closes the shared _rec file handle)."""
+    global _rec
     action = b.get("action")
     if action == "start":
-        if _REC:
-            _REC["fh"].close()
+        if _rec:
+            _rec["fh"].close()
         path = b["file"]
-        _REC = {"fh": open(path, "w"), "last": time.monotonic(), "file": path}
+        _rec = {"fh": open(path, "w"), "last": time.monotonic(), "file": path}
         return {"ok": True, "recording": path}
     if action == "stop":
-        path = _REC and _REC["file"]
-        if _REC:
-            _REC["fh"].close()
-            _REC = None
+        path = _rec["file"] if _rec else None
+        if _rec:
+            _rec["fh"].close()
+            _rec = None
         return {"ok": True, "stopped": path}
     raise ValueError(f"bad record action {action!r} (want start|stop)")
 
 
-def _eth0_ip():
-    """The netns eth0 address (10.0.0.<octet>) the host reaches us by, else
-    localhost (non-netns / debug)."""
-    try:
-        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "eth0"],
-                             capture_output=True, text=True).stdout
-        m = re.search(r"inet (10\.0\.0\.\d+)", out)
-        if m:
-            return m.group(1)
-    except Exception:
-        pass
-    return "127.0.0.1"
+# ---- device jobs (run on the single worker thread) --------------------------
+# Each bundles the FULL server-side work for one request so it executes
+# atomically on the worker thread: capture + input + macro-log together, the
+# i3ipc/grim reads together. The async handlers only await these + serialize JSON.
+
+def _job_health() -> JSON:
+    sway = _require_sway()
+    w = sway.window()
+    return {"ok": True, "name": NAME, "mode": os.environ.get("MODE"),
+            "output": sway.output, "res": "%dx%d" % sway.get_mode(),
+            "screen": list(control.screen()), "window": bool(w)}
 
 
-def _phase_payload(qs):
+def _job_window() -> Optional[JSON]:
+    w = _require_sway().window()
+    if not w:
+        return None
+    return {"name": w.name, "class": w.window_class, "xid": w.window,
+            "rect": [w.x, w.y, w.width, w.height]}
+
+
+def _job_phase(qs: dict[str, list[str]]) -> tuple[int, JSON]:
     f = f"/tmp/{NAME}-phase.png"
     control.shot(f)
-    found = detect.find_anchors(f, anchors=ANCHORS)
+    found: Found = detect.find_anchors(f, anchors=_anchors)
     phase, score = detect.derive_phase(found)
     if "anchor" in qs:
         a = found.get(qs["anchor"][0])
@@ -139,114 +189,263 @@ def _phase_payload(qs):
     return 200, {"phase": phase, "score": round(score, 4)}
 
 
-class Handler(BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
+def _job_shot(out: str) -> bytes:
+    control.shot(out)
+    with open(out, "rb") as fh:
+        return fh.read()
 
-    def log_message(self, *a):  # quiet; launch.sh captures stdout/err
+
+def _job_move(x: int, y: int) -> JSON:
+    ph = _rec_capture()
+    control.move(x, y)
+    _rec_input("move", ph, x=x, y=y)
+    return {"ok": True}
+
+
+def _job_click(x: int, y: int) -> JSON:
+    ph = _rec_capture()
+    control.click(x, y)
+    _rec_input("click", ph, x=x, y=y)
+    return {"ok": True}
+
+
+def _job_key(k: str) -> JSON:
+    ph = _rec_capture()
+    control.key(k)
+    _rec_input("key", ph, k=k)
+    return {"ok": True}
+
+
+def _job_res(w: int, h: int) -> JSON:
+    _require_sway().set_mode(w, h)
+    return {"ok": True, "mode": [w, h]}
+
+
+def _job_init() -> None:
+    """Build the device-owned caches ON the worker thread: load anchors, open the
+    i3ipc Connection (Sway), and warm the Xlib Display. After this, every device
+    resource has been created on the worker thread and is only ever used there."""
+    global _anchors, _sway
+    _anchors = detect.load_anchors()
+    _sway = Sway()
+    # Warm the Xlib Display so it, too, is created on the worker thread (Xlib is
+    # thread-affine). control.screen() touches xinput.get() -> opens the Display.
+    control.screen()
+
+
+def _eth0_ip() -> str:
+    """The netns eth0 address (10.0.0.<octet>) the host reaches us by, else
+    localhost (non-netns / debug)."""
+    try:
+        out = subprocess.run(["ip", "-4", "-o", "addr", "show", "eth0"],
+                             capture_output=True, text=True).stdout
+        m = re.search(r"inet (10\.0\.0\.\d+)", out)
+        if m:
+            return m.group(1)
+    except Exception:
         pass
+    return "127.0.0.1"
 
-    def _send(self, code, obj, ctype="application/json"):
-        body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
 
-    def _body(self):
-        n = int(self.headers.get("Content-Length", 0))
-        if not n:
-            return {}
-        try:
-            return json.loads(self.rfile.read(n) or b"{}")
-        except json.JSONDecodeError:
-            return {}
+# ---- minimal async HTTP/1.1 -------------------------------------------------
+class HTTPError(Exception):
+    """Map a handler outcome to an HTTP status with a JSON error body."""
+    def __init__(self, code: int, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
-    def do_GET(self):
-        u = urlparse(self.path)
+
+class Response:
+    """A ready-to-write HTTP response: status, body bytes, content type."""
+    __slots__ = ("code", "body", "ctype")
+
+    def __init__(self, code: int, body: bytes, ctype: str = "application/json") -> None:
+        self.code = code
+        self.body = body
+        self.ctype = ctype
+
+
+def _json_response(code: int, obj: JSON) -> Response:
+    return Response(code, json.dumps(obj).encode())
+
+
+_STATUS = {
+    200: "OK", 400: "Bad Request", 404: "Not Found",
+    409: "Conflict", 500: "Internal Server Error",
+}
+
+_MAX_BODY = 1 << 20   # 1 MiB cap on a request body (all real requests are tiny JSON)
+
+
+async def _read_request(reader: asyncio.StreamReader) -> Optional[tuple[str, str, dict[str, str], bytes]]:
+    """Read one HTTP request: returns (method, target, headers, body) or None on a
+    clean EOF (client closed between requests). Headers are lower-cased keys."""
+    request_line = await reader.readline()
+    if not request_line:
+        return None                      # clean close — no more requests
+    try:
+        method, target, _ = request_line.decode("latin-1").rstrip("\r\n").split(" ", 2)
+    except ValueError:
+        raise HTTPError(400, "malformed request line")
+    headers: dict[str, str] = {}
+    while True:
+        line = await reader.readline()
+        if line in (b"\r\n", b"\n", b""):
+            break
+        text = line.decode("latin-1").rstrip("\r\n")
+        if ":" in text:
+            k, v = text.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    try:
+        n = int(headers.get("content-length", "0") or "0")
+    except ValueError:
+        raise HTTPError(400, "bad content-length")
+    if n < 0 or n > _MAX_BODY:
+        raise HTTPError(400, "content-length out of range")
+    body = await reader.readexactly(n) if n else b""
+    return method, target, headers, body
+
+
+def _parse_body(body: bytes) -> JSON:
+    if not body:
+        return {}
+    try:
+        obj: object = json.loads(body)
+    except json.JSONDecodeError:
+        return {}
+    return cast(JSON, obj) if isinstance(obj, dict) else {}
+
+
+async def _dispatch(method: str, target: str, body: bytes) -> Response:
+    """Route one request to its handler, awaiting device work on the worker
+    thread. Status codes match the old server: 404 no route / anchor absent,
+    400 missing field, 409 handler refusal (SystemExit), 500 other."""
+    u = urlparse(target)
+    path = u.path
+    if method == "GET":
         qs = parse_qs(u.query, keep_blank_values=True)
-        try:
-            if u.path == "/health":
-                w = SWAY.window()
-                self._send(200, {"ok": True, "name": NAME, "mode": os.environ.get("MODE"),
-                                 "output": SWAY.output, "res": "%dx%d" % SWAY.get_mode(),
-                                 "screen": list(control.screen()), "window": bool(w)})
-            elif u.path == "/window":
-                w = SWAY.window()
-                if not w:
-                    self._send(404, {"error": "no WC3 window"})
-                else:
-                    self._send(200, {"name": w.name, "class": w.window_class, "xid": w.window,
-                                     "rect": [w.rect.x, w.rect.y, w.rect.width, w.rect.height]})
-            elif u.path == "/phase":
-                code, payload = _phase_payload(qs)
-                self._send(code, payload)
-            elif u.path == "/shot":
-                out = qs.get("path", [f"/tmp/{NAME}.png"])[0]
-                control.shot(out)
-                with open(out, "rb") as fh:
-                    self._send(200, fh.read(), ctype="image/png")
-            else:
-                self._send(404, {"error": f"no route {u.path}"})
-        except Exception as e:
-            self._send(500, {"error": str(e)})
+        if path == "/health":
+            return _json_response(200, await run_device(_job_health))
+        if path == "/window":
+            w = await run_device(_job_window)
+            if w is None:
+                return _json_response(404, {"error": "no WC3 window"})
+            return _json_response(200, w)
+        if path == "/phase":
+            code, payload = await run_device(lambda: _job_phase(qs))
+            return _json_response(code, payload)
+        if path == "/shot":
+            out = qs.get("path", [f"/tmp/{NAME}.png"])[0]
+            png = await run_device(lambda: _job_shot(out))
+            return Response(200, png, ctype="image/png")
+        return _json_response(404, {"error": f"no route {path}"})
 
-    def do_POST(self):
-        u = urlparse(self.path)
-        b = self._body()
+    if method == "POST":
+        b = _parse_body(body)
         try:
-            if u.path == "/move":
-                ph = _rec_capture()
-                control.move(b["x"], b["y"])
-                _rec_input("move", ph, x=b["x"], y=b["y"])
-                self._send(200, {"ok": True})
-            elif u.path == "/click":
-                ph = _rec_capture()
-                control.click(b["x"], b["y"])
-                _rec_input("click", ph, x=b["x"], y=b["y"])
-                self._send(200, {"ok": True})
-            elif u.path == "/key":
-                ph = _rec_capture()
-                control.key(str(b["k"]))
-                _rec_input("key", ph, k=str(b["k"]))
-                self._send(200, {"ok": True})
-            elif u.path == "/record":
-                self._send(200, _record(b))
-            elif u.path == "/res":
+            if path == "/move":
+                x, y = int(b["x"]), int(b["y"])
+                return _json_response(200, await run_device(lambda: _job_move(x, y)))
+            if path == "/click":
+                x, y = int(b["x"]), int(b["y"])
+                return _json_response(200, await run_device(lambda: _job_click(x, y)))
+            if path == "/key":
+                k = str(b["k"])
+                return _json_response(200, await run_device(lambda: _job_key(k)))
+            if path == "/record":
+                return _json_response(200, await run_device(lambda: _record(b)))
+            if path == "/res":
                 w, h = str(b["res"]).split("x")
-                SWAY.set_mode(int(w), int(h))
-                self._send(200, {"ok": True, "mode": [int(w), int(h)]})
-            else:
-                self._send(404, {"error": f"no route {u.path}"})
+                wi, hi = int(w), int(h)
+                return _json_response(200, await run_device(lambda: _job_res(wi, hi)))
+            return _json_response(404, {"error": f"no route {path}"})
         except SystemExit as e:        # handler refusals (e.g. wrong mode) -> 409
-            self._send(409, {"error": str(e)})
+            return _json_response(409, {"error": str(e)})
         except KeyError as e:
-            self._send(400, {"error": f"missing field {e}"})
-        except Exception as e:
-            self._send(500, {"error": str(e)})
+            return _json_response(400, {"error": f"missing field {e}"})
+        except (ValueError, TypeError) as e:   # bad field value (x="foo", res="640")
+            return _json_response(400, {"error": str(e)})
+
+    return _json_response(404, {"error": f"no route {path}"})
 
 
-def main():
-    global ANCHORS, SWAY
+async def _handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """One client connection: serve requests on it until close/keep-alive ends.
+    Never blocks the loop — all device work is awaited on the worker thread."""
+    try:
+        while True:
+            try:
+                parsed = await _read_request(reader)
+            except HTTPError as e:
+                await _write_response(writer, _error_response(e), close=True)
+                return
+            except (asyncio.IncompleteReadError, ConnectionError):
+                return
+            if parsed is None:
+                return
+            method, target, headers, body = parsed
+            keep_alive = headers.get("connection", "").lower() != "close"
+            try:
+                resp = await _dispatch(method, target, body)
+            except Exception as e:                 # any other failure -> 500
+                resp = _json_response(500, {"error": str(e)})
+            try:
+                await _write_response(writer, resp, close=not keep_alive)
+            except ConnectionError:
+                return
+            if not keep_alive:
+                return
+    finally:
+        writer.close()
+
+
+def _error_response(e: HTTPError) -> Response:
+    return _json_response(e.code, {"error": e.message})
+
+
+async def _write_response(writer: asyncio.StreamWriter, resp: Response, close: bool) -> None:
+    reason = _STATUS.get(resp.code, "OK")
+    head = [
+        f"HTTP/1.1 {resp.code} {reason}",
+        f"Content-Type: {resp.ctype}",
+        f"Content-Length: {len(resp.body)}",
+        f"Connection: {'close' if close else 'keep-alive'}",
+    ]
+    writer.write(("\r\n".join(head) + "\r\n\r\n").encode("latin-1") + resp.body)
+    await writer.drain()
+
+
+async def _serve() -> None:
     load_state()
     if os.environ.get("MODE") != "gpu":
         sys.exit(f"!! service needs gpu mode (got {os.environ.get('MODE')})")
-    ANCHORS = detect.load_anchors()
-    SWAY = Sway()
+    # Build every device-owned resource (anchors, i3ipc, Xlib) ON the worker
+    # thread, up front, so they are only ever created and used there.
+    await prime(_job_init)
     port = int(os.environ.get("SVC_PORT", "8080"))
     ip = _eth0_ip()
     url = f"http://{ip}:{port}"
     url_file = os.path.join(os.environ["XDG_RUNTIME_DIR"], f"sf-{NAME}.url")
     with open(url_file, "w") as fh:
         fh.write(url)
-    print(f">> [service] {NAME} up on {url} ({len(ANCHORS)} anchors) -> {url_file}", flush=True)
+    print(f">> [service] {NAME} up on {url} ({len(_anchors)} anchors) -> {url_file}", flush=True)
+    server = await asyncio.start_server(_handle, "0.0.0.0", port)
     try:
-        HTTPServer(("0.0.0.0", port), Handler).serve_forever()
+        async with server:
+            await server.serve_forever()
     finally:
         try:
             os.remove(url_file)
         except OSError:
             pass
+
+
+def main() -> None:
+    try:
+        asyncio.run(_serve())
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
