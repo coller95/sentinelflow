@@ -32,6 +32,7 @@ Routes:
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
   GET  /grid[?x0&y0&x1&y1&step]         image/png: frame upscaled + labeled native-px grid (locate)
+  GET  /brightness?x0&y0&x1&y1          {mean} mean grayscale brightness of a NORMALIZED region (state sensor)
   POST /move    {nx,ny}                 pointer move (NORMALIZED [0,1]; denorm at the seam)
   POST /click   {nx,ny}                 human-like click (NORMALIZED [0,1]; denorm at the seam)
   POST /key     {k}                     key (name or char)
@@ -274,6 +275,23 @@ def _qint(qs: dict[str, list[str]], key: str, default: int = 0) -> int:
         return int(qs[key][0]) if key in qs else default
     except (ValueError, IndexError):
         return default
+
+
+def _qfloat(qs: dict[str, list[str]], key: str, default: float = 0.0) -> float:
+    """Parse a query-string float (the /brightness normalized region), default on absent/bad."""
+    try:
+        return float(qs[key][0]) if key in qs else default
+    except (ValueError, IndexError):
+        return default
+
+
+def _job_brightness(region: tuple[float, float, float, float]) -> JSON:
+    """Capture a frame and return the mean grayscale brightness of a NORMALIZED
+    [0,1] region (the generic state sensor — e.g. an ability icon dims on
+    cooldown). cv2 runs on the device worker, alongside capture."""
+    f = f"/tmp/{NAME}.png"
+    control.shot(f)
+    return {"mean": detect.region_mean(f, region)}
 
 
 def _denorm(nx: float, ny: float) -> tuple[int, int]:
@@ -556,6 +574,10 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             x1, y1, step = _qint(qs, "x1"), _qint(qs, "y1"), _qint(qs, "step")
             png = await run_device(lambda: _job_grid(out, x0, y0, x1, y1, step))
             return Response(200, png, ctype="image/png")
+        if path == "/brightness":
+            region = (_qfloat(qs, "x0"), _qfloat(qs, "y0"),
+                      _qfloat(qs, "x1"), _qfloat(qs, "y1"))
+            return _json_response(200, await run_device(lambda: _job_brightness(region)))
         return _json_response(404, {"error": f"no route {path}"})
 
     if method == "POST":

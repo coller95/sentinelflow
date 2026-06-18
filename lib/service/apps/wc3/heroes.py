@@ -57,3 +57,44 @@ CARD_ROW_Y: tuple[float, ...] = (0.788, 0.865, 0.942)
 def card_cell(col: int, row: int) -> tuple[float, float]:
     """The normalized click target for command-card cell (col,row), 1-based."""
     return (CARD_COL_X[col - 1], CARD_ROW_Y[row - 1])
+
+
+# --- ABILITY REGISTRY -------------------------------------------------------
+# An in-game ability = a castable command-card icon with a cooldown. The MODEL
+# (discover -> record -> infer): discovery measured the facts below; we RECORD
+# them here so the runtime INFERS readiness cheaply (read the cooldown_region's
+# brightness via the generic state sensor; mean > ready_threshold == ready).
+# All coords/regions NORMALIZED [0,1]. Adding an ability is one line here.
+
+class AbilitySpec(TypedDict):
+    hero: str                                        # a HEROES key (the owner)
+    select_key: str                                  # hotkey that selects the hero (e.g. "F1")
+    activate: tuple[float, float]                    # command-card cell to activate the ability
+    cooldown_region: tuple[float, float, float, float]  # (nx0,ny0,nx1,ny1) the icon's brightness box
+    ready_threshold: float                           # mean brightness above this == off cooldown
+    target: tuple[float, float] | None               # cast target (None = no target / self)
+
+
+# (hero, ability) -> spec. Verified: clawed/frog stack_buff = +20 all stats to a
+# friendly unit (stacks), command-card row3/col2 (0.833,0.948); the icon's
+# cooldown box (native (515,440)-(552,468)) reads mean~55 ready / ~9 on cooldown,
+# threshold 30 separates cleanly. Target is a friendly unit near screen centre.
+ABILITIES: dict[tuple[str, str], AbilitySpec] = {
+    ("clawed", "stack_buff"): {
+        "hero": "clawed",
+        "select_key": "F1",
+        "activate": (0.833, 0.948),
+        "cooldown_region": (0.805, 0.917, 0.8625, 0.975),
+        "ready_threshold": 30.0,
+        "target": (0.5, 0.45),
+    },
+}
+
+# Hero aliases resolve through HEROES, but the ABILITIES table is keyed by the
+# canonical hero name; this maps any alias to the canonical key for lookup.
+_HERO_CANON: dict[str, str] = {"frog": "clawed"}
+
+
+def find_ability(hero: str, ability: str) -> AbilitySpec | None:
+    """Look up an AbilitySpec by (hero, ability), resolving hero aliases."""
+    return ABILITIES.get((_HERO_CANON.get(hero, hero), ability))

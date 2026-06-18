@@ -346,6 +346,58 @@ def cmd_replay(args: list[str]) -> None:
     print(f">> replayed {len(steps)} step(s) from {path}")
 
 
+def cmd_cast(args: list[str]) -> None:
+    """Cast-when-ready loop (the INFERENCE loop: read state -> decide -> act).
+
+    Usage: sf cast <name> <hero> <ability> [count]. Resolve the ability from the
+    WC3 ability registry, select the hero (POST /key <select_key>, twice — the
+    second press centres the camera on the hero per the in-game facts), then loop
+    up to `count` times (default 5): GET /brightness for the ability's
+    cooldown_region; if mean > ready_threshold the ability is READY -> click the
+    activate cell, click the target (registry target, or CAST_TARGET="nx ny" env
+    override, default 0.5 0.45), settle ~0.6s; else it is on cooldown -> wait ~1s
+    and re-poll. A hard cap on total polls keeps it from spinning forever."""
+    from apps.wc3.heroes import find_ability  # app data the client acts on
+
+    if len(args) < 2:
+        sys.exit("usage: sf cast <name> <hero> <ability> [count]")
+    hero, ability = args[0], args[1]
+    count = int(args[2]) if len(args) > 2 else 5
+    spec = find_ability(hero, ability)
+    if spec is None:
+        sys.exit(f"!! unknown ability {hero}/{ability} (see apps/wc3/heroes.py ABILITIES)")
+
+    x0, y0, x1, y1 = spec["cooldown_region"]
+    thresh = spec["ready_threshold"]
+    activate = spec["activate"]
+    target = spec["target"] or (0.5, 0.45)
+    if os.environ.get("CAST_TARGET"):
+        tx, ty = os.environ["CAST_TARGET"].split()
+        target = (float(tx), float(ty))
+
+    # select + centre the hero (twice per the facts).
+    post("/key", {"k": spec["select_key"]})
+    post("/key", {"k": spec["select_key"]})
+
+    poll_cap = max(count * 8, 20)     # hard cap: cannot spin forever
+    cast_done = 0
+    for _ in range(poll_cap):
+        if cast_done >= count:
+            break
+        d = get_json(f"/brightness?x0={x0}&y0={y0}&x1={x1}&y1={y1}")
+        mean = float(d["mean"])
+        if mean > thresh:
+            print(f"  ready (brightness {mean:.1f} > {thresh}) -> cast {cast_done + 1}/{count}")
+            post("/click", {"nx": activate[0], "ny": activate[1]})
+            post("/click", {"nx": target[0], "ny": target[1]})
+            cast_done += 1
+            time.sleep(float(os.environ.get("CAST_SETTLE", "0.6")))
+        else:
+            print(f"  on cooldown (brightness {mean:.1f} <= {thresh}) -> waited")
+            time.sleep(float(os.environ.get("CAST_WAIT", "1.0")))
+    print(f">> cast {cast_done}/{count} time(s) of {hero}/{ability}")
+
+
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
         sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
@@ -376,6 +428,8 @@ def main(argv: list[str]) -> None:
         cmd_send(cmd.split("-")[1], rest)
     elif cmd == "pick-hero":
         cmd_pick_hero(rest)
+    elif cmd == "cast":
+        cmd_cast(rest)
     elif cmd == "actions":
         cmd_actions(rest)
     elif cmd == "record":

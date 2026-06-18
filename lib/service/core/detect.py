@@ -96,6 +96,31 @@ def find_anchors(frame_path: str, anchors: Anchors, *,
     return found
 
 
+def region_mean(frame_path: str, region: tuple[float, float, float, float]) -> float:
+    """Mean grayscale brightness of a NORMALIZED [0,1] region (nx0,ny0,nx1,ny1).
+
+    A generic, app-agnostic state SENSOR: many UI states read off the brightness
+    of a fixed region (e.g. a command-card ability icon dims while on cooldown).
+    The region is normalized; we multiply by the frame's own dims to recover the
+    native-px crop, convert to grayscale, and return its mean. Res-independent.
+
+    Raises SystemExit on a frame-load failure (consistent with find_anchors)."""
+    frame = cv2.imread(frame_path)
+    if frame is None:
+        raise SystemExit(f"!! cannot read frame {frame_path}")
+    h = int(frame.shape[0])
+    w = int(frame.shape[1])
+    nx0, ny0, nx1, ny1 = region
+    x0 = max(0, min(w, round(nx0 * w)))
+    x1 = max(0, min(w, round(nx1 * w)))
+    y0 = max(0, min(h, round(ny0 * h)))
+    y1 = max(0, min(h, round(ny1 * h)))
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    gray = cv2.cvtColor(frame[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+    return round(float(gray.mean()), 4)
+
+
 def derive_phase(found: Found, rules: list[tuple[str, list[str]]]) -> tuple[str, float]:
     """First phase in `rules` whose listed anchors are ALL present wins. `rules`
     is ordered: the more specific screen first when anchors overlap (the app
