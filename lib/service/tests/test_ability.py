@@ -66,7 +66,7 @@ class TestAbilityRegistry(unittest.TestCase):
         self.assertIsNotNone(spec)
         assert spec is not None
         self.assertEqual(spec["activate"], (0.833, 0.948))
-        self.assertEqual(spec["ready_threshold"], 30.0)
+        self.assertEqual(spec["ready_threshold"], 44.0)
         # the frog alias resolves to the same spec.
         self.assertEqual(find_ability("frog", "stack_buff"), spec)
 
@@ -159,7 +159,7 @@ class TestCastDecision(unittest.TestCase):
         # READY (55 > 30): one cast == a chained activate click + target click.
         eff = self._drive([55.0], "frog stack_buff 1")
         clicks = eff.clicks()
-        self.assertEqual(clicks, [(0.833, 0.948), (0.5, 0.45)])    # activate, target
+        self.assertEqual(clicks, [(0.833, 0.948), (0.461, 0.406)])    # activate, target
         # the hero was selected with F1 twice (select + camera-centre) before casting.
         self.assertEqual(eff.keys()[:2], ["F1", "F1"])
 

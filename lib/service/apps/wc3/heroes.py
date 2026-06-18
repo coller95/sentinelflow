@@ -75,18 +75,23 @@ class AbilitySpec(TypedDict):
     target: tuple[float, float] | None               # cast target (None = no target / self)
 
 
-# (hero, ability) -> spec. Verified: clawed/frog stack_buff = +20 all stats to a
-# friendly unit (stacks), command-card row3/col2 (0.833,0.948); the icon's
-# cooldown box (native (515,440)-(552,468)) reads mean~55 ready / ~9 on cooldown,
-# threshold 30 separates cleanly. Target is a friendly unit near screen centre.
+# (hero, ability) -> spec. Verified LIVE (2-instance recon, this session):
+# clawed/frog stack_buff = +20 all stats to a friendly unit (stacks); cast confirmed
+# ("A blessing of the night", +20 Str/Agi/Int in the stat panel). Command-card
+# row3/col2 (0.833,0.948). LIVE CORRECTIONS to the discovery estimates:
+#  - target: (0.5,0.45) MISSED the hero; (0.461,0.406) lands on it after F1+F1
+#    centres the camera (select_key pressed twice -> hero at this point).
+#  - ready_threshold: the cooldown box reads ~51 READY vs ~33-36 ON COOLDOWN (NOT
+#    the ~9 first guessed — that was the "must target a unit" error state). 30 does
+#    NOT separate (33>30 reads ready mid-cooldown); 44 is the clean midpoint.
 ABILITIES: dict[tuple[str, str], AbilitySpec] = {
     ("clawed", "stack_buff"): {
         "hero": "clawed",
         "select_key": "F1",
         "activate": (0.833, 0.948),
         "cooldown_region": (0.805, 0.917, 0.8625, 0.975),
-        "ready_threshold": 30.0,
-        "target": (0.5, 0.45),
+        "ready_threshold": 44.0,
+        "target": (0.461, 0.406),
     },
 }
 
