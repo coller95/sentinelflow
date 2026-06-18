@@ -146,6 +146,18 @@ def cmd_grid(args: list[str]) -> None:
     print(out)
 
 
+def cmd_hover(args: list[str]) -> None:
+    """Move the pointer (NO click) so a hover tooltip appears, settle, then return a
+    labeled-grid PNG of a region (default whole frame) — fast tooltip reading for a
+    hover-heavy map. Usage: sf hover <name> nx ny [x0 y0 x1 y1] [step] [--out f].
+    HOVER_SETTLE env tunes the dwell (default 0.9s)."""
+    if len(args) < 2:
+        sys.exit("usage: sf hover <name> nx ny [x0 y0 x1 y1] [step] [--out f]")
+    post("/move", {"nx": float(args[0]), "ny": float(args[1])})
+    time.sleep(float(os.environ.get("HOVER_SETTLE", "0.9")))
+    cmd_grid(args[2:])          # the region/step/--out pass straight to the grid endpoint
+
+
 def cmd_phase(args: list[str]) -> None:
     if "--anchor" in args:
         name = args[args.index("--anchor") + 1]
@@ -307,6 +319,8 @@ def main(argv: list[str]) -> None:
         cmd_shot(rest)
     elif cmd == "grid":
         cmd_grid(rest)
+    elif cmd == "hover":
+        cmd_hover(rest)
     elif cmd == "move":
         post("/move", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "click":
