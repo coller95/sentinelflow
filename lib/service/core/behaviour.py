@@ -44,9 +44,10 @@ class Step:
     and re-reads, performing NO act (no intent is consumed). For a real act,
     `intent` is the decision; if `blind` is set it carries the NORMALIZED (nx,ny)
     target for a blind click (resolution #2 — supplied by the behaviour, not by
-    perception), denormalized against the live screen at act time. `via` forces
-    click vs key (default "auto": prefer the affordance's hotkey when present).
-    `done` is the optional success post-condition (resolution #4)."""
+    perception). Coords stay normalized through the engine; the SINGLE denorm seam
+    (the Effector / service._job_click) multiplies by the live screen at act time.
+    `via` forces click vs key (default "auto": prefer the affordance's hotkey when
+    present). `done` is the optional success post-condition (resolution #4)."""
     intent: str | None = None
     wait: bool = False
     via: str = "auto"                       # "auto" | "click" | "key"
@@ -78,7 +79,7 @@ class Sensor(Protocol):
 
 
 class Effector(Protocol):
-    async def click(self, x: int, y: int) -> None: ...
+    async def click(self, nx: float, ny: float) -> None: ...   # NORMALIZED [0,1]
     async def key(self, k: str) -> None: ...
     async def wait(self, seconds: float) -> None: ...
 
@@ -192,11 +193,11 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
             # required intent not affordable on this frame -> wait + retry.
             await effector.wait(step.settle)
             continue
-        kind, x, y, key = target
+        kind, nx, ny, key = target
         if kind == "key":
             await effector.key(key or "")
         else:
-            await effector.click(x, y)
+            await effector.click(nx, ny)
         planner.on_acted(step)
         await effector.wait(step.settle)
 
@@ -210,29 +211,26 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
     return _fail(goal, last_tag or "", max_steps, "exhausted")
 
 
-def _resolve(s: Situation, step: Step) -> tuple[str, int, int, str | None] | None:
-    """(kind, x, y, key) for the step, or None if not actionable this frame.
-    Blind coords (resolution #2) are denormalized against the live screen here."""
+def _resolve(s: Situation, step: Step) -> tuple[str, float, float, str | None] | None:
+    """(kind, nx, ny, key) for the step — coords NORMALIZED [0,1] — or None if not
+    actionable this frame. Everything above the metal is normalized: blind coords
+    (resolution #2) are already normalized (behaviour config, see flows.py), and
+    affordance coords come normalized off the frame. The SINGLE denorm seam is the
+    Effector (service._job_click/_job_move), which multiplies by the live screen."""
     if step.force_key is not None:
-        return ("key", 0, 0, step.force_key)
+        return ("key", 0.0, 0.0, step.force_key)
     if step.blind is not None:
-        # blind click: behaviour-supplied normalized coord, not a faked affordance.
+        # blind click: behaviour-supplied NORMALIZED coord, not a faked affordance.
         nx, ny = step.blind
-        # the screen size lives behind perception; behaviours carry native blind
-        # coords via env (see apps/wc3/flows.py), so here nx/ny are already native.
-        return ("click", round(nx), round(ny), None)
+        return ("click", nx, ny, None)
     if step.intent is None:
         return None
     aff = by_intent(s, step.intent)
     if aff is None:
         return None
-    # PHASE A: affordance coords are now NORMALIZED [0,1]; the full denorm seam
-    # (effector/_job against the live screen) lands in Phase B. Here we keep the
-    # existing int-pixel contract by rounding — placeholder until Phase B rewires
-    # _resolve/Effector to carry normalized coords through to the single denorm.
     if step.via == "key" or (step.via == "auto" and aff["key"]):
-        return ("key", round(aff["nx"]), round(aff["ny"]), aff["key"])
-    return ("click", round(aff["nx"]), round(aff["ny"]), None)
+        return ("key", aff["nx"], aff["ny"], aff["key"])
+    return ("click", aff["nx"], aff["ny"], None)
 
 
 def _ok(goal: str, tag: str, steps: int, reason: str) -> Outcome:

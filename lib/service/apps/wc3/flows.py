@@ -21,6 +21,7 @@ from core.affordance import Situation
 from core.behaviour import GoalPlanner, GuardFn, Planner, ScriptPlanner, Step
 
 from apps.wc3.intents import IntentId
+from apps.wc3.rules import CANON
 
 # ---- the shared guards (lifted from drive.py) -------------------------------
 DIALOG_SETTLE = 2.0
@@ -52,27 +53,41 @@ def guard_in_game(s: Situation) -> Step | None:
     return None
 
 
-# ---- blind config (resolution #2 — DEBT: env-overridable native coords) ------
+# ---- blind config (resolution #2 — DEBT: env-overridable coords) -------------
 # These are NOT perception. They are the share/join blind targets ported from
-# share.sh / join.sh, env-overridable exactly as before. Native 640 px (passed
-# straight through the engine's _resolve, which treats blind coords already
-# native). Backlog: capture chk_share_units_row1/2, btn_accept_allies,
-# lan_game_row anchors to promote these to real kind="anchor" affordances.
-def _pair(env: str, default: tuple[int, int]) -> tuple[float, float]:
+# share.sh / join.sh. Everything above the metal is NORMALIZED [0,1] now, so the
+# defaults here are normalized (the native 640x480 px from share.sh/join.sh,
+# divided by CANON). For ergonomics the env overrides STILL accept the SAME
+# native-px string form ("384 101", "246 376 ...") — we normalize them on read by
+# CANON — so existing env values keep working unchanged. Backlog: capture
+# chk_share_units_row1/2, btn_accept_allies, lan_game_row anchors to promote
+# these to real kind="anchor" affordances.
+_CW, _CH = CANON   # the native res the px env strings are expressed in (640x480)
+
+
+def _norm(px: float, py: float) -> tuple[float, float]:
+    """Native px (CANON space) -> normalized [0,1]."""
+    return (px / _CW, py / _CH)
+
+
+def _pair(env: str, default: tuple[float, float]) -> tuple[float, float]:
+    """A normalized (nx,ny) blind target. `default` is already normalized; an env
+    override is the native-px form ("x y" in CANON space), normalized on read."""
     v = os.environ.get(env)
     if not v:
-        return (float(default[0]), float(default[1]))
+        return default
     parts = v.split()
-    return (float(parts[0]), float(parts[1]))
+    return _norm(float(parts[0]), float(parts[1]))
 
 
 def _share_boxes() -> tuple[tuple[float, float], tuple[float, float]]:
-    """The two Share-Units checkbox rows. SHARE_BOXES = "x1 y1 x2 y2"."""
+    """The two Share-Units checkbox rows, NORMALIZED. Default = (384,101)/(384,144)
+    native /CANON. SHARE_BOXES env = "x1 y1 x2 y2" native px, normalized on read."""
     v = os.environ.get("SHARE_BOXES")
     if not v:
-        return ((384.0, 101.0), (384.0, 144.0))
+        return (_norm(384.0, 101.0), _norm(384.0, 144.0))
     p = v.split()
-    return ((float(p[0]), float(p[1])), (float(p[2]), float(p[3])))
+    return (_norm(float(p[0]), float(p[1])), _norm(float(p[2]), float(p[3])))
 
 
 # ---- the four flow factories ------------------------------------------------
@@ -95,7 +110,7 @@ def make_join(row: tuple[float, float] | None = None) -> tuple[ScriptPlanner, st
     """Join a LAN game: select the (blind) first row, click Join; success = left
     `lan` (joiner lobby reads unknown — resolution #4 done-condition). The
     refresh-bounce (resolution #5) is layered by JoinGuard below."""
-    r = row if row is not None else _pair("JOIN_ROW", (160, 147))
+    r = row if row is not None else _pair("JOIN_ROW", _norm(160, 147))
     select_row: IntentId = "select_row"
     join_game: IntentId = "join_game"
     return (ScriptPlanner([
@@ -109,7 +124,7 @@ def make_share() -> tuple[ScriptPlanner, str]:
     rows (blind, in order — resolution #6), Accept (blind click — NEVER Escape,
     resolution #7; checkboxes don't apply without Accept)."""
     r1, r2 = _share_boxes()
-    accept = _pair("ACCEPT", (246, 376))
+    accept = _pair("ACCEPT", _norm(246, 376))
     open_allies: IntentId = "open_allies"
     row1: IntentId = "share_units_row1"
     row2: IntentId = "share_units_row2"

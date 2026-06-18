@@ -124,18 +124,18 @@ def _rec_capture() -> str | None:
     return _cur_phase() if _rec else None
 
 
-def _rec_input(cmd: str, ph: str | None, x: int | None = None,
-               y: int | None = None, k: str | None = None) -> None:
-    """Append one input to the macro: coords NORMALIZED to the screen (0..1) so a
-    macro replays across output resolutions; keys stored by name."""
+def _rec_input(cmd: str, ph: str | None, nx: float | None = None,
+               ny: float | None = None, k: str | None = None) -> None:
+    """Append one input to the macro. Input is ALREADY NORMALIZED (everything above
+    the metal is — the denorm seam is _job_click/_job_move), so coords are stored
+    straight, no divide-by-screen here; keys stored by name."""
     if not _rec:
         return
     if k is not None:
         _rec_log(cmd, {"phase": ph, "k": k})
     else:
-        assert x is not None and y is not None
-        w, h = control.screen()
-        _rec_log(cmd, {"phase": ph, "nx": round(x / w, 4), "ny": round(y / h, 4)})
+        assert nx is not None and ny is not None
+        _rec_log(cmd, {"phase": ph, "nx": round(nx, 4), "ny": round(ny, 4)})
 
 
 def _record(b: JSON) -> JSON:
@@ -218,17 +218,28 @@ def _job_shot(out: str) -> bytes:
         return fh.read()
 
 
-def _job_move(x: int, y: int) -> JSON:
+def _denorm(nx: float, ny: float) -> tuple[int, int]:
+    """THE SINGLE DENORM SEAM: normalized [0,1] -> live-screen pixels for xinput
+    (the metal). W,H = control.screen() (== the captured frame's dims). Every
+    coordinate above the metal is normalized; only here (and _job_move) do we
+    recover pixels."""
+    w, h = control.screen()
+    return round(nx * w), round(ny * h)
+
+
+def _job_move(nx: float, ny: float) -> JSON:
     ph = _rec_capture()
-    control.move(x, y)
-    _rec_input("move", ph, x=x, y=y)
+    px, py = _denorm(nx, ny)
+    control.move(px, py)
+    _rec_input("move", ph, nx=nx, ny=ny)
     return {"ok": True}
 
 
-def _job_click(x: int, y: int) -> JSON:
+def _job_click(nx: float, ny: float) -> JSON:
     ph = _rec_capture()
-    control.click(x, y)
-    _rec_input("click", ph, x=x, y=y)
+    px, py = _denorm(nx, ny)
+    control.click(px, py)
+    _rec_input("click", ph, nx=nx, ny=ny)
     return {"ok": True}
 
 
@@ -281,8 +292,8 @@ class ServiceEffector:
     existing _job_click/_job_key — which also tap the macro recorder). wait() is
     asyncio.sleep on the EVENT LOOP, NEVER the worker — so settles never hold the
     device thread and /phase still answers mid-behaviour."""
-    async def click(self, x: int, y: int) -> None:
-        await run_device(lambda: _job_click(x, y))
+    async def click(self, nx: float, ny: float) -> None:
+        await run_device(lambda: _job_click(nx, ny))
 
     async def key(self, k: str) -> None:
         await run_device(lambda: _job_key(k))
@@ -487,11 +498,11 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
         b = _parse_body(body)
         try:
             if path == "/move":
-                x, y = int(b["x"]), int(b["y"])
-                return _json_response(200, await run_device(lambda: _job_move(x, y)))
+                nx, ny = float(b["nx"]), float(b["ny"])
+                return _json_response(200, await run_device(lambda: _job_move(nx, ny)))
             if path == "/click":
-                x, y = int(b["x"]), int(b["y"])
-                return _json_response(200, await run_device(lambda: _job_click(x, y)))
+                nx, ny = float(b["nx"]), float(b["ny"])
+                return _json_response(200, await run_device(lambda: _job_click(nx, ny)))
             if path == "/key":
                 k = str(b["k"])
                 return _json_response(200, await run_device(lambda: _job_key(k)))

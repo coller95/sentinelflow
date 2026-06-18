@@ -7,24 +7,28 @@ URL is read from $XDG_RUNTIME_DIR/sf-<name>.url (written by the service; a
 filesystem path, host-readable even though the service runs in the netns).
 Override with SVC_URL.
 
+Coordinates are NORMALIZED [0,1] everywhere above the metal (the single denorm
+seam is the service's _job_click/_job_move). So `move`/`click` take normalized
+floats and POST {nx,ny}; `phase --anchor`/`--actions`/`situation` report nx,ny.
+
 Output formats are stable so callers can parse `phase` the same way:
   phase            -> "<phase> <score>"
-  phase --anchor N -> "<cx> <cy>"   (exit 2 if absent)
+  phase --anchor N -> "<nx> <ny>"   (normalized; exit 2 if absent)
   phase --json     -> the JSON
-  phase --actions  -> phase + the clickable buttons
+  phase --actions  -> phase + the clickable buttons (normalized targets)
 
 Usage (via `sf <cmd> <name> ...`):
-  shot [out.png] | move X Y | click X Y | key K | phase [flags] |
+  shot [out.png] | move NX NY | click NX NY | key K | phase [flags] |
   actions [--watch] | res WxH | health | ls |
   record {start <file>|stop} | replay <file> [--sync]
 
 record/replay: the service taps every input it executes into a JSONL macro
-(coords normalized to the screen, the phase-before, the inter-step delay). replay
-reads the macro here and drives it back through the normal /move|/click|/key
-routes — denormalizing coords with the live /health screen, so it survives a res
-change. --sync waits for each step's recorded phase before sending (vs raw dt
-timing). Recording is server-side (catches every input regardless of source);
-replay is client-side (just an orchestrated reader).
+(coords NORMALIZED to the screen, the phase-before, the inter-step delay). Input
+is already normalized, so replay passes the stored nx,ny STRAIGHT to /click — no
+client-side denorm (the service's single seam denorms against the live screen),
+so it survives a res change for free. --sync waits for each step's recorded phase
+before sending (vs raw dt timing). Recording is server-side (catches every input
+regardless of source); replay is client-side (just an orchestrated reader).
 """
 from __future__ import annotations
 
@@ -133,7 +137,7 @@ def cmd_phase(args: list[str]) -> None:
                 print(f"!! anchor {name} not present", file=sys.stderr)
                 sys.exit(2)
             raise
-        print(f"{d['cx']} {d['cy']}")
+        print(f"{d['nx']} {d['ny']}")
     elif "--json" in args:
         print(json.dumps(get_json("/phase?json")))
     elif "--actions" in args:
@@ -141,7 +145,7 @@ def cmd_phase(args: list[str]) -> None:
         acts = cast("list[JSON]", d.get("actions", []))
         print(f"phase: {d['phase']} ({d['score']:.2f})  —  {len(acts)} action(s):")
         for a in acts:
-            print(f"  {a['name']:<24} click {a['cx']:>4} {a['cy']:>4}  ({a['score']:.2f})")
+            print(f"  {a['name']:<24} click {a['nx']:.3f} {a['ny']:.3f}  ({a['score']:.2f})")
     else:
         d = get_json("/phase")
         print(f"{d['phase']} {d['score']:.4f}")
@@ -171,7 +175,7 @@ def cmd_situation(args: list[str]) -> None:
     affs = cast("list[JSON]", s.get("affordances", []))
     print(f"tag: {s['tag']} ({s['score']:.2f})  —  {len(affs)} affordance(s):")
     for a in affs:
-        tgt = f"key {a['key']}" if a["kind"] == "key" else f"click {a['cx']:>4} {a['cy']:>4}"
+        tgt = f"key {a['key']}" if a["kind"] == "key" else f"click {a['nx']:.3f} {a['ny']:.3f}"
         print(f"  {a['intent']:<18} {a['kind']:<6} {tgt}  ({a['score']:.2f})")
 
 
@@ -237,7 +241,6 @@ def cmd_replay(args: list[str]) -> None:
     if not rest:
         sys.exit("usage: sf replay <name> <file> [--sync]")
     path = rest[0]
-    w, h = get_json("/health")["screen"]
     with open(path) as fh:
         steps = [cast(JSON, json.loads(ln)) for ln in fh if ln.strip()]
     for i, s in enumerate(steps):
@@ -249,7 +252,9 @@ def cmd_replay(args: list[str]) -> None:
         if cmd == "key":
             post("/key", {"k": s["k"]})
         else:
-            post("/" + cmd, {"x": round(s["nx"] * w), "y": round(s["ny"] * h)})
+            # coords are stored NORMALIZED; pass straight through — the service's
+            # single denorm seam recovers pixels against the live screen.
+            post("/" + cmd, {"nx": s["nx"], "ny": s["ny"]})
         print(f"  [{i + 1}/{len(steps)}] {cmd} (phase={s.get('phase', '-')})", file=sys.stderr)
     print(f">> replayed {len(steps)} step(s) from {path}")
 
@@ -261,9 +266,9 @@ def main(argv: list[str]) -> None:
     if cmd == "shot":
         cmd_shot(rest)
     elif cmd == "move":
-        post("/move", {"x": int(rest[0]), "y": int(rest[1])})
+        post("/move", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "click":
-        post("/click", {"x": int(rest[0]), "y": int(rest[1])})
+        post("/click", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "key":
         post("/key", {"k": rest[0]})
     elif cmd == "res":

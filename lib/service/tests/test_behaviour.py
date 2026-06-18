@@ -38,6 +38,12 @@ from core.detect import Anchor  # noqa: E402
 SCREEN = (640, 480)
 
 
+def norm(px: float, py: float) -> tuple[float, float]:
+    """Native 640x480 px -> normalized [0,1] (mirrors flows._norm) — for asserting
+    the now-normalized blind targets without reaching the app's private helper."""
+    return (px / SCREEN[0], py / SCREEN[1])
+
+
 def read_situation(found: Found, screen: tuple[int, int], tag: str,
                    score: float = 1.0) -> Situation:
     """Test wrapper binding the WC3 perception tables to the engine's
@@ -104,8 +110,10 @@ class FakeEffector:
     def __init__(self) -> None:
         self.calls: list[tuple[str, object]] = []
 
-    async def click(self, x: int, y: int) -> None:
-        self.calls.append(("click", (x, y)))
+    async def click(self, nx: float, ny: float) -> None:
+        # coords are NORMALIZED [0,1] now (the single denorm seam is the service
+        # Effector / _job_click); the engine passes normalized straight through.
+        self.calls.append(("click", (nx, ny)))
 
     async def key(self, k: str) -> None:
         self.calls.append(("key", k))
@@ -255,9 +263,10 @@ class TestShare(unittest.TestCase):
         self.assertEqual(acts[0], ("key", "F11"))
         clicks = [c for c in acts if c[0] == "click"]
         self.assertEqual(len(clicks), 3)
-        self.assertEqual(clicks[0], ("click", (384, 101)))
-        self.assertEqual(clicks[1], ("click", (384, 144)))
-        self.assertEqual(clicks[2], ("click", (246, 376)))
+        # blind targets are NORMALIZED now (native 640x480 px / CANON).
+        self.assertEqual(clicks[0], ("click", norm(384, 101)))
+        self.assertEqual(clicks[1], ("click", norm(384, 144)))
+        self.assertEqual(clicks[2], ("click", norm(246, 376)))
         self.assertNotIn(("key", "Escape"), acts)
 
 

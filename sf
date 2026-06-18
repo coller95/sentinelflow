@@ -8,8 +8,8 @@
 #   sf destroy <name>          stop + delete its prefix
 #   sf list                    list instances
 #   sf shot  <name> [out.png]  screenshot the instance
-#   sf move  <name> <x> <y>    move the pointer
-#   sf click <name> <x> <y>    click
+#   sf move  <name> <nx> <ny>  move the pointer (NORMALIZED coords, 0..1)
+#   sf click <name> <nx> <ny>  click (NORMALIZED coords, 0..1)
 #   sf key   <name> <k>        press a key
 #   sf phase <name> [--json]   detect the current screen
 #   sf situation <name> [--json] the affordance view (decisions + live targets)
