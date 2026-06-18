@@ -254,6 +254,17 @@ def _await_outcome(name: str, started: JSON) -> None:
     sys.exit(0 if outcome["ok"] else 1)
 
 
+def cmd_pick_hero(args: list[str]) -> None:
+    """In-game hero pick: `sf pick-hero <name> <hero>` (registry key like frog/clawed/
+    muradin) or `sf pick-hero <name> <barracks_nx> <barracks_ny> <col> <row>` (raw).
+    Selects the typed barracks then clicks the hero's card cell. Drives the pick_hero
+    behaviour and polls to completion."""
+    if not args:
+        sys.exit("usage: sf pick-hero <name> <hero> | <barracks_nx> <barracks_ny> <col> <row>")
+    body: JSON = {"name": "pick_hero", "goal": " ".join(args)}
+    _await_outcome("pick_hero", _start_behaviour("pick_hero", body))
+
+
 def cmd_send(kind: str, args: list[str]) -> None:
     """In-game resource transfer to an ally row: `sf send-gold|send-lumber <name>
     <row> <clicks>`. row is 1-based (top to bottom in the F11 Alliances panel);
@@ -337,6 +348,8 @@ def main(argv: list[str]) -> None:
         cmd_behaviour(rest)
     elif cmd in ("send-gold", "send-lumber"):
         cmd_send(cmd.split("-")[1], rest)
+    elif cmd == "pick-hero":
+        cmd_pick_hero(rest)
     elif cmd == "actions":
         cmd_actions(rest)
     elif cmd == "record":

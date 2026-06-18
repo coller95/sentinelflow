@@ -24,6 +24,7 @@
 #   sf share <name>            in-game: share units with allies (F11 + Accept)
 #   sf send-gold   <name> <row> <clicks>  in-game: send gold to ally row (F11, +100/click, Accept)
 #   sf send-lumber <name> <row> <clicks>  in-game: send lumber to ally row (F11, +100/click, Accept)
+#   sf pick-hero <name> <hero>  in-game: select typed barracks + pick hero card cell (e.g. frog)
 #   sf record <name> start <file>|stop  record inputs to a macro (JSONL)
 #   sf replay <name> <file> [--sync]    replay a macro (--sync waits per-step phase)
 #   sf view  <name>            live remote view (wayvnc)
@@ -67,6 +68,9 @@ case "$cmd" in
   send-gold|send-lumber)
     name="${1:?usage: sf $cmd <name> <row> <clicks>}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,32p' "$0" | sed 's/^#\s\?//' ;;
+  pick-hero)
+    name="${1:?usage: sf pick-hero <name> <hero>|<barracks_nx ny col row>}"; shift
+    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" pick-hero "$@" ;;
+  ""|-h|--help|help)     sed -n '5,33p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac

@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from core.affordance import Situation, by_intent
 from core.behaviour import GoalPlanner, GuardFn, Planner, ScriptPlanner, Step
 
+from apps.wc3 import heroes
 from apps.wc3.intents import IntentId
 from apps.wc3.rules import CANON
 
@@ -204,6 +205,33 @@ def make_send_resource(kind: str, row: int, clicks: int) -> tuple[ScriptPlanner,
     return (ScriptPlanner(steps, goal_tag=None), "")
 
 
+def make_pick_hero(spec: str) -> tuple[ScriptPlanner, str]:
+    """Pick an in-game hero: select its typed barracks (its command card holds that
+    attribute's heroes), then click the hero's card cell. `spec` is either a registry
+    hero key ("frog"/"clawed"/"muradin"/...) or a raw "<barracks_nx> <barracks_ny>
+    <col> <row>". Two blind steps on the fixed barracks grid — name-detection will
+    later replace the blind barracks coord (see heroes.py). guard_in_game so the
+    in-game `unknown`/HUD-covered frames don't block the clicks."""
+    parts = spec.split()
+    if len(parts) == 1:
+        h = heroes.HEROES.get(parts[0].lower())
+        if h is None:
+            raise ValueError(f"unknown hero {parts[0]!r} (known: {sorted(heroes.HEROES)})")
+        barracks = heroes.BARRACKS[h["barracks"]]["blind"]
+        cell = heroes.card_cell(h["col"], h["row"])
+    elif len(parts) == 4:
+        barracks = (float(parts[0]), float(parts[1]))
+        cell = heroes.card_cell(int(parts[2]), int(parts[3]))
+    else:
+        raise ValueError("pick_hero spec = '<hero>' or '<barracks_nx> <barracks_ny> <col> <row>'")
+    select_barracks: IntentId = "select_barracks"
+    pick: IntentId = "pick_hero"
+    return (ScriptPlanner([
+        Step(select_barracks, blind=barracks, settle=0.8),
+        Step(pick, blind=cell, settle=1.2),
+    ], goal_tag=None), "")
+
+
 def _left_lan(s: Situation) -> bool:
     """Join done-condition (resolution #4): the joiner actually left `lan`. The
     joiner lobby has no Start button -> detect reads `unknown`; `dialog` means
@@ -313,4 +341,9 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
             raise ValueError("send_resource needs goal '<gold|lumber> <row> <clicks>'")
         p, g = make_send_resource(parts[0], int(parts[1]), int(parts[2]))
         return p, g, guard_in_game
-    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share|send_resource)")
+    if name == "pick_hero":
+        # goal = "<hero>" (registry) or "<barracks_nx> <barracks_ny> <col> <row>".
+        p, g = make_pick_hero(goal)
+        return p, g, guard_in_game
+    raise ValueError(f"unknown behaviour {name!r} "
+                     "(want drive|host|start|join|share|send_resource|pick_hero)")

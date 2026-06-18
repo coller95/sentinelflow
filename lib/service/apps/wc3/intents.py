@@ -44,6 +44,8 @@ IntentId = Literal[
     "share_units_row2",  # a pure first-match — the two ally rows disambiguated
     "send_resource",     # blind click on an ally row's Resource-Trading box (gold/lumber; +100/click, queues)
     "set_race",          # joiner lobby: open own race dropdown + pick Human (chained blind clicks)
+    "select_barracks",   # in-game: select a typed barracks (its card holds that attr's heroes)
+    "pick_hero",          # in-game: click a hero's command-card cell to spawn it
     "accept",           # alias decision for the share Accept (see commit)
     "delete",           # single_player_profiles: delete a profile
     "select",           # single_player_profiles: select a profile
