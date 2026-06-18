@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-from core.affordance import Situation
+from core.affordance import Situation, by_intent
 from core.behaviour import GoalPlanner, GuardFn, Planner, ScriptPlanner, Step
 
 from apps.wc3.intents import IntentId
@@ -107,11 +107,24 @@ def make_host() -> tuple[GoalPlanner, str]:
 
 
 def _race_select() -> tuple[tuple[float, float], tuple[float, float]]:
-    """The bot's joiner-lobby race control, NORMALIZED: (own Random dropdown, the
-    Human entry in the opened list). Defaults captured live at 640x480 (sf1 row 3:
-    dropdown (200,87), Human (195,117)); RACE_DROPDOWN / RACE_HUMAN env = "x y"
-    native px. Slot order can shift the row — override if the bot isn't row 3."""
+    """BLIND fallback for the bot's joiner-lobby race control, NORMALIZED: (own
+    Random dropdown, the Human entry in the opened list). Used only when the
+    `lobby_race_dropdown` anchor is NOT detected. Defaults captured live at 640x480
+    (sf1 row 3: dropdown (200,87), Human (195,117)); RACE_DROPDOWN / RACE_HUMAN env
+    = "x y" native px."""
     return (_pair("RACE_DROPDOWN", _norm(200, 87)), _pair("RACE_HUMAN", _norm(195, 117)))
+
+
+def _human_offset() -> tuple[float, float]:
+    """The Human entry's offset from the race dropdown's CENTRE, NORMALIZED — added
+    to the detected dropdown coord to reach Human (2nd item in the opened list).
+    Default (-6,+30) native (measured: dropdown (201,87) -> Human (195,117));
+    RACE_HUMAN_OFFSET env = "dx dy" native px."""
+    v = os.environ.get("RACE_HUMAN_OFFSET")
+    if v:
+        p = v.split()
+        return (float(p[0]) / _CW, float(p[1]) / _CH)
+    return (-6 / _CW, 30 / _CH)
 
 
 def make_join(row: tuple[float, float] | None = None) -> tuple[ScriptPlanner, str]:
@@ -230,7 +243,7 @@ class JoinGuard:
         if _left_lan(s):
             if not self._raced:
                 self._raced = True
-                drop, human = self.race
+                drop, human = self._race_target(s)
                 set_race: IntentId = "set_race"
                 return Step(set_race, blind=drop, chain=[drop, human],
                             chain_delay=0.4, settle=1.0)
@@ -243,6 +256,18 @@ class JoinGuard:
                               Step(force_key="l", settle=2.0)]
             return self._bounce_q.pop(0)
         return None
+
+    def _race_target(self, s: Situation) -> tuple[tuple[float, float], tuple[float, float]]:
+        """The (dropdown, Human) click coords for the race-set, NORMALIZED. Prefer
+        the DETECTED dropdown (the `set_race` affordance off the live frame = the
+        bot's own editable blue 'Random ▼', wherever its row is) + the Human offset;
+        fall back to the blind row-3 coords when it isn't detected."""
+        aff = by_intent(s, "set_race")
+        if aff is not None:
+            drop = (aff["nx"], aff["ny"])
+            dx, dy = _human_offset()
+            return drop, (aff["nx"] + dx, aff["ny"] + dy)
+        return self.race
 
     def on_acted(self, step: Step) -> None:
         # bounce + race-set steps don't advance the inner script; real join steps do.

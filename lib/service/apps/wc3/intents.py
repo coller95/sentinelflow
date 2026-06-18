@@ -73,6 +73,10 @@ ANCHOR_INTENT: dict[str, IntentId] = {
     "btn_gameplay":             "gameplay",
     "btn_video":                "video",
     "btn_sound":                "sound",
+    # the bot's OWN race dropdown in the joiner lobby — the BLUE/editable "Random ▼"
+    # (others are greyed; the Team dropdown says "Team N"). Detecting it makes the
+    # join race-set row-agnostic (click where it actually is, not blind row 3).
+    "lobby_race_dropdown":      "set_race",
 }
 
 # decision -> hotkey (CLAUDE.md: `l` opens LAN, F11 alliances, Escape back/dismiss).

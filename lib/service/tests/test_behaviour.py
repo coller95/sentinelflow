@@ -293,6 +293,26 @@ class TestJoin(unittest.TestCase):
         self.assertEqual(clicks[-2], race[0])    # open own race dropdown
         self.assertEqual(clicks[-1], race[1])    # pick Human
 
+    def test_join_race_uses_detected_dropdown_not_blind(self) -> None:
+        row_pre: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99)}
+        join_btn: Found = dict(row_pre)
+        join_btn["btn_join_game"] = anchor(0.95, 300, 300)
+        # joined lobby: the bot's OWN race dropdown is detected at a NON-row-3 spot
+        # (lobby_race_dropdown -> set_race affordance via read_situation).
+        det = anchor(0.95, 210, 200)
+        lobby: Found = {"lobby_race_dropdown": det}
+        planner, _ = flows.make_join()
+        wrapped = flows.JoinGuard(planner, race=(norm(200, 87), norm(195, 117)))
+        sensor = FakeSensor([(row_pre, "lan"), (join_btn, "lan"), (lobby, "unknown")])
+        eff = FakeEffector()
+        out = run_wc3(sensor, eff, wrapped, guard_fn=flows.guard_in_game)
+        assert isinstance(out, dict)
+        self.assertTrue(out["ok"])
+        clicks = [c[1] for c in eff.acts() if c[0] == "click"]
+        # opened the DETECTED dropdown (its live coord), NOT the blind row-3 default.
+        self.assertEqual(clicks[-2], (det["nx"], det["ny"]))
+        self.assertNotEqual(clicks[-2], norm(200, 87))
+
     def test_join_bounce_injects_back_then_lan(self) -> None:
         lan: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99),
                       "btn_join_game": anchor(0.95, 300, 300)}
