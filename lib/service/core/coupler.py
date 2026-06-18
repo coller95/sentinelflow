@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""coupler.py — the Coupler seam (app-agnostic).
+
+A Coupler is the ONE object that carries all app (game) knowledge into the
+otherwise app-agnostic service. core/ holds the engines (detect/affordance/
+behaviour) and the transport (service/worker/control/xinput/sway/sfctl); the
+Coupler binds those engines to a specific app's data — its anchors, phase rules,
+intent tables, and named-behaviour flows.
+
+The service resolves a Coupler at startup via `load_coupler(SF_APP)` (default
+"wc3") and drives everything game-specific through it: `coupler.load()` preloads
+anchors on the worker thread, `coupler.perceive(frame, screen)` returns a
+Situation, `coupler.phase(frame)` returns the (tag, score, Found) the /phase
+payloads are rebuilt from, `coupler.flow(name, goal)` returns the (planner, goal,
+guard) for a named behaviour, and `coupler.wait_tags` are the transient tags
+run_behaviour waits out.
+
+HARD BOUNDARY: core/ NEVER statically imports apps/. `load_coupler` imports the
+app coupler LAZILY (inside the function body), so the static import graph of
+core/ stays free of any apps/ dependency — the engines remain reusable by any
+app, and a `grep -rn "apps" core/` shows only that one lazy import.
+"""
+from __future__ import annotations
+
+from typing import Protocol
+
+from core.affordance import Situation
+from core.behaviour import GuardFn, Planner
+from core.detect import Found
+
+
+class Coupler(Protocol):
+    """The app seam the service drives. An implementation (e.g. WC3Coupler) holds
+    the app's preloaded anchors + data tables and binds the core engines to them."""
+
+    wait_tags: frozenset[str]
+
+    def load(self) -> None:
+        """Preload the app's anchor templates. Called ONCE at startup INSIDE the
+        worker job (thread-affine cv2), before any perceive/phase call."""
+        ...
+
+    def perceive(self, frame: str, screen: tuple[int, int]) -> Situation:
+        """One frame -> the affordance Situation (the decision move-set)."""
+        ...
+
+    def phase(self, frame: str) -> tuple[str, float, Found]:
+        """One frame -> (phase tag, score, the underlying anchor dict). The
+        service rebuilds the /phase json|anchor|actions payloads from this."""
+        ...
+
+    def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
+        """A named behaviour -> its (planner, resolved goal, guard_fn)."""
+        ...
+
+
+def load_coupler(name: str = "wc3") -> Coupler:
+    """Resolve a Coupler by app name (default "wc3").
+
+    The app coupler is imported LAZILY here (not at module top) so core/ keeps a
+    static import graph free of any apps/ dependency — the engines stay reusable
+    and the core->apps boundary holds (a grep of core/ finds 'apps' only on this
+    line)."""
+    if name == "wc3":
+        from apps.wc3.coupler import WC3Coupler
+        return WC3Coupler()
+    raise ValueError(f"unknown app {name!r} (want wc3)")

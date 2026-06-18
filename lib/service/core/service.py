@@ -53,29 +53,22 @@ from urllib.parse import urlparse, parse_qs
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
 from core.sway import Sway, load_state  # noqa: E402
-from core.detect import Anchors, Found  # noqa: E402
 from core.worker import run_device, prime  # noqa: E402
 from core import control  # noqa: E402
 from core import detect  # noqa: E402
 from core import affordance  # noqa: E402
 from core import behaviour  # noqa: E402
 from core.behaviour import Outcome, Planner, GuardFn  # noqa: E402
-# TEMPORARY (Phase B): service.py still references the WC3 data + flows directly.
-# The full coupler rewire (SF_APP -> load_coupler) is Phase C; until then it
-# imports the moved WC3 tables/flows so it stays importable + byte-identical.
-from apps.wc3.rules import CANON, PHASE_RULES  # noqa: E402
-from apps.wc3.intents import (ANCHOR_INTENT, INTENT_HOTKEY,  # noqa: E402
-                              KEY_AFFORDANCES, WAIT_TAGS)
-from apps.wc3 import flows  # noqa: E402
+from core.coupler import Coupler, load_coupler  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
-# TEMPORARY (Phase B): the WC3 anchor crops. The full coupler rewire (Phase C)
-# moves anchor loading behind coupler.load(); until then service.py loads them
-# from the wc3 app's assets directly.
-_ANCHOR_DIR = os.path.join(LIB, "apps", "wc3", "assets", "anchors")
+# The app coupler carries ALL game knowledge (anchors, phase rules, intent
+# tables, flows). Resolved at startup from SF_APP (default wc3); the service
+# itself stays app-agnostic. coupler.load() (preloading anchors) runs on the
+# worker thread inside _job_init.
+_coupler: Coupler = load_coupler(os.environ.get("SF_APP", "wc3"))
 # Device-owned caches, all built/used only on the worker thread (so they keep
 # their single owner). Lower-case because they are mutated after init.
-_anchors: Anchors = {}            # preloaded cv2 templates
 _sway: Optional[Sway] = None      # persistent i3ipc handle
 
 
@@ -109,8 +102,7 @@ def _require_sway() -> Sway:
 def _cur_phase() -> str:
     f = f"/tmp/{NAME}-rec.png"
     control.shot(f)
-    found = detect.find_anchors(f, _anchors, canon=CANON)
-    return detect.derive_phase(found, PHASE_RULES)[0]
+    return _coupler.phase(f)[0]
 
 
 def _rec_log(cmd: str, fields: JSON) -> None:
@@ -188,8 +180,7 @@ def _job_window() -> Optional[JSON]:
 def _job_phase(qs: dict[str, list[str]]) -> tuple[int, JSON]:
     f = f"/tmp/{NAME}-phase.png"
     control.shot(f)
-    found: Found = detect.find_anchors(f, _anchors, canon=CANON)
-    phase, score = detect.derive_phase(found, PHASE_RULES)
+    phase, score, found = _coupler.phase(f)
     if "anchor" in qs:
         a = found.get(qs["anchor"][0])
         if not a:
@@ -214,12 +205,7 @@ def _job_situation() -> tuple[int, JSON]:
     /phase is UNCHANGED — this is an additive sibling."""
     f = f"/tmp/{NAME}-sit.png"
     control.shot(f)
-    found: Found = detect.find_anchors(f, _anchors, canon=CANON)
-    tag, score = detect.derive_phase(found, PHASE_RULES)
-    sit = affordance.read_situation(
-        found, control.screen(), tag, score,
-        intent_map=ANCHOR_INTENT, hotkeys=INTENT_HOTKEY,
-        key_specs=KEY_AFFORDANCES)
+    sit = _coupler.perceive(f, control.screen())
     return 200, cast(JSON, sit)
 
 
@@ -256,11 +242,12 @@ def _job_res(w: int, h: int) -> JSON:
 
 
 def _job_init() -> None:
-    """Build the device-owned caches ON the worker thread: load anchors, open the
-    i3ipc Connection (Sway), and warm the Xlib Display. After this, every device
-    resource has been created on the worker thread and is only ever used there."""
-    global _anchors, _sway
-    _anchors = detect.load_anchors(_ANCHOR_DIR)
+    """Build the device-owned caches ON the worker thread: preload the coupler's
+    anchors (cv2 is thread-affine), open the i3ipc Connection (Sway), and warm the
+    Xlib Display. After this, every device resource has been created on the worker
+    thread and is only ever used there."""
+    global _sway
+    _coupler.load()
     _sway = Sway()
     # Warm the Xlib Display so it, too, is created on the worker thread (Xlib is
     # thread-affine). control.screen() touches xinput.get() -> opens the Display.
@@ -317,15 +304,13 @@ _behaviour_done: Optional[asyncio.Event] = None
 
 
 def _make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
-    """Build the (planner, goal, guard_fn) for a named behaviour. TEMPORARY
-    (Phase B): delegates to apps.wc3.flows.make_planner (the WC3 flow registry);
-    Phase C routes this through coupler.flow."""
-    return flows.make_planner(name, goal)
+    """Build the (planner, goal, guard_fn) for a named behaviour — routed through
+    the app coupler (coupler.flow), which owns the named-behaviour registry."""
+    return _coupler.flow(name, goal)
 
 
 async def _run_behaviour_task(job: BehaviourJob, planner: Planner, goal: str,
-                              done: asyncio.Event,
-                              guard_fn: GuardFn = flows.guard) -> None:
+                              done: asyncio.Event, guard_fn: GuardFn) -> None:
     """The supervisor coroutine: drive the engine to its Outcome, record it, and
     signal completion (for ?wait long-poll). Never blocks the loop — every device
     touch inside run_behaviour is its own short run_device job; settles sleep on
@@ -334,7 +319,7 @@ async def _run_behaviour_task(job: BehaviourJob, planner: Planner, goal: str,
     try:
         outcome = await behaviour.run_behaviour(
             ServiceSensor(), ServiceEffector(), planner, goal=goal,
-            guard_fn=guard_fn, wait_tags=WAIT_TAGS)
+            guard_fn=guard_fn, wait_tags=_coupler.wait_tags)
         job["state"] = "done" if outcome["ok"] else "failed"
         job["outcome"] = outcome
     except Exception as e:                          # a device/engine failure
@@ -589,7 +574,8 @@ async def _serve() -> None:
     url_file = os.path.join(os.environ["XDG_RUNTIME_DIR"], f"sf-{NAME}.url")
     with open(url_file, "w") as fh:
         fh.write(url)
-    print(f">> [service] {NAME} up on {url} ({len(_anchors)} anchors) -> {url_file}", flush=True)
+    app = os.environ.get("SF_APP", "wc3")
+    print(f">> [service] {NAME} up on {url} (app={app}) -> {url_file}", flush=True)
     server = await asyncio.start_server(_handle, "0.0.0.0", port)
     try:
         async with server:
