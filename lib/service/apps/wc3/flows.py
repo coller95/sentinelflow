@@ -245,8 +245,11 @@ class JoinGuard:
                 self._raced = True
                 drop, human = self._race_target(s)
                 set_race: IntentId = "set_race"
+                # chain_delay 0.8: the dropdown list render lag is inconsistent —
+                # 0.4 sometimes dropped the Human pick (race stayed Random). 0.8
+                # matched the reliable manual timing. Still < the ~1s auto-close.
                 return Step(set_race, blind=drop, chain=[drop, human],
-                            chain_delay=0.4, settle=1.0)
+                            chain_delay=0.8, settle=1.0)
             return None
         # still in lan -> the join didn't take -> bounce + retry.
         if s["tag"] == "lan" and self._bounces < self.max_bounces:
