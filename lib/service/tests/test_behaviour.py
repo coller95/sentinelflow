@@ -1,0 +1,271 @@
+#!/usr/bin/env python3
+"""Unit tests for the deviceless affordance + behaviour core (Phase A).
+
+Runs with NO live game: affordance.read_situation is pure (literal Found
+fixtures), and the behaviour engine is driven through FakeSensor / FakeEffector.
+
+    .venv/bin/python -m unittest discover -s lib/service/tests
+    .venv/bin/python -m pytest lib/service/tests           # if pytest present
+"""
+from __future__ import annotations
+
+import os
+import sys
+import asyncio
+import unittest
+from typing import Coroutine, Any
+
+# the service modules import each other by bare name (sys.path.insert(0, LIB));
+# add lib/service so `import affordance/behaviour/detect` resolve here too.
+_SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _SVC not in sys.path:
+    sys.path.insert(0, _SVC)
+
+import behaviour  # noqa: E402
+from affordance import Found, Situation, read_situation, by_intent  # noqa: E402
+from behaviour import Outcome  # noqa: E402
+from detect import Anchor  # noqa: E402
+
+
+SCREEN = (640, 480)
+
+
+def anchor(name_score: float, cx: int = 100, cy: int = 100) -> Anchor:
+    return {"score": name_score, "cx": cx, "cy": cy, "w": 40, "h": 20}
+
+
+# literal Found fixtures (a real /phase?json capture's shape).
+MAIN_MENU: Found = {
+    "btn_single_player": anchor(0.97, 320, 200),
+    "btn_local_area_network": anchor(0.95, 320, 240),
+    "btn_quit": anchor(0.90, 320, 380),
+}
+LAN: Found = {
+    "btn_create_game": anchor(0.96, 320, 300),
+    "btn_cancel": anchor(0.93, 80, 440),
+    "title_lan": anchor(0.99, 320, 40),
+}
+LOBBY: Found = {
+    "btn_start_game": anchor(0.97, 500, 440),
+    "btn_cancel": anchor(0.92, 80, 440),
+}
+IN_GAME: Found = {
+    "hud_menubar": anchor(0.98, 320, 460),
+}
+
+
+# ---- FakeSensor / FakeEffector ----------------------------------------------
+class FakeSensor:
+    """Returns a scripted list of (found, tag) pairs as Situations, holding the
+    last one once exhausted (so guards/wait loops terminate sanely)."""
+    def __init__(self, script: list[tuple[Found, str]]) -> None:
+        self._script = script
+        self._i = 0
+        self.reads = 0
+
+    async def situation(self) -> Situation:
+        self.reads += 1
+        idx = min(self._i, len(self._script) - 1)
+        found, tag = self._script[idx]
+        if self._i < len(self._script) - 1:
+            self._i += 1
+        return read_situation(found, SCREEN, tag)
+
+
+class FakeEffector:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, object]] = []
+
+    async def click(self, x: int, y: int) -> None:
+        self.calls.append(("click", (x, y)))
+
+    async def key(self, k: str) -> None:
+        self.calls.append(("key", k))
+
+    async def wait(self, seconds: float) -> None:
+        self.calls.append(("wait", seconds))
+
+    def acts(self) -> list[tuple[str, object]]:
+        return [c for c in self.calls if c[0] in ("click", "key")]
+
+
+def run(coro: Coroutine[Any, Any, Outcome]) -> Outcome:
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+# ---- affordance.py tests ----------------------------------------------------
+class TestAffordance(unittest.TestCase):
+    def test_main_menu_intents(self) -> None:
+        s = read_situation(MAIN_MENU, SCREEN, "main_menu")
+        intents = [a["intent"] for a in s["affordances"]]
+        # anchored decisions present, sorted by score desc, plus the lan/l key.
+        self.assertIn("single_player", intents)
+        self.assertIn("lan", intents)
+        self.assertIn("quit", intents)
+        # lan/'l' key affordance gated on main_menu tag (menu-domain debt).
+        keys = [a for a in s["affordances"] if a["kind"] == "key"]
+        self.assertTrue(any(a["intent"] == "lan" and a["key"] == "l" for a in keys))
+
+    def test_anchored_sorted_desc(self) -> None:
+        s = read_situation(MAIN_MENU, SCREEN, "main_menu")
+        anchored = [a for a in s["affordances"] if a["kind"] == "anchor"]
+        scores = [a["score"] for a in anchored]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        # anchored come before key affordances.
+        kinds = [a["kind"] for a in s["affordances"]]
+        if "key" in kinds:
+            self.assertLessEqual(kinds.index("anchor"), kinds.index("key"))
+
+    def test_title_excluded(self) -> None:
+        s = read_situation(LAN, SCREEN, "lan")
+        self.assertNotIn("title_lan", [a["source"].split(":")[-1] for a in s["affordances"]])
+        self.assertIsNotNone(by_intent(s, "create_game"))
+        self.assertIsNotNone(by_intent(s, "back"))  # btn_cancel -> back
+
+    def test_hud_menubar_gates_open_allies_not_a_target(self) -> None:
+        s = read_situation(IN_GAME, SCREEN, "in_game")
+        # hud_menubar is NOT promoted as an anchored target...
+        self.assertTrue(all(a["kind"] != "anchor" for a in s["affordances"]))
+        # ...but open_allies/F11 is emitted, gated on the hud_menubar anchor.
+        oa = by_intent(s, "open_allies")
+        self.assertIsNotNone(oa)
+        assert oa is not None
+        self.assertEqual(oa["key"], "F11")
+        self.assertEqual(oa["kind"], "key")
+
+    def test_open_allies_not_emitted_without_hud(self) -> None:
+        s = read_situation(MAIN_MENU, SCREEN, "main_menu")
+        self.assertIsNone(by_intent(s, "open_allies"))
+
+    def test_below_threshold_dropped(self) -> None:
+        weak: Found = {"btn_start_game": anchor(0.50, 1, 1)}
+        s = read_situation(weak, SCREEN, "unknown")
+        self.assertIsNone(by_intent(s, "start_game"))
+
+
+# ---- behaviour engine tests -------------------------------------------------
+class TestDrive(unittest.TestCase):
+    def test_drive_reaches_goal_via_affordances(self) -> None:
+        planner, goal = behaviour.make_drive("in_game")
+        sensor = FakeSensor([
+            (MAIN_MENU, "main_menu"),
+            (LAN, "lan"),
+            (LOBBY, "lobby"),
+            (IN_GAME, "in_game"),
+        ])
+        eff = FakeEffector()
+        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        assert isinstance(out, dict)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["tag"], "in_game")
+        # affordance-keyed advance lan -> create_game -> start_game (never a coord
+        # table). lan prefers its 'l' hotkey (via=auto); the other two click.
+        acts = eff.acts()
+        self.assertEqual(acts[0], ("key", "l"))             # lan via hotkey
+        self.assertEqual(len([c for c in acts if c[0] == "click"]), 2)
+
+    def test_host_reaches_lobby(self) -> None:
+        planner, goal = behaviour.make_host()
+        sensor = FakeSensor([(MAIN_MENU, "main_menu"), (LAN, "lan"), (LOBBY, "lobby")])
+        eff = FakeEffector()
+        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        assert isinstance(out, dict)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["tag"], "lobby")
+
+
+class TestGuards(unittest.TestCase):
+    def test_dialog_guard_confirms(self) -> None:
+        dialog: Found = {"btn_ok": anchor(0.97, 320, 300)}
+        planner, goal = behaviour.make_drive("in_game")
+        sensor = FakeSensor([
+            (dialog, "dialog"),
+            (MAIN_MENU, "main_menu"),
+            (LAN, "lan"),
+            (LOBBY, "lobby"),
+            (IN_GAME, "in_game"),
+        ])
+        eff = FakeEffector()
+        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        assert isinstance(out, dict)
+        self.assertTrue(out["ok"])
+        # the dialog frame -> confirm: prefer the Escape hotkey for btn_ok? No —
+        # confirm has hotkey Escape, so via=auto sends key Escape.
+        self.assertIn(("key", "Escape"), eff.acts())
+
+    def test_stuck_bail(self) -> None:
+        planner, goal = behaviour.make_drive("in_game")
+        # main_menu forever: lan click "doesn't land", same actionable tag recurs.
+        sensor = FakeSensor([(MAIN_MENU, "main_menu")])
+        eff = FakeEffector()
+        out = run(behaviour.run_behaviour(sensor, eff, planner, goal=goal))
+        assert isinstance(out, dict)
+        self.assertFalse(out["ok"])
+        self.assertIn("stuck", out["reason"])
+
+
+class TestShare(unittest.TestCase):
+    def test_share_four_step_blind_sequence(self) -> None:
+        planner, _ = behaviour.make_share()
+        # panel open reads unknown after F11; we feed in_game then unknowns.
+        sensor = FakeSensor([
+            (IN_GAME, "in_game"),     # open_allies (F11)
+            ({}, "unknown"),          # row1 blind
+            ({}, "unknown"),          # row2 blind
+            ({}, "unknown"),          # accept blind
+            (IN_GAME, "in_game"),     # done (planner exhausted)
+        ])
+        eff = FakeEffector()
+        out = run(behaviour.run_behaviour(sensor, eff, planner))
+        assert isinstance(out, dict)
+        acts = eff.acts()
+        # F11 key, then three blind clicks (row1, row2, accept) — NEVER Escape.
+        self.assertEqual(acts[0], ("key", "F11"))
+        clicks = [c for c in acts if c[0] == "click"]
+        self.assertEqual(len(clicks), 3)
+        self.assertEqual(clicks[0], ("click", (384, 101)))
+        self.assertEqual(clicks[1], ("click", (384, 144)))
+        self.assertEqual(clicks[2], ("click", (246, 376)))
+        self.assertNotIn(("key", "Escape"), acts)
+
+
+class TestJoin(unittest.TestCase):
+    def test_join_done_on_leaving_lan(self) -> None:
+        row_pre: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99)}
+        join_btn: Found = dict(row_pre)
+        join_btn["btn_join_game"] = anchor(0.95, 300, 300)
+        planner, _ = behaviour.make_join()
+        wrapped = behaviour.JoinGuard(planner)
+        sensor = FakeSensor([
+            (row_pre, "lan"),     # select_row (blind)
+            (join_btn, "lan"),    # join_game; post-act read -> unknown (joined)
+            ({}, "unknown"),      # done-check sees left lan
+        ])
+        eff = FakeEffector()
+        out = run(behaviour.run_behaviour(sensor, eff, wrapped))
+        assert isinstance(out, dict)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["reason"], "done")
+
+    def test_join_bounce_injects_back_then_lan(self) -> None:
+        lan: Found = {"btn_cancel": anchor(0.9, 80, 440), "title_lan": anchor(0.99),
+                      "btn_join_game": anchor(0.95, 300, 300)}
+        planner, _ = behaviour.make_join()
+        wrapped = behaviour.JoinGuard(planner, max_bounces=2)
+        # stays in lan: the join never takes, so JoinGuard injects the refresh-
+        # bounce (Escape -> 'l') before the list finally repopulates and joins.
+        sensor = FakeSensor([(lan, "lan")] * 8 + [({}, "unknown")])
+        eff = FakeEffector()
+        out = run(behaviour.run_behaviour(sensor, eff, wrapped))
+        assert isinstance(out, dict)
+        keys = [c[1] for c in eff.acts() if c[0] == "key"]
+        self.assertIn("Escape", keys)   # back
+        self.assertIn("l", keys)        # lan repopulate
+
+
+if __name__ == "__main__":
+    unittest.main()

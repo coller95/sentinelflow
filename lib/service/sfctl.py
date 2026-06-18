@@ -46,22 +46,52 @@ XDG = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 JSON = dict[str, Any]
 
 
-def base_url() -> str:
+def _resolve_url(name: str) -> str:
+    """The service base URL for `name`: SVC_URL override, else the URL file the
+    service wrote to $XDG_RUNTIME_DIR/sf-<name>.url."""
     if os.environ.get("SVC_URL"):
         return os.environ["SVC_URL"].rstrip("/")
-    f = os.path.join(XDG, f"sf-{NAME}.url")
+    f = os.path.join(XDG, f"sf-{name}.url")
     if not os.path.exists(f):
-        sys.exit(f"!! no service for {NAME} at {f} (is it up? launch.sh starts it)")
+        sys.exit(f"!! no service for {name} at {f} (is it up? launch.sh starts it)")
     return open(f).read().strip().rstrip("/")
+
+
+class InstanceClient:
+    """The HTTP half of sfctl, one per instance. Factored out so the cross-
+    instance orchestrator (Phase B) can drive N services with the same client.
+    The module-level base_url/req/get_json/post below are thin wrappers over an
+    InstanceClient(NAME), so the CLI stays byte-for-byte identical."""
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self._base = _resolve_url(name)
+
+    def base_url(self) -> str:
+        return self._base
+
+    def req(self, method: str, path: str, body: Optional[JSON] = None,
+            timeout: float = 90) -> HTTPResponse:
+        url = self._base + path
+        data = json.dumps(body).encode() if body is not None else None
+        r = urllib.request.Request(url, data=data, method=method,
+                                   headers={"Content-Type": "application/json"} if data else {})
+        return cast(HTTPResponse, urllib.request.urlopen(r, timeout=timeout))
+
+    def get_json(self, path: str, timeout: float = 90) -> JSON:
+        return cast(JSON, json.loads(self.req("GET", path, timeout=timeout).read()))
+
+    def post(self, path: str, body: JSON, timeout: float = 90) -> JSON:
+        return cast(JSON, json.loads(self.req("POST", path, body, timeout=timeout).read()))
+
+
+def base_url() -> str:
+    return _resolve_url(NAME)
 
 
 def req(method: str, path: str, body: Optional[JSON] = None,
         timeout: float = 90) -> HTTPResponse:
-    url = base_url() + path
-    data = json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(url, data=data, method=method,
-                               headers={"Content-Type": "application/json"} if data else {})
-    return cast(HTTPResponse, urllib.request.urlopen(r, timeout=timeout))
+    return InstanceClient(NAME).req(method, path, body, timeout)
 
 
 def get_json(path: str, timeout: float = 90) -> JSON:
@@ -118,6 +148,20 @@ def cmd_actions(args: list[str]) -> None:
         time.sleep(float(os.environ.get("ACTIONS_INTERVAL", "2")))
 
 
+def cmd_situation(args: list[str]) -> None:
+    """The affordance view: the decisions available now, each with its target.
+    --json prints the raw Situation; default prints a readable move-set."""
+    s = get_json("/situation")
+    if "--json" in args:
+        print(json.dumps(s))
+        return
+    affs = cast("list[JSON]", s.get("affordances", []))
+    print(f"tag: {s['tag']} ({s['score']:.2f})  —  {len(affs)} affordance(s):")
+    for a in affs:
+        tgt = f"key {a['key']}" if a["kind"] == "key" else f"click {a['cx']:>4} {a['cy']:>4}"
+        print(f"  {a['intent']:<18} {a['kind']:<6} {tgt}  ({a['score']:.2f})")
+
+
 def cmd_record(args: list[str]) -> None:
     action = args[0] if args else ""
     if action == "start":
@@ -164,7 +208,7 @@ def cmd_replay(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|move|click|key|phase|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|move|click|key|phase|situation|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -178,6 +222,8 @@ def main(argv: list[str]) -> None:
         print(post("/res", {"res": rest[0]}))
     elif cmd == "phase":
         cmd_phase(rest)
+    elif cmd == "situation":
+        cmd_situation(rest)
     elif cmd == "actions":
         cmd_actions(rest)
     elif cmd == "record":

@@ -28,6 +28,7 @@ Routes:
   GET  /health                         {ok,name,mode,output,res,screen,window}
   GET  /window                         {name,class,xid,rect}
   GET  /phase[?json|?anchor=N|?actions] detection (preloaded anchors)
+  GET  /situation                      the affordance view (Situation JSON)
   GET  /shot[?path=...]                 image/png bytes (capture)
   POST /move    {x,y}                   pointer move
   POST /click   {x,y}                   human-like click
@@ -54,6 +55,7 @@ from detect import Anchors, Found  # noqa: E402
 from worker import run_device, prime  # noqa: E402
 import control  # noqa: E402
 import detect  # noqa: E402
+import affordance  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
 # Device-owned caches, all built/used only on the worker thread (so they keep
@@ -187,6 +189,19 @@ def _job_phase(qs: dict[str, list[str]]) -> tuple[int, JSON]:
                      "actions": [{"name": n, "cx": a["cx"], "cy": a["cy"],
                                   "score": a["score"]} for n, a in acts]}
     return 200, {"phase": phase, "score": round(score, 4)}
+
+
+def _job_situation() -> tuple[int, JSON]:
+    """The affordance view: capture + find_anchors + screen + derive_phase +
+    read_situation (the pure, deviceless mapper). Mirrors _job_phase; runs whole
+    on the worker thread so capture and the Situation come from one frame.
+    /phase is UNCHANGED — this is an additive sibling."""
+    f = f"/tmp/{NAME}-sit.png"
+    control.shot(f)
+    found: Found = detect.find_anchors(f, anchors=_anchors)
+    tag, _ = detect.derive_phase(found)
+    sit = affordance.read_situation(found, control.screen(), tag)
+    return 200, cast(JSON, sit)
 
 
 def _job_shot(out: str) -> bytes:
@@ -334,6 +349,9 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             return _json_response(200, w)
         if path == "/phase":
             code, payload = await run_device(lambda: _job_phase(qs))
+            return _json_response(code, payload)
+        if path == "/situation":
+            code, payload = await run_device(_job_situation)
             return _json_response(code, payload)
         if path == "/shot":
             out = qs.get("path", [f"/tmp/{NAME}.png"])[0]

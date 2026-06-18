@@ -12,6 +12,7 @@
 #   sf click <name> <x> <y>    click
 #   sf key   <name> <k>        press a key
 #   sf phase <name> [--json]   detect the current screen
+#   sf situation <name> [--json] the affordance view (decisions + live targets)
 #   sf actions <name> [--watch] list the decisions available on the live page
 #   sf res   <name> <WxH>      set the output mode (size)
 #   sf health <name>           service health (mode/output/res/window)
@@ -41,7 +42,7 @@ case "$cmd" in
   bootstrap)             exec "$SCRIPTS/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
-  shot|move|click|key|phase|actions|res|health|ls|record|replay)
+  shot|move|click|key|phase|situation|actions|res|health|ls|record|replay)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/sfctl.py" "$cmd" "$@" ;;
   view)
@@ -53,6 +54,6 @@ case "$cmd" in
   recon)                 exec "$SCRIPTS/recon.sh" "$@" ;;
   join)                  exec "$SCRIPTS/join.sh" "$@" ;;
   share)                 exec "$SCRIPTS/share.sh" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,30p' "$0" | sed 's/^#\s\?//' ;;
+  ""|-h|--help|help)     sed -n '5,27p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac
