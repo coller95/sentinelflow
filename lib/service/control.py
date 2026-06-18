@@ -80,6 +80,11 @@ def key(k):
     xinput.get().key(k)
 
 
+def screen():
+    """Screen (W, H) — for normalizing/denormalizing macro coords."""
+    return xinput.get().size()
+
+
 # ---- detection --------------------------------------------------------------
 def phase(*flags):
     # Capture a temp frame, then hand off to detect.py's CLI (so --json/--anchor/

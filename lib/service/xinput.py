@@ -36,6 +36,11 @@ class XInput:
         self.d = display.Display(disp or os.environ["DISPLAY"])
         self.root = self.d.screen().root
 
+    def size(self):
+        """Screen (W, H) in pixels — for normalizing/denormalizing macro coords."""
+        s = self.d.screen()
+        return s.width_in_pixels, s.height_in_pixels
+
     def move(self, x, y):
         self.root.warp_pointer(int(x), int(y))
         self.d.sync()

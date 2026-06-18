@@ -72,7 +72,7 @@ service, which attaches and holds the expensive state open: one persistent
 a persistent `Xlib.display.Display` to the instance's nested Xwayland (XTEST
 input). It runs inside the netns, binds eth0 (`10.0.0.<octet>:8080`), and writes
 its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-plane
-(`shot/move/click/key/phase/actions/res/health`) is a thin HTTP client
+(`shot/move/click/key/phase/actions/res/health/record/replay`) is a thin HTTP client
 (`lib/service/sfctl.py`) that reaches the service over the `br-sf` bridge — fast
 (no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
 Single-threaded service = serial commands = no races on the shared X display.
@@ -97,6 +97,19 @@ Single-threaded service = serial commands = no races on the shared X display.
     to `in_game`. Sequential so the joiner is in before Start (no race). The
     joiner lobby has no Start button → detect reads `unknown`, so "joined" is
     detected as "left the `lan` screen" and the joiner needs zero further input.
+  - `sf record <name> {start <file>|stop}` / `sf replay <name> <file> [--sync]` —
+    macros. Recording is a **server-side input tap**: the service appends every
+    input it executes (whatever the source — `sf click`, `drive`, `recon`) to a
+    JSONL macro, one line per action `{dt, phase, cmd, nx, ny | k}` — coords
+    NORMALIZED to the screen (0..1, res-portable), `phase` the screen it was
+    performed on, `dt` the inter-step delay. Replay is a **client-side reader**
+    (`sfctl.py`): it denormalizes coords with the live `/health` `screen` and
+    drives the macro back through the normal `/move|/click|/key` routes — so a
+    macro recorded at one output res replays at another. `--sync` waits for each
+    step's recorded `phase` (poll `/phase`) before sending, instead of raw `dt`
+    timing (robust to load times); a `null`/`unknown` recorded phase isn't waited
+    on. `/click` itself stays pixel-only — normalization lives in the
+    record/replay layer.
 - `lib/scripts/` (shell infra + orchestration) — `bootstrap.sh`, `launch.sh`,
   `net.sh`, `prefix.sh`, `instance.sh`, `recon.sh`, `join.sh`, `view.sh`.
 - `lib/service/` (python control plane) — `service.py` (the HTTP service),
@@ -249,6 +262,14 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 - **Dark is a survival map — state is time-bounded.** Idle in-game and your side
   gets wiped within ~1 min, dropping back through lobby to the menu. Act fast and
   re-confirm the phase before each in-game action.
+- **Share units = F11 → tick Share Units → Accept.** The in-game Alliances panel
+  (F11) checkboxes do NOT apply on click — you must click **Accept** to commit
+  (Cancel/Esc reverts). Ticking the box alone looks done (checkmark shows) but
+  shares nothing. `sf share <name>` does the whole flow. Verified end to end
+  (headless, XTEST). The panel is a fixed grid at 640: Share Units is the 3rd
+  column (x≈384), ally rows at y≈101/144, Accept ≈(246,376) — all overridable
+  (`SHARE_BOXES`, `ACCEPT`). While the panel is open, `sf phase` reads `unknown`
+  (it covers `hud_menubar`); after Accept it's back to `in_game`.
 
 ## Multi-instance (netns)
 

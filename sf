@@ -18,11 +18,14 @@
 #   sf drive <name> [goal]     auto-navigate to a goal screen (default in_game)
 #   sf recon [host ho join jo] 2-instance LAN recon: host + join -> both in_game
 #   sf join  <name>            join a LAN game hosted by someone else
+#   sf share <name>            in-game: share units with allies (F11 + Accept)
+#   sf record <name> start <file>|stop  record inputs to a macro (JSONL)
+#   sf replay <name> <file> [--sync]    replay a macro (--sync waits per-step phase)
 #   sf view  <name>            live remote view (wayvnc)
 #   sf ls    <name>            print the instance's session env
 #   sf launch [env…]           low-level single launch (advanced; see lib/scripts/launch.sh)
 #
-# The data-plane commands (shot/move/click/key/phase/actions/res/health)
+# The data-plane commands (shot/move/click/key/phase/actions/res/health/record/replay)
 # are thin HTTP calls to the per-instance control service (lib/service/service.py,
 # started by launch.sh); lib/service/sfctl.py is the client.
 set -euo pipefail
@@ -38,7 +41,7 @@ case "$cmd" in
   bootstrap)             exec "$SCRIPTS/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
-  shot|move|click|key|phase|actions|res|health|ls)
+  shot|move|click|key|phase|actions|res|health|ls|record|replay)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/sfctl.py" "$cmd" "$@" ;;
   view)
@@ -49,6 +52,7 @@ case "$cmd" in
     exec env SF_NAME="$name" "$PY" "$SERVICE/drive.py" "$@" ;;
   recon)                 exec "$SCRIPTS/recon.sh" "$@" ;;
   join)                  exec "$SCRIPTS/join.sh" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,27p' "$0" | sed 's/^#\s\?//' ;;
+  share)                 exec "$SCRIPTS/share.sh" "$@" ;;
+  ""|-h|--help|help)     sed -n '5,30p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac

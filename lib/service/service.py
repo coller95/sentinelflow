@@ -22,11 +22,13 @@ Routes:
   POST /click   {x,y}                   human-like click
   POST /key     {k}                     key (name or char)
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
+  POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
 """
 import os
 import re
 import sys
 import json
+import time
 import subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
@@ -40,6 +42,65 @@ import detect  # noqa: E402
 NAME = os.environ.get("SF_NAME", "sf")
 ANCHORS = None   # preloaded cv2 templates
 SWAY = None      # persistent i3ipc handle
+
+# Macro recording: when on, each input is appended to a JSONL file with the
+# delay since the previous action, the phase it was performed on (for --sync
+# replay), and click/move coords NORMALIZED to the screen (res-portable).
+_REC = None      # {"fh": file, "last": monotonic} | None
+
+
+def _cur_phase():
+    f = f"/tmp/{NAME}-rec.png"
+    control.shot(f)
+    return detect.derive_phase(detect.find_anchors(f, anchors=ANCHORS))[0]
+
+
+def _rec_log(cmd, fields):
+    if not _REC:
+        return
+    now = time.monotonic()
+    dt = round(now - _REC["last"], 3)
+    _REC["last"] = now
+    _REC["fh"].write(json.dumps({"dt": dt, **fields, "cmd": cmd}) + "\n")
+    _REC["fh"].flush()
+
+
+def _rec_capture():
+    """Phase BEFORE an input action (recorded so --sync replay can wait for it).
+    Only screenshots when actually recording — zero overhead otherwise."""
+    return _cur_phase() if _REC else None
+
+
+def _rec_input(cmd, ph, x=None, y=None, k=None):
+    """Append one input to the macro: coords NORMALIZED to the screen (0..1) so a
+    macro replays across output resolutions; keys stored by name."""
+    if not _REC:
+        return
+    if k is not None:
+        _rec_log(cmd, {"phase": ph, "k": k})
+    else:
+        w, h = control.screen()
+        _rec_log(cmd, {"phase": ph, "nx": round(x / w, 4), "ny": round(y / h, 4)})
+
+
+def _record(b):
+    """Start/stop recording. action=start needs file=<path> (service-side fs,
+    shared with the host via the mount ns). Returns the recording state."""
+    global _REC
+    action = b.get("action")
+    if action == "start":
+        if _REC:
+            _REC["fh"].close()
+        path = b["file"]
+        _REC = {"fh": open(path, "w"), "last": time.monotonic(), "file": path}
+        return {"ok": True, "recording": path}
+    if action == "stop":
+        path = _REC and _REC["file"]
+        if _REC:
+            _REC["fh"].close()
+            _REC = None
+        return {"ok": True, "stopped": path}
+    raise ValueError(f"bad record action {action!r} (want start|stop)")
 
 
 def _eth0_ip():
@@ -109,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
                 w = SWAY.window()
                 self._send(200, {"ok": True, "name": NAME, "mode": os.environ.get("MODE"),
                                  "output": SWAY.output, "res": "%dx%d" % SWAY.get_mode(),
-                                 "window": bool(w)})
+                                 "screen": list(control.screen()), "window": bool(w)})
             elif u.path == "/window":
                 w = SWAY.window()
                 if not w:
@@ -135,14 +196,22 @@ class Handler(BaseHTTPRequestHandler):
         b = self._body()
         try:
             if u.path == "/move":
+                ph = _rec_capture()
                 control.move(b["x"], b["y"])
+                _rec_input("move", ph, x=b["x"], y=b["y"])
                 self._send(200, {"ok": True})
             elif u.path == "/click":
+                ph = _rec_capture()
                 control.click(b["x"], b["y"])
+                _rec_input("click", ph, x=b["x"], y=b["y"])
                 self._send(200, {"ok": True})
             elif u.path == "/key":
+                ph = _rec_capture()
                 control.key(str(b["k"]))
+                _rec_input("key", ph, k=str(b["k"]))
                 self._send(200, {"ok": True})
+            elif u.path == "/record":
+                self._send(200, _record(b))
             elif u.path == "/res":
                 w, h = str(b["res"]).split("x")
                 SWAY.set_mode(int(w), int(h))

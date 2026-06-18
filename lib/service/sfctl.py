@@ -16,7 +16,16 @@ drive.py keep parsing `phase` the same way:
 
 Usage (via `sf <cmd> <name> ...`):
   shot [out.png] | move X Y | click X Y | key K | phase [flags] |
-  actions [--watch] | res WxH | health | ls
+  actions [--watch] | res WxH | health | ls |
+  record {start <file>|stop} | replay <file> [--sync]
+
+record/replay: the service taps every input it executes into a JSONL macro
+(coords normalized to the screen, the phase-before, the inter-step delay). replay
+reads the macro here and drives it back through the normal /move|/click|/key
+routes — denormalizing coords with the live /health screen, so it survives a res
+change. --sync waits for each step's recorded phase before sending (vs raw dt
+timing). Recording is server-side (catches every input regardless of source);
+replay is client-side (just an orchestrated reader).
 """
 import os
 import sys
@@ -101,9 +110,53 @@ def cmd_actions(args):
         time.sleep(float(os.environ.get("ACTIONS_INTERVAL", "2")))
 
 
+def cmd_record(args):
+    action = args[0] if args else ""
+    if action == "start":
+        if len(args) < 2:
+            sys.exit("usage: sf record <name> start <file>")
+        # abspath here: the service shares our filesystem but not our cwd.
+        print(json.dumps(post("/record", {"action": "start", "file": os.path.abspath(args[1])})))
+    elif action == "stop":
+        print(json.dumps(post("/record", {"action": "stop"})))
+    else:
+        sys.exit("usage: sf record <name> {start <file>|stop}")
+
+
+def _wait_phase(target, timeout=30.0, interval=1.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if get_json("/phase")["phase"] == target:
+            return True
+        time.sleep(interval)
+    return False
+
+
+def cmd_replay(args):
+    sync = "--sync" in args
+    rest = [a for a in args if not a.startswith("--")]
+    if not rest:
+        sys.exit("usage: sf replay <name> <file> [--sync]")
+    path = rest[0]
+    w, h = get_json("/health")["screen"]
+    steps = [json.loads(ln) for ln in open(path) if ln.strip()]
+    for i, s in enumerate(steps):
+        time.sleep(s["dt"])
+        if sync and s.get("phase") not in (None, "unknown") and not _wait_phase(s["phase"]):
+            print(f"!! step {i + 1}: timeout waiting for phase {s['phase']}, sending anyway",
+                  file=sys.stderr)
+        cmd = s["cmd"]
+        if cmd == "key":
+            post("/key", {"k": s["k"]})
+        else:
+            post("/" + cmd, {"x": round(s["nx"] * w), "y": round(s["ny"] * h)})
+        print(f"  [{i + 1}/{len(steps)}] {cmd} (phase={s.get('phase', '-')})", file=sys.stderr)
+    print(f">> replayed {len(steps)} step(s) from {path}")
+
+
 def main(argv):
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|move|click|key|phase|actions|res|health|ls} ...")
+        sys.exit("usage: sfctl.py {shot|move|click|key|phase|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -119,6 +172,10 @@ def main(argv):
         cmd_phase(rest)
     elif cmd == "actions":
         cmd_actions(rest)
+    elif cmd == "record":
+        cmd_record(rest)
+    elif cmd == "replay":
+        cmd_replay(rest)
     elif cmd == "health":
         print(json.dumps(get_json("/health")))
     elif cmd == "ls":
