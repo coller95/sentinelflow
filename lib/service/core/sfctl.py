@@ -244,11 +244,11 @@ def _await_outcome(name: str, started: JSON) -> None:
 
 def cmd_send(kind: str, args: list[str]) -> None:
     """In-game resource transfer to an ally row: `sf send-gold|send-lumber <name>
-    <row> <amount>`. row is 1-based (top to bottom in the F11 Alliances panel);
-    amount rounds to the nearest 100 (the box queues +100/click) and commits via
-    Accept. Drives the send_resource behaviour and polls to completion."""
+    <row> <clicks>`. row is 1-based (top to bottom in the F11 Alliances panel);
+    clicks = box-click count (each QUEUES +100, auto-capped to what you hold) then
+    Accept commits. Drives the send_resource behaviour and polls to completion."""
     if len(args) < 2:
-        sys.exit(f"usage: sf send-{kind} <name> <row> <amount>")
+        sys.exit(f"usage: sf send-{kind} <name> <row> <clicks>")
     body: JSON = {"name": "send_resource", "goal": f"{kind} {int(args[0])} {int(args[1])}"}
     _await_outcome("send_resource", _start_behaviour("send_resource", body))
 

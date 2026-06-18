@@ -154,16 +154,17 @@ def _res_box(kind: str, row: int) -> tuple[float, float]:
     return (x, y1 + (row - 1) * (pitch / _CH))
 
 
-def make_send_resource(kind: str, row: int, amount: int) -> tuple[ScriptPlanner, str]:
+def make_send_resource(kind: str, row: int, clicks: int) -> tuple[ScriptPlanner, str]:
     """In-game resource transfer (kind=gold|lumber) to ally `row`: open Allies (F11),
-    click that row's box once per 100 (each click QUEUES +100 — the box shows a
-    running total), then Accept to COMMIT. The queued amount sends NOTHING without
-    Accept (verified: 5 clicks left the stockpile unchanged; only Accept committed
-    it) — so this is one uninterrupted script ending in commit. `amount` rounds to
-    the nearest 100 and is capped (well under the engine's MAX_STEPS)."""
+    click that row's box `clicks` times (each click QUEUES +100, auto-capped to what
+    you hold — the box shows a running total), then Accept to COMMIT. The queued
+    amount sends NOTHING without Accept (verified: clicks alone left the stockpile
+    unchanged; only Accept committed it) — so this is one uninterrupted script ending
+    in commit. `clicks` is the box-click count (so +100 each); clamped 1..30 (under
+    the engine's MAX_STEPS)."""
     if kind not in _RES_X:
         raise ValueError(f"send_resource kind {kind!r} (want gold|lumber)")
-    clicks = max(1, min(round(amount / 100), 30))    # +100/click; cap 3000
+    clicks = max(1, min(clicks, 30))                 # +100/click; cap 30 clicks
     box = _res_box(kind, row)
     accept = _pair("ACCEPT", _norm(246, 376))
     open_allies: IntentId = "open_allies"
@@ -248,11 +249,11 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         pj, gj = make_join()
         return JoinGuard(pj), gj, guard
     if name == "send_resource":
-        # goal = "<kind> <row> <amount>" (kind=gold|lumber). In-game guard (the
-        # Alliances panel reads unknown — blind clicks must not be blocked).
+        # goal = "<kind> <row> <clicks>" (kind=gold|lumber; clicks = +100 each). In-
+        # game guard (the Alliances panel reads unknown — blind clicks not blocked).
         parts = goal.split()
         if len(parts) < 3:
-            raise ValueError("send_resource needs goal '<gold|lumber> <row> <amount>'")
+            raise ValueError("send_resource needs goal '<gold|lumber> <row> <clicks>'")
         p, g = make_send_resource(parts[0], int(parts[1]), int(parts[2]))
         return p, g, guard_in_game
     raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share|send_resource)")
