@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """dashboard.py — the fleet web dashboard: watch + drive many instances at once.
 
-A thin aggregator above the per-instance services (the same client tier as
-play.py / orchestrate.py), serving a browser UI. It fans out to the live fleet via
+A thin aggregator above the per-instance services (the same client tier as the
+runner), serving a browser UI. It fans out to the live fleet via
 FleetClient (concurrent reads) and proxies each instance's frame, so one page
 shows every game's phase + a live thumbnail. Control actions shell out to the `sf`
 entrypoint (so the dashboard stays app-agnostic — it never imports apps/).
@@ -19,9 +19,9 @@ Routes:
   GET  /                          the dashboard page (embedded HTML+JS, no build step)
   GET  /api/fleet                 {instances:[{name,up,phase,behaviour,...}]} (fan-out)
   GET  /api/shot?name=N           image/png — that instance's current frame
-  POST /api/play?name=N           the autopilot (runs play.py, detached)
+  POST /api/play?name=N           the autopilot (runs run.py game, detached)
   POST /api/behaviour?name=N&b=B&goal=G  trigger one behaviour (join/share/cast/...) on N
-  POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (orchestrate.py)
+  POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (run.py recon)
   POST /api/up?name=N&octet=K     `sf up N K` (lifecycle, detached; boot ~18s)
   POST /api/down?name=N           `sf down N` (lifecycle)
 
@@ -46,11 +46,12 @@ from core.fleet import FleetClient  # noqa: E402
 # repo root holds the `sf` entrypoint (lib/service -> ../.. -> repo root).
 ROOT = os.path.dirname(os.path.dirname(_SVC))
 SF = os.path.join(ROOT, "sf")
-# Orchestration clients are invoked DIRECTLY (they are control, no longer `sf`
-# verbs): the dashboard IS their home now. Lifecycle (up/down) still shells `sf`.
+# Orchestration is invoked DIRECTLY (control, no longer `sf` verbs): the dashboard
+# IS its home now. Both the single-instance autopilot and the cross-instance recon
+# are named PLANS run through one generic runner — spawn the WC3 CLI entry
+# (apps/wc3/run.py <plan> ...). Lifecycle (up/down) still shells `sf`.
 PY = sys.executable
-PLAY = os.path.join(_SVC, "apps", "wc3", "play.py")
-ORCH = os.path.join(_SVC, "apps", "wc3", "orchestrate.py")
+RUN = os.path.join(_SVC, "apps", "wc3", "run.py")
 
 _FLEET = FleetClient()
 
@@ -167,7 +168,7 @@ class Handler(BaseHTTPRequestHandler):
             ho = self._qs1(qs, "ho") or "11"
             join = self._qs1(qs, "join") or "sf2"
             jo = self._qs1(qs, "jo") or "12"
-            _spawn([PY, ORCH, host, ho, join, jo])
+            _spawn([PY, RUN, "recon", host, ho, join, jo])
             self._json(200, {"ok": True})
             return
         # per-instance actions.
@@ -176,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "name required"})
             return
         if u.path == "/api/play":
-            _spawn([PY, PLAY, name])             # the autopilot (control)
+            _spawn([PY, RUN, "game", name])      # the autopilot (control)
         elif u.path == "/api/behaviour":
             # generic per-instance behaviour trigger (join/share/cast/pick-hero/
             # drive) proxied to the instance's REST. ?b=<name>&goal=<goal>.
