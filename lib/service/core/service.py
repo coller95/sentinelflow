@@ -42,6 +42,7 @@ Routes:
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
   POST /behaviour {name,goal?}         start a behaviour (202 + job id; 409 if one runs)
+  POST /act     {max_steps?,settle?}   start the twin actor loop (decide->enact); status at /behaviour
 """
 from __future__ import annotations
 
@@ -64,7 +65,7 @@ from core.coupler import Coupler, load_coupler  # noqa: E402
 from core.device import control  # noqa: E402
 from core.device.sway import Sway, load_state  # noqa: E402
 from core.device.worker import prime, run_device  # noqa: E402
-from core.engine import affordance, behaviour, detect  # noqa: E402
+from core.engine import actor, affordance, behaviour, detect  # noqa: E402
 from core.engine.behaviour import GuardFn, Outcome, Planner  # noqa: E402
 from core.engine.model import Event, GameState, diff_events  # noqa: E402
 
@@ -554,6 +555,55 @@ def _start_behaviour(b: JSON) -> tuple[int, JSON]:
     return 202, {"job": job_id, "name": name, "state": "running"}
 
 
+class ServiceTwinSource:
+    """TwinSource port for the actor: twin() is ONE short run_device job (capture +
+    read_state) — a FRESH coherent frame each cycle, NOT the maintained _twin_current
+    (the policy keys off fast-changing cooldown/threat; a stale snapshot mis-decides).
+    The worker is released after it, like ServiceSensor."""
+    async def twin(self) -> GameState:
+        return await run_device(_job_state_raw)
+
+
+async def _run_actor_task(job: BehaviourJob, done: asyncio.Event,
+                          max_steps: int, settle: float) -> None:
+    """The actor supervisor (sibling of _run_behaviour_task): drive the twin->decide
+    ->enact loop to its Outcome. Reuses the single behaviour slot so only one driver
+    (behaviour OR actor) touches the game at a time. Every device touch inside
+    run_actor is its own short run_device job; settles sleep on the loop."""
+    global _behaviour
+    try:
+        outcome = await actor.run_actor(
+            ServiceTwinSource(), ServiceEffector(), _coupler.decide, _coupler.enact,
+            max_steps=max_steps, settle=settle)
+        job["state"] = "done" if outcome["ok"] else "failed"
+        job["outcome"] = outcome
+    except Exception as e:                          # a device/engine failure
+        job["state"] = "failed"
+        job["outcome"] = {"ok": False, "goal": "act", "tag": "",
+                          "steps_done": 0, "reason": f"error: {e}"}
+    finally:
+        done.set()
+
+
+def _start_actor(b: JSON) -> tuple[int, JSON]:
+    """POST /act: start the twin actor loop as a supervisor Task (202 + a job id,
+    or 409 if a behaviour/actor already runs — one driver per instance). Body:
+    {max_steps?, settle?}. Status polls the shared /behaviour endpoint."""
+    global _behaviour, _behaviour_task, _behaviour_done
+    if _behaviour is not None and _behaviour["state"] == "running":
+        return 409, {"error": "a behaviour is already running",
+                     "job": _behaviour["id"], "name": _behaviour["name"]}
+    max_steps = int(b.get("max_steps", actor.MAX_STEPS))
+    settle = float(b.get("settle", 2.0))
+    job_id = f"act-{int(time.time() * 1000)}"
+    job: BehaviourJob = {"id": job_id, "name": "act", "state": "running", "outcome": None}
+    done = asyncio.Event()
+    _behaviour = job
+    _behaviour_done = done
+    _behaviour_task = asyncio.create_task(_run_actor_task(job, done, max_steps, settle))
+    return 202, {"job": job_id, "name": "act", "state": "running"}
+
+
 async def _behaviour_status(qs: dict[str, list[str]]) -> tuple[int, JSON]:
     """GET /behaviour: the current/last behaviour's status. ?wait=1 long-polls
     until the running behaviour finishes (capped well under the client's 90s
@@ -730,6 +780,11 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
                 # runs on the event loop (creates the supervisor Task), NOT the
                 # worker — starting a behaviour must not block the device thread.
                 code, payload = _start_behaviour(b)
+                return _json_response(code, payload)
+            if path == "/act":
+                # the twin actor loop (decide->enact); shares the behaviour slot +
+                # status endpoint. On the event loop, like /behaviour.
+                code, payload = _start_actor(b)
                 return _json_response(code, payload)
             if path == "/record":
                 return _json_response(200, await run_device(lambda: _record(b)))

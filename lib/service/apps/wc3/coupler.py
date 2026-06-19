@@ -21,9 +21,9 @@ import os
 import cv2
 import numpy as np
 from core.device.sway import WindowMatch
-from core.engine import detect
+from core.engine import detect, geometry
 from core.engine.affordance import Situation, read_options
-from core.engine.behaviour import GuardFn, Planner
+from core.engine.behaviour import Effector, GuardFn, Planner
 from core.engine.detect import ACTION_THRESHOLD, Anchors, Found
 from core.engine.model import (
     Decision,
@@ -170,6 +170,22 @@ _MINIMAP_WHITE_S = int(os.environ.get("SF_MINIMAP_WHITE_S", "30"))
 # measured near-base sample read enemy_strength ~0.10; threshold = half of that
 # (0.05), per the capture note. None when no enemy signal at all (honestly unknown).
 _MINIMAP_THREAT = float(os.environ.get("SF_MINIMAP_ENEMY_NEAR", "0.05"))
+
+# --- actor enact config -------------------------------------------------------
+# Where "base" sits in MINIMAP space [0,1]^2 — the actor's retreat recentres the
+# camera there (via geometry.recenter_click on _MINIMAP_REGION). Default = map
+# centre; SF_RETREAT_BASE="mx my" overrides once the base is localized. (No base
+# detection yet, so this is a tunable blind default, like the other coords.)
+def _point_env(name: str, default: tuple[float, float]) -> tuple[float, float]:
+    v = os.environ.get(name)
+    if not v:
+        return default
+    p = v.split()
+    return (float(p[0]), float(p[1]))
+
+
+_RETREAT_BASE = _point_env("SF_RETREAT_BASE", (0.5, 0.5))
+_SELECT_HERO_KEY = os.environ.get("SF_SELECT_HERO_KEY", "F1")   # first-hero hotkey
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -454,6 +470,51 @@ class WC3Coupler:
         """The twin -> recommended actions (the situation->decision layer). Pure;
         the WC3 policy lives in apps/wc3/policy.decide."""
         return policy.decide(state)
+
+    async def enact(self, decision: Decision, effector: Effector) -> None:
+        """Execute ONE Decision on the device (the actor's act seam — core.actor
+        injects this so the engine stays app-agnostic). Maps each WC3 action to its
+        device ops; idle/alert/wait do nothing here (the actor settles on those).
+
+          cast        -> recentre the camera on the hero (select_key x2, the in-game
+                         centring trick), then click the icon (target) and the aim
+                         (aim_target). Mirrors flows.CastPlanner's per-cast chain.
+          select_hero -> press the first-hero hotkey.
+          retreat     -> left-click the minimap at the base point to recentre the
+                         view there (camera-independent, via geometry). NB: moving
+                         the hero needs a RIGHT-click order, not in the Effector yet
+                         — so retreat recentres attention on base, no unit move."""
+        action = decision["action"]
+        if action == "cast":
+            await self._enact_cast(decision, effector)
+        elif action == "select_hero":
+            await effector.key(_SELECT_HERO_KEY)
+        elif action == "retreat":
+            nx, ny = geometry.recenter_click(_MINIMAP_REGION, _RETREAT_BASE)
+            await effector.click(nx, ny)
+
+    async def _enact_cast(self, decision: Decision, effector: Effector) -> None:
+        """The cast chain: select+centre the hero, activate the icon, click the aim.
+        Resolves the hero's select_key from the ABILITIES registry by the decision's
+        ability name; coords come off the decision (target=icon, aim_target=aim),
+        falling back to the registry spec. No spec / no icon -> skip (can't cast)."""
+        ability = decision["ability"]
+        spec = None
+        if ability is not None:
+            spec = next((s for (_h, a), s in heroes.ABILITIES.items() if a == ability), None)
+        if spec is None:
+            return
+        activate = decision["target"] or spec["activate"]
+        aim = decision.get("aim_target") or spec["target"] or (0.5, 0.45)
+        # select_key TWICE: the 2nd press centres the camera on the hero's CURRENT
+        # spot so the aim lands wherever it wandered (the in-game centring fact).
+        await effector.key(spec["select_key"])
+        await effector.wait(0.4)
+        await effector.key(spec["select_key"])
+        await effector.wait(0.4)
+        await effector.click(activate[0], activate[1])
+        await effector.wait(0.3)
+        await effector.click(aim[0], aim[1])
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         """A named behaviour -> its (planner, resolved goal, guard_fn) — the WC3

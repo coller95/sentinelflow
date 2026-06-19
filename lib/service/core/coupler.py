@@ -26,7 +26,7 @@ from typing import Protocol
 
 from core.device.sway import WindowMatch
 from core.engine.affordance import Situation
-from core.engine.behaviour import GuardFn, Planner
+from core.engine.behaviour import Effector, GuardFn, Planner
 from core.engine.detect import Found
 from core.engine.model import Decision, GameState
 from core.engine.perceive import Observation
@@ -74,6 +74,12 @@ class Coupler(Protocol):
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         """A named behaviour -> its (planner, resolved goal, guard_fn)."""
+        ...
+
+    async def enact(self, decision: Decision, effector: Effector) -> None:
+        """Execute ONE Decision on the device — the actor's act seam (core.actor's
+        loop injects this so the engine stays app-agnostic; the app owns the
+        Decision->device-ops mapping). No-op for non-enactable actions."""
         ...
 
     def option_state_regions(self) -> dict[str, tuple[float, float, float, float]]:

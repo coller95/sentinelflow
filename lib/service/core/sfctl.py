@@ -363,6 +363,27 @@ def cmd_behaviour(args: list[str]) -> None:
     _await_outcome(name, _start_behaviour(name, body))
 
 
+def cmd_act(args: list[str]) -> None:
+    """Start the twin actor loop (decide->enact) and poll to completion.
+
+    POST /act {max_steps?, settle?} -> 202 + a job id (or 409 if a behaviour/actor
+    already runs); status polls the shared /behaviour endpoint. The actor reads the
+    twin each cycle, asks the policy, and enacts the top decision until the game
+    leaves in_game or the cap is hit. Usage: sf ctl <name> act [max_steps] [settle]."""
+    body: JSON = {}
+    if args:
+        body["max_steps"] = int(args[0])
+    if len(args) > 1:
+        body["settle"] = float(args[1])
+    try:
+        started = post("/act", body)
+    except urllib.error.HTTPError as e:
+        if e.code == 409:
+            sys.exit(f"!! a behaviour is already running ({e.read().decode()})")
+        raise
+    _await_outcome("act", started)
+
+
 def _start_behaviour(name: str, body: JSON) -> JSON:
     """POST /behaviour, mapping the 409 (one already running) / 400 (bad) to a CLI
     exit. Shared by cmd_behaviour and the resource-send verbs."""
@@ -508,6 +529,8 @@ def main(argv: list[str]) -> None:
         cmd_decide(rest)
     elif cmd == "behaviour":
         cmd_behaviour(rest)
+    elif cmd == "act":
+        cmd_act(rest)
     elif cmd in ("send-gold", "send-lumber"):
         cmd_send(cmd.split("-")[1], rest)
     elif cmd == "pick-hero":
