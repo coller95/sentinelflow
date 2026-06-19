@@ -120,6 +120,20 @@ def planner_regions(planner: Planner) -> StateRegions:
     return cast(StateRegions, regions)
 
 
+HARD_STEP_CEILING = 1_000_000   # absolute backstop for any planner-declared cap
+
+
+def planner_max_steps(planner: Planner) -> int:
+    """A planner's desired loop cap, or 0 if it declares none (use the default).
+    Duck-typed (optional). Lets a long-running planner (e.g. a maintain-the-cycle
+    caster) outlast the default MAX_STEPS without changing the flow/coupler API;
+    clamped to HARD_STEP_CEILING as a runaway backstop."""
+    n: object = getattr(planner, "max_steps", 0)
+    if not isinstance(n, int) or n <= 0:
+        return 0
+    return min(n, HARD_STEP_CEILING)
+
+
 @dataclass
 class ScriptPlanner:
     """Walk a fixed list of Steps in order; the engine calls on_acted to advance.
@@ -188,6 +202,14 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
     `wait_tags` are the app's transient tags (e.g. loading/unknown — see
     apps/wc3/intents.py WAIT_TAGS): an actionable tag that recurs is "stuck",
     but a wait_tag recurring is expected and never trips stuck-detection."""
+    # a planner may declare a higher cap (a long-running maintain-the-cycle loop).
+    # Such a planner OWNS its termination (its own count + terminal-tag stop), so it
+    # opts OUT of affordance stuck-detection: on the same actionable tag (in_game)
+    # it intentionally acts every frame (e.g. re-cast on cooldown-ready), which is
+    # not "stuck". Bounded planners keep the stuck guard.
+    declared = planner_max_steps(planner)
+    long_running = declared > 0
+    max_steps = declared or max_steps
     last_tag: str | None = None
     stuck = 0
     for step_n in range(1, max_steps + 1):
@@ -197,8 +219,9 @@ async def run_behaviour(sensor: Sensor, effector: Effector, planner: Planner,
         if goal and tag == goal:
             return _ok(goal, tag, step_n, "reached")
 
-        # stuck-detection: an actionable tag that keeps recurring -> bail.
-        if tag == last_tag and tag not in wait_tags:
+        # stuck-detection: an actionable tag that keeps recurring -> bail. Skipped
+        # for long-running planners (they own termination — see above).
+        if not long_running and tag == last_tag and tag not in wait_tags:
             stuck += 1
             if stuck >= STUCK_LIMIT:
                 return _fail(goal, tag, step_n, f"stuck in {tag}")

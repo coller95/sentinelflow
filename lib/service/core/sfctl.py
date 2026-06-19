@@ -347,15 +347,18 @@ def cmd_replay(args: list[str]) -> None:
 
 
 def cmd_cast(args: list[str]) -> None:
-    """In-game cast-when-ready: `sf cast <name> <hero> <ability> [count]`. Drives
+    """In-game cast-when-ready: `sf cast <name> <hero> <ability> [count|forever]`.
+    `count` may be a number, or 0 / "forever" / "loop" to MAINTAIN THE CYCLE
+    indefinitely (cast each time the cooldown is done, until the game ends). Drives
     the SERVER-SIDE `cast` behaviour (apps/wc3/flows.CastPlanner) and polls to
     completion — matching pick_hero/send_resource/share. The WC3 ability POLICY
     lives in the coupler: the planner declares the cooldown brightness region, the
     service samples it into Situation["state"], and the planner activates the icon
     + clicks the target when it reads above ready_threshold (else waits, re-polls).
+    A forever cast keeps running server-side even if this client is detached.
     Env overrides (read in the flow): CAST_TARGET="nx ny", CAST_SETTLE, CAST_WAIT."""
     if len(args) < 2:
-        sys.exit("usage: sf cast <name> <hero> <ability> [count]")
+        sys.exit("usage: sf cast <name> <hero> <ability> [count|forever]")
     body: JSON = {"name": "cast", "goal": " ".join(args)}
     _await_outcome("cast", _start_behaviour("cast", body))
 

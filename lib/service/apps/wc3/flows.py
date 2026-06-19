@@ -257,9 +257,10 @@ class CastPlanner:
     target: tuple[float, float]
     cooldown_region: tuple[float, float, float, float]
     ready_threshold: float
-    count: int
+    count: int                          # casts to do; <=0 = INDEFINITE (maintain the cycle)
     settle: float
     wait_settle: float
+    max_steps: int = 0                  # engine loop cap (read by behaviour.planner_max_steps)
     sensor_regions: dict[str, tuple[float, float, float, float]] = field(default_factory=lambda: {})
     _selects: int = 0
     _cast: int = 0
@@ -270,11 +271,16 @@ class CastPlanner:
     def next(self, s: Situation) -> Step | None:
         select_hero: IntentId = "select_hero"
         cast_ability: IntentId = "cast_ability"
+        # graceful STOP when the game ends / we leave in-game (defeat -> dialog/menu).
+        # In-game the tag is in_game, unknown (a panel covers the HUD), or loading;
+        # anything else means the hero/game is gone -> end the maintain loop.
+        if s["tag"] not in ("in_game", "unknown", "loading"):
+            return None
         # select + centre the hero: press the select key TWICE (the 2nd press
         # centres the camera on the hero, per the in-game facts) before casting.
         if self._selects < 2:
             return Step(select_hero, via="key", force_key=self.select_key, settle=0.4)
-        if self._cast >= self.count:
+        if self.count > 0 and self._cast >= self.count:     # count<=0 = run forever
             return None
         brightness = s["state"].get("cooldown", 0.0)
         if brightness > self.ready_threshold:
@@ -292,15 +298,17 @@ class CastPlanner:
 
 
 def make_cast(spec: str) -> tuple[CastPlanner, str]:
-    """Build a CastPlanner from `spec` = "<hero> <ability> [count]". Resolves the
-    AbilitySpec from the WC3 registry (apps.wc3.heroes). Env overrides (kept from
-    the old client loop, normalized): CAST_TARGET="nx ny", CAST_SETTLE (post-cast),
-    CAST_WAIT (on-cooldown re-poll)."""
+    """Build a CastPlanner from `spec` = "<hero> <ability> [count]". `count` may be
+    a number, or 0 / "forever" / "loop" to MAINTAIN THE CYCLE indefinitely (cast
+    each time the cooldown is done, until the game ends — defeat/leave in-game).
+    Resolves the AbilitySpec from the WC3 registry (apps.wc3.heroes). Env overrides
+    (normalized): CAST_TARGET="nx ny", CAST_SETTLE (post-cast), CAST_WAIT (re-poll)."""
     parts = spec.split()
     if len(parts) < 2:
-        raise ValueError("cast spec = '<hero> <ability> [count]'")
+        raise ValueError("cast spec = '<hero> <ability> [count|forever]'")
     hero, ability = parts[0], parts[1]
-    count = int(parts[2]) if len(parts) > 2 else 5
+    raw = parts[2] if len(parts) > 2 else "5"
+    count = 0 if raw.lower() in ("forever", "loop") else int(raw)   # <=0 => indefinite
     ab = heroes.find_ability(hero, ability)
     if ab is None:
         raise ValueError(f"unknown ability {hero}/{ability} (see apps/wc3/heroes.py ABILITIES)")
@@ -308,11 +316,16 @@ def make_cast(spec: str) -> tuple[CastPlanner, str]:
     if os.environ.get("CAST_TARGET"):
         tx, ty = os.environ["CAST_TARGET"].split()
         target = (float(tx), float(ty))
+    # Per cast costs up to ~(cooldown/wait_settle) wait steps + the cast; give a
+    # generous cap so a bounded run never trips the engine ceiling, and a large one
+    # for the indefinite maintain loop (which really ends on the terminal-tag stop).
+    indefinite = count <= 0
+    cap = 100_000 if indefinite else count * 40 + 20
     return (CastPlanner(
         select_key=ab["select_key"], activate=ab["activate"], target=target,
         cooldown_region=ab["cooldown_region"], ready_threshold=ab["ready_threshold"],
-        count=max(1, count), settle=float(os.environ.get("CAST_SETTLE", "0.6")),
-        wait_settle=float(os.environ.get("CAST_WAIT", "1.0"))), "")
+        count=(0 if indefinite else count), settle=float(os.environ.get("CAST_SETTLE", "0.6")),
+        wait_settle=float(os.environ.get("CAST_WAIT", "1.0")), max_steps=cap), "")
 
 
 def make_pick_hero(spec: str) -> tuple[PickHeroPlanner, str]:
