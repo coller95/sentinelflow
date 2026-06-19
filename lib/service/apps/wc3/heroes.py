@@ -57,29 +57,36 @@ BARRACKS: dict[str, Barracks] = {
 
 # Hero key -> ONE unified record: barracks type, learn-key skill order, and (when
 # MEASURED LIVE on our render) the command-card cell (col,row) + spawn anchor.
-# Aliases welcome (frog == clawed). col/row are OMITTED for the 5 intelligence
-# heroes whose cells we have NOT measured on our render yet (the sibling bot's pick
-# coords were a different mid-screen UI) — so pick_hero refuses them loudly rather
-# than guessing a cell (has_pick_cell / flows.make_pick_hero). Their skill orders
-# ARE known (key hotkeys, render-independent) so upskill works for all of them.
-# Verified: clawed = INT col2/row2 = "Clawed, Mur'gul Shadowcaster" (the purple frog).
+# Aliases welcome (frog == clawed). A hero is PICK-READY iff it has BOTH a barracks
+# key AND a (col,row) cell; omitting either makes pick_hero refuse loudly rather
+# than guess (has_pick_cell / barracks_of / flows.make_pick_hero). Skill orders are
+# render-independent key hotkeys, so upskill works wherever a non-empty order exists.
+#
+# LIVE-VERIFIED THIS SESSION (user-given, in_game at the minimap-reset base
+# reference): frog/clawed/admiral/thief/lord/assassin/child barracks + command-card
+# cells. No two pick-ready heroes share a (barracks, col, row) cell.
 HEROES: dict[str, HeroSpec] = {
-    # PICK-READY (barracks key resolved on the new 6-barracks reference + measured cell):
+    # --- PICK-READY (barracks + cell live-verified this session) ---
+    "frog":     {"barracks": "intelligence_top", "skills": ["t", "e", "w", "q", "r"],
+                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # alias of clawed
+    "clawed":   {"barracks": "intelligence_top", "skills": ["t", "e", "w", "q", "r"],
+                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},
     "admiral":  {"barracks": "strength_bottom", "skills": ["t", "e", "r", "w", "q"],
-                 "col": 4, "row": 1},   # LIVE-given: strength_bottom col4row1 -> pick-ready
-    "clawed":   {"barracks": "intelligence_bottom", "skills": ["t", "e", "w", "q", "r"],
-                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # PROVISIONAL barracks: top/bottom unconfirmed on new ref
-    "frog":     {"barracks": "intelligence_bottom", "skills": ["t", "e", "w", "q", "r"],
-                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # alias of clawed; PROVISIONAL barracks
-    "muradin":  {"barracks": "strength_bottom", "skills": [],
-                 "col": 2, "row": 2},   # PROVISIONAL barracks: top/bottom unconfirmed on new ref
-    "halahk":   {"barracks": "strength_bottom", "skills": [],
-                 "col": 2, "row": 1},   # PROVISIONAL barracks: top/bottom unconfirmed on new ref
-    # barracks UNKNOWN + cell UNMEASURED -> pick_hero refuses; upskill still works.
-    "thief":    {"skills": ["r", "q", "e", "t", "w"]},
-    "lord":     {"skills": ["t", "w", "r", "e", "q"]},
-    "assassin": {"skills": ["t", "r", "e", "w", "q"]},
-    "child":    {"skills": []},  # card-clicks not keys
+                 "col": 4, "row": 1},
+    "thief":    {"barracks": "agility_melee", "skills": ["r", "q", "e", "t", "w"],
+                 "col": 3, "row": 1},
+    "lord":     {"barracks": "strength_bottom", "skills": ["t", "w", "r", "e", "q"],
+                 "col": 2, "row": 1},
+    "assassin": {"barracks": "agility_melee", "skills": ["t", "r", "e", "w", "q"],
+                 "col": 2, "row": 1},
+    "child":    {"barracks": "intelligence_top", "skills": [],  # no skill order (upskill refuses)
+                 "col": 4, "row": 2},
+    # --- LEGACY, UNVERIFIED on the 6-barracks reference -> barracks OMITTED so
+    #     is_pick_ready is False (pick_hero refuses). halahk's old provisional cell
+    #     (strength,2,1) COLLIDED with lord's verified cell; the user does not need
+    #     either. Kept (not deleted) for the record; skills stay empty. ---
+    "muradin":  {"skills": []},   # legacy/unverified -> barracks unknown -> pick refuses
+    "halahk":   {"skills": []},   # legacy/unverified -> barracks unknown -> pick refuses
 }
 
 # Command-card icon centres, NORMALIZED. 4 columns x 3 rows; measured at 640x480

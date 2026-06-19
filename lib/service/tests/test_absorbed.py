@@ -54,8 +54,24 @@ _KEY_HEROES: dict[str, list[str]] = {
     "lord":     ["t", "w", "r", "e", "q"],
     "assassin": ["t", "r", "e", "w", "q"],
 }
-# Heroes with NO skill order (key-less / strength) -> skill_order is None.
+# Heroes with NO skill order (key-less) -> skill_order is None.
 _NO_SKILLS = ("child", "muradin", "halahk")
+
+# Pick-ready set (barracks + cell live-verified this session) and the heroes whose
+# barracks is omitted (legacy/unverified) so pick_hero must refuse.
+_PICK_READY = ("frog", "clawed", "admiral", "thief", "lord", "assassin", "child")
+_NOT_PICK_READY = ("muradin", "halahk")
+
+# Per pick-ready hero: barracks key + measured (col,row) cell (live-verified).
+_PICK_CELLS: dict[str, tuple[str, int, int]] = {
+    "frog":     ("intelligence_top", 2, 2),
+    "clawed":   ("intelligence_top", 2, 2),
+    "admiral":  ("strength_bottom", 4, 1),
+    "thief":    ("agility_melee", 3, 1),
+    "lord":     ("strength_bottom", 2, 1),
+    "assassin": ("agility_melee", 2, 1),
+    "child":    ("intelligence_top", 4, 2),
+}
 
 
 class TestHeroModel(unittest.TestCase):
@@ -76,9 +92,25 @@ class TestHeroModel(unittest.TestCase):
             self.assertEqual(len(b["blind"]), 2, f"{key} blind coord")
 
     def test_unknown_barracks_heroes_omit_the_field(self) -> None:
-        # thief/lord/assassin/child have UNKNOWN barracks -> the field is omitted.
-        for hero in ("thief", "lord", "assassin", "child"):
+        # muradin/halahk are legacy/unverified -> the barracks field is omitted.
+        for hero in _NOT_PICK_READY:
             self.assertNotIn("barracks", heroes.HEROES[hero], f"{hero} barracks omitted")
+
+    def test_no_duplicate_pick_cell_among_pick_ready(self) -> None:
+        # No two pick-ready heroes may share a (barracks, col, row) cell — that would
+        # mean clicking one hero's cell picks another. (frog == clawed alias is the
+        # only legitimate shared cell; dedupe by the resolved cell + barracks type.)
+        # frog is the alias of clawed (same cell on purpose) -> count it once.
+        seen: dict[tuple[str, float, float], str] = {}
+        for hero in heroes.HEROES:
+            if not heroes.is_pick_ready(hero) or hero == "frog":
+                continue
+            b = heroes.barracks_of(hero)
+            assert b is not None
+            barracks_key, col, row = _PICK_CELLS[hero]
+            key = (barracks_key, *heroes.card_cell(col, row))
+            self.assertNotIn(key, seen, f"{hero} shares cell {key} with {seen.get(key)}")
+            seen[key] = hero
 
     def test_skill_order_matches_table_for_key_heroes(self) -> None:
         for hero, order in _KEY_HEROES.items():
@@ -93,20 +125,27 @@ class TestHeroModel(unittest.TestCase):
         self.assertIsNone(heroes.skill_order("nope"))
 
     def test_has_pick_cell_only_for_measured_heroes(self) -> None:
-        # measured cells: admiral + frog/clawed + muradin/halahk. thief/lord/
-        # assassin/child have UNMEASURED cells.
-        for hero in ("admiral", "frog", "clawed", "muradin", "halahk"):
+        # measured cells: all 7 pick-ready heroes. muradin/halahk (legacy) have none.
+        for hero in _PICK_READY:
             self.assertTrue(heroes.has_pick_cell(hero), f"{hero} should have a cell")
-        for hero in ("thief", "lord", "assassin", "child"):
+        for hero in _NOT_PICK_READY:
             self.assertFalse(heroes.has_pick_cell(hero), f"{hero} cell is unmeasured")
 
     def test_is_pick_ready_needs_barracks_and_cell(self) -> None:
-        # admiral now resolves barracks + cell -> pick-ready. The 4 barracks-less
-        # heroes are NOT pick-ready (no barracks, no cell).
-        for hero in ("admiral", "frog", "clawed", "muradin", "halahk"):
+        # The 7 live-verified heroes resolve barracks + cell -> pick-ready. The two
+        # legacy heroes (no barracks) are NOT pick-ready.
+        for hero in _PICK_READY:
             self.assertTrue(heroes.is_pick_ready(hero), f"{hero} should be pick-ready")
-        for hero in ("thief", "lord", "assassin", "child"):
+        for hero in _NOT_PICK_READY:
             self.assertFalse(heroes.is_pick_ready(hero), f"{hero} not pick-ready")
+
+    def test_pick_ready_resolves_expected_barracks_and_cell(self) -> None:
+        # per-hero: the resolved barracks key + (col,row) match the live-verified table.
+        for hero, (barracks_key, _col, _row) in _PICK_CELLS.items():
+            b = heroes.barracks_of(hero)
+            assert b is not None
+            self.assertEqual(b, heroes.BARRACKS[barracks_key], f"{hero} barracks")
+            self.assertTrue(heroes.has_pick_cell(hero), f"{hero} cell")
 
 
 class TestUpskill(unittest.TestCase):
@@ -145,11 +184,11 @@ class TestUpskill(unittest.TestCase):
 
 class TestPickHeroCellGate(unittest.TestCase):
     def test_pick_hero_frog_builds(self) -> None:
-        # frog has a measured cell -> still builds exactly as before.
+        # frog is live-corrected to intelligence_top, col2row2.
         p, goal = flows.make_pick_hero("frog")
         self.assertEqual(goal, "")
         self.assertEqual(p.cell, heroes.card_cell(2, 2))
-        self.assertEqual(p.barracks, heroes.BARRACKS["intelligence_bottom"]["blind"])
+        self.assertEqual(p.barracks, heroes.BARRACKS["intelligence_top"]["blind"])
         self.assertEqual(p.verify, "barracks_intelligence")
 
     def test_pick_hero_admiral_now_pick_ready(self) -> None:
@@ -160,19 +199,21 @@ class TestPickHeroCellGate(unittest.TestCase):
         self.assertEqual(p.cell, heroes.card_cell(4, 1))
         self.assertEqual(p.verify, "barracks_strength")
 
-    def test_pick_hero_measured_heroes_build(self) -> None:
-        for hero in ("admiral", "frog", "clawed", "muradin", "halahk"):
+    def test_pick_hero_each_verified_hero_builds_with_its_cell(self) -> None:
+        # data-driven: each pick-ready hero builds with blind == its barracks blind,
+        # cell == card_cell(col,row), verify anchor == barracks_<type>.
+        for hero, (barracks_key, col, row) in _PICK_CELLS.items():
             p, goal = flows.make_pick_hero(hero)
             self.assertEqual(goal, "")
-            b = heroes.barracks_of(hero)
-            assert b is not None
-            self.assertEqual(p.barracks, b["blind"])
-            self.assertEqual(p.verify, f"barracks_{b['type']}")
+            b = heroes.BARRACKS[barracks_key]
+            self.assertEqual(p.barracks, b["blind"], f"{hero} blind")
+            self.assertEqual(p.cell, heroes.card_cell(col, row), f"{hero} cell")
+            self.assertEqual(p.verify, f"barracks_{b['type']}", f"{hero} verify")
 
     def test_pick_hero_unmeasured_heroes_raise_live_verify(self) -> None:
-        # thief/lord/assassin/child have no barracks/cell -> pick_hero refuses,
-        # naming the hero + that it must be measured live (no silent mis-click).
-        for hero in ("thief", "lord", "assassin", "child"):
+        # muradin/halahk (legacy, no barracks) -> pick_hero refuses, naming the hero
+        # + that its cell must be measured live (no silent mis-click).
+        for hero in _NOT_PICK_READY:
             with self.assertRaises(ValueError) as cm:
                 flows.make_pick_hero(hero)
             msg = str(cm.exception)
