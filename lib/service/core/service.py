@@ -108,7 +108,7 @@ def _require_sway() -> Sway:
 
 
 def _cur_phase() -> str:
-    f = f"/tmp/{NAME}-rec.png"
+    f = control.scratch(f"{NAME}-rec.png")
     control.shot(f)
     return _coupler.phase(f)[0]
 
@@ -186,7 +186,7 @@ def _job_window() -> JSON | None:
 
 
 def _job_phase(qs: dict[str, list[str]]) -> tuple[int, JSON]:
-    f = f"/tmp/{NAME}-phase.png"
+    f = control.scratch(f"{NAME}-phase.png")
     control.shot(f)
     phase, score, found = _coupler.phase(f)
     if "anchor" in qs:
@@ -211,7 +211,7 @@ def _job_situation() -> tuple[int, JSON]:
     read_situation (the pure, deviceless mapper). Mirrors _job_phase; runs whole
     on the worker thread so capture and the Situation come from one frame.
     /phase is UNCHANGED — this is an additive sibling."""
-    f = f"/tmp/{NAME}-sit.png"
+    f = control.scratch(f"{NAME}-sit.png")
     control.shot(f)
     sit = _coupler.perceive(f, control.screen())
     return 200, cast(JSON, sit)
@@ -221,7 +221,7 @@ def _job_see(query: str | None) -> tuple[int, JSON]:
     """The SEE harness: capture + the coupler's Perceiver -> discovered
     Observations. Mirrors _job_situation (one frame, whole job on the worker
     thread). `query` narrows to one sprite label; absent -> report all."""
-    f = f"/tmp/{NAME}-see.png"
+    f = control.scratch(f"{NAME}-see.png")
     control.shot(f)
     obs = _coupler.see(f, control.screen(), query)
     return 200, {"query": query, "observations": cast(JSON, obs)}
@@ -300,7 +300,7 @@ def _job_brightness(region: tuple[float, float, float, float]) -> JSON:
     """Capture a frame and return the mean grayscale brightness of a NORMALIZED
     [0,1] region (the generic state sensor — e.g. an ability icon dims on
     cooldown). cv2 runs on the device worker, alongside capture."""
-    f = f"/tmp/{NAME}.png"
+    f = control.scratch(f"{NAME}.png")
     control.shot(f)
     return {"mean": detect.region_mean(f, region)}
 
@@ -371,7 +371,7 @@ def _job_situation_state(regions: behaviour.StateRegions) -> tuple[int, JSON]:
     Situation["state"][name]. One capture feeds both the affordances and the state
     (no second screenshot), so the planner's perception is coherent. Reused frame
     path matches _job_situation; cv2 runs on the worker."""
-    f = f"/tmp/{NAME}-sit.png"
+    f = control.scratch(f"{NAME}-sit.png")
     control.shot(f)
     sit = _coupler.perceive(f, control.screen())
     if regions:
@@ -607,11 +607,11 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             code, payload = await _behaviour_status(qs)
             return _json_response(code, payload)
         if path == "/shot":
-            out = qs.get("path", [f"/tmp/{NAME}.png"])[0]
+            out = qs.get("path", [control.scratch(f"{NAME}.png")])[0]
             png = await run_device(lambda: _job_shot(out))
             return Response(200, png, ctype="image/png")
         if path == "/grid":
-            out = qs.get("path", [f"/tmp/{NAME}-grid.png"])[0]
+            out = qs.get("path", [control.scratch(f"{NAME}-grid.png")])[0]
             x0, y0 = _qint(qs, "x0"), _qint(qs, "y0")
             x1, y1, step = _qint(qs, "x1"), _qint(qs, "y1"), _qint(qs, "step")
             png = await run_device(lambda: _job_grid(out, x0, y0, x1, y1, step))

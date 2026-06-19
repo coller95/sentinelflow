@@ -41,9 +41,23 @@ def _name() -> str:
     return os.environ.get("SF_NAME", "sf")
 
 
+# Scratch dir for transient capture frames — RAM-backed (tmpfs), NOT disk. Every
+# capture writes a PNG then reads it straight back (grim -> file -> cv2.imread),
+# and the hot loops (behaviour, dashboard /shot polling) do this many times a
+# second, so it must not hit the nvme. /dev/shm is tmpfs (RAM); netns-agnostic
+# (a filesystem path, like XDG_RUNTIME_DIR). Override with SF_SCRATCH.
+SCRATCH = os.environ.get("SF_SCRATCH", "/dev/shm/sentinelflow")
+os.makedirs(SCRATCH, exist_ok=True)
+
+
+def scratch(name: str) -> str:
+    """A RAM-backed scratch path (tmpfs) for a transient capture file."""
+    return os.path.join(SCRATCH, name)
+
+
 # ---- capture ----------------------------------------------------------------
 def shot(out: str | None = None) -> str:
-    out = out or f"/tmp/{_name()}.png"
+    out = out or scratch(f"{_name()}.png")
     m = _mode()
     if m == "gpu":
         subprocess.run(["grim", "-o", os.environ["OUTPUT"], out], check=True)
