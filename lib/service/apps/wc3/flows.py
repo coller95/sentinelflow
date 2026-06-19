@@ -281,6 +281,15 @@ def make_go_lane(spec: str) -> tuple[ScriptPlanner, str]:
 
 PICK_THRESHOLD = 0.85    # spawn-anchor match floor (the hero NAME text matches ~1.0)
 
+# Clicking this minimap point recentres the camera on base, so the blind barracks
+# coords land at the SAME camera reference they were measured at (barracks are
+# WORLD objects — their screen position tracks the camera; without a reset the
+# blind coord hits the wrong building and the barracks_<type> verify aborts the
+# pick). User-measured base minimap point (640x480 px (25,460) == normalized
+# (0.039,0.958)); env BASE_RESET overrides in native px.
+BASE_RESET = _pair("BASE_RESET", _norm(25, 460))
+RESET_SETTLE = 1.2       # let the camera finish moving to base before the select
+
 
 @dataclass
 class PickHeroPlanner:
@@ -300,17 +309,29 @@ class PickHeroPlanner:
     cell: tuple[float, float]
     verify: str
     spawn: str = ""
+    # The base minimap reset coord. None = skip the reset (preserves the raw-spec /
+    # no-reset path where the caller supplies its own coords + makes no camera
+    # assumption); set -> click it FIRST to recentre the camera on base so the blind
+    # barracks coord fires from its measured reference.
+    reset: tuple[float, float] | None = None
     max_retries: int = 2
     # Opt OUT of the engine's affordance stuck-detection (read by
     # behaviour.planner_max_steps): pick DELIBERATELY acts several times on the same
-    # in_game tag (select -> pick -> re-select retries), which the generic stuck
-    # guard would mis-read as "stuck in in_game" and abort before the spawn-verify
-    # can give its accurate verdict. The bound still caps a runaway.
-    max_steps: int = 16
-    # phase: "select" -> click barracks; "pick" -> verify barracks + click cell;
+    # in_game tag (reset -> select -> pick -> re-select retries), which the generic
+    # stuck guard would mis-read as "stuck in in_game" and abort before the
+    # spawn-verify can give its accurate verdict. The bound still caps a runaway.
+    max_steps: int = 18
+    # phase: "reset" -> click base minimap (only when reset given, first entry);
+    # "select" -> click barracks; "pick" -> verify barracks + click cell;
     # "verify" -> confirm spawn (post cell-click).
     _phase: str = "select"
     _retries: int = 0
+
+    def __post_init__(self) -> None:
+        # Start at "reset" only when a reset coord is given; the raw 4-token spec
+        # (no reset) still starts at "select" (no camera assumption).
+        if self.reset is not None:
+            self._phase = "reset"
 
     def _spawned(self, s: Situation) -> bool:
         """The hero's spawn anchor is present (hero spawned + auto-selected)."""
@@ -320,6 +341,13 @@ class PickHeroPlanner:
     def next(self, s: Situation) -> Step | None:
         select_barracks: IntentId = "select_barracks"
         pick: IntentId = "pick_hero"
+        reset: IntentId = "move_minimap"
+        if self._phase == "reset":
+            # blind click the base minimap point to recentre the camera (no
+            # affordance needed). Only the FIRST entry resets — a verify retry goes
+            # straight back to select (the camera is already at base).
+            assert self.reset is not None
+            return Step(reset, blind=self.reset, settle=RESET_SETTLE)
         if self._phase == "select":
             return Step(select_barracks, blind=self.barracks, settle=2.0)
         if self._phase == "pick":
@@ -342,7 +370,9 @@ class PickHeroPlanner:
                            f"{self.max_retries} retries — hero did not spawn (cell click missed)")
 
     def on_acted(self, step: Step) -> None:
-        if step.intent == "select_barracks":
+        if step.intent == "move_minimap":
+            self._phase = "select"
+        elif step.intent == "select_barracks":
             self._phase = "pick"
         elif step.intent == "pick_hero":
             self._phase = "verify"
@@ -463,10 +493,13 @@ def make_pick_hero(spec: str) -> tuple[PickHeroPlanner, str]:
         b = heroes.BARRACKS[h["barracks"]]
         return (PickHeroPlanner(b["blind"],
                                 heroes.card_cell(h["col"], h["row"]),
-                                f"barracks_{b['type']}", spawn=h.get("spawn_anchor", "")), "")
+                                f"barracks_{b['type']}", spawn=h.get("spawn_anchor", ""),
+                                reset=BASE_RESET), "")
     if len(parts) == 4:
+        # RAW spec: caller-supplied coords, no camera assumption -> no reset.
         return (PickHeroPlanner((float(parts[0]), float(parts[1])),
-                                heroes.card_cell(int(parts[2]), int(parts[3])), ""), "")
+                                heroes.card_cell(int(parts[2]), int(parts[3])), "",
+                                reset=None), "")
     raise ValueError("pick_hero spec = '<hero>' or '<barracks_nx> <barracks_ny> <col> <row>'")
 
 

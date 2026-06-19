@@ -20,7 +20,8 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from apps.wc3.flows import PickHeroPlanner  # noqa: E402
+from apps.wc3 import flows, heroes  # noqa: E402
+from apps.wc3.flows import BASE_RESET, PickHeroPlanner  # noqa: E402
 from core.engine.affordance import Affordance, Situation  # noqa: E402
 from core.engine.behaviour import Step  # noqa: E402
 from core.engine.detect import Anchor  # noqa: E402
@@ -119,6 +120,81 @@ class PickHeroVerifyTest(unittest.TestCase):
         _act(p, s)                   # select
         _act(p, s)                   # click
         self.assertIsNone(p.next(s))            # done even with no spawn anchor
+
+
+class PickHeroResetTest(unittest.TestCase):
+    """The camera reset step: a reset coord => move_minimap FIRST, then the normal
+    select/pick; no reset coord => straight to select (raw-spec path)."""
+
+    def test_reset_step_leads_then_select_then_pick(self) -> None:
+        p = PickHeroPlanner((0.7, 0.35), (0.833, 0.865), "barracks_intelligence",
+                            spawn="hero_clawed", reset=BASE_RESET)
+        s = _sit(barracks="barracks_intelligence")
+        # step 0: reset the camera via the base minimap point.
+        step = p.next(s)
+        assert step is not None
+        self.assertEqual(step.intent, "move_minimap")
+        self.assertEqual(step.blind, BASE_RESET)
+        p.on_acted(step)
+        # step 1: select the barracks.
+        step = p.next(s)
+        assert step is not None
+        self.assertEqual(step.intent, "select_barracks")
+        p.on_acted(step)
+        # step 2: pick the cell.
+        step = p.next(s)
+        assert step is not None
+        self.assertEqual(step.intent, "pick_hero")
+        p.on_acted(step)
+        # spawn present -> done.
+        self.assertIsNone(p.next(_sit(barracks="barracks_intelligence", spawn="hero_clawed")))
+
+    def test_no_reset_starts_at_select(self) -> None:
+        p = PickHeroPlanner((0.7, 0.35), (0.833, 0.865), "barracks_intelligence")
+        step = p.next(_sit(barracks="barracks_intelligence"))
+        assert step is not None
+        self.assertEqual(step.intent, "select_barracks")
+
+    def test_retry_path_does_not_re_reset(self) -> None:
+        p = PickHeroPlanner((0.7, 0.35), (0.833, 0.865), "barracks_intelligence",
+                            spawn="hero_clawed", reset=BASE_RESET, max_retries=2)
+        s = _sit(barracks="barracks_intelligence")          # spawn absent -> miss
+        # reset, then select, then pick (the missed cell click).
+        for expect in ("move_minimap", "select_barracks", "pick_hero"):
+            step = p.next(s)
+            assert step is not None
+            self.assertEqual(step.intent, expect)
+            p.on_acted(step)
+        # verify failed (no spawn) -> retry RE-SELECTS, does NOT re-reset.
+        step = p.next(s)
+        assert step is not None
+        self.assertEqual(step.intent, "select_barracks")
+
+    def test_registry_pick_resets_raw_does_not(self) -> None:
+        # registry pick -> move_minimap(BASE_RESET) step 0, then select_barracks,
+        # then pick_hero.
+        p, _ = flows.make_pick_hero("admiral")
+        s = _sit(barracks="barracks_strength")
+        step = p.next(s)
+        assert step is not None
+        self.assertEqual(step.intent, "move_minimap")
+        self.assertEqual(step.blind, flows.BASE_RESET)
+        p.on_acted(step)
+        step = p.next(s)
+        assert step is not None
+        self.assertEqual(step.intent, "select_barracks")
+        self.assertEqual(step.blind, heroes.BARRACKS["strength_bottom"]["blind"])
+        p.on_acted(step)
+        step = p.next(s)
+        assert step is not None
+        self.assertEqual(step.intent, "pick_hero")
+        self.assertEqual(step.blind, heroes.card_cell(4, 1))
+        # raw spec -> NO reset: starts at select_barracks.
+        praw, _ = flows.make_pick_hero("0.7 0.35 2 2")
+        step = praw.next(_sit())
+        assert step is not None
+        self.assertEqual(step.intent, "select_barracks")
+        self.assertEqual(step.blind, (0.7, 0.35))
 
 
 if __name__ == "__main__":
