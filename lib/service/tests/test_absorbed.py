@@ -54,6 +54,18 @@ class TestUpskill(unittest.TestCase):
         # the middle 5 == the absorbed learn order for frog.
         self.assertEqual(keys[2:7], heroes.SKILLS["frog"])
 
+    def test_upskill_every_hero_sequence_matches_data(self) -> None:
+        # data-driven: a typo in ANY hero's SKILLS entry is caught here, not live.
+        for hero, order in heroes.SKILLS.items():
+            planner, _ = flows.make_upskill(hero)
+            assert isinstance(planner, ScriptPlanner)
+            keys = [s.force_key for s in planner.steps]
+            self.assertEqual(keys, ["F1", heroes.OPEN_SKILLS_KEY, *order, "Escape"],
+                             f"upskill sequence wrong for {hero}")
+
+    def test_upskill_frog_aliases_clawed(self) -> None:
+        self.assertEqual(heroes.skill_order("frog"), heroes.skill_order("clawed"))
+
     def test_upskill_unknown_hero_raises(self) -> None:
         with self.assertRaises(ValueError):
             flows.make_upskill("nope")
@@ -76,6 +88,14 @@ class TestGoLane(unittest.TestCase):
         self.assertEqual(steps[3].force_key, "F1")
         self.assertEqual(steps[4].force_key, "F1")
 
+    def test_every_lane_uses_its_minimap_point(self) -> None:
+        # data-driven over all 4 lanes: a wrong LANE_MINIMAP coord is caught here.
+        for n, coord in heroes.LANE_MINIMAP.items():
+            planner, _ = flows.make_go_lane(str(n))
+            assert isinstance(planner, ScriptPlanner)
+            self.assertEqual(planner.steps[0].blind, coord, f"lane {n} minimap point")
+            self.assertEqual(planner.steps[2].blind, heroes.LANE_TARGET)
+
     def test_go_lane_out_of_range_raises(self) -> None:
         with self.assertRaises(ValueError):
             flows.make_go_lane("9")
@@ -95,6 +115,10 @@ class TestMakePlanner(unittest.TestCase):
             assert isinstance(p, ScriptPlanner)
             self.assertIs(guard, flows.guard_in_game)
             self.assertEqual(p.steps[0].blind, heroes.LANE_MINIMAP[2])
+
+    def test_unknown_behaviour_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            flows.make_planner("upskill2", "frog")
 
 
 class TestLowManaAlert(unittest.TestCase):
