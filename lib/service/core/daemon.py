@@ -59,6 +59,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
  .ph.unknown,.ph.loading{background:#3a2a20;color:#e8b89b}.ph.down{background:#4d1d1d;color:#e89b9b}
  .meta{padding:0 10px 6px;font-size:11px;color:#7b8494;min-height:14px}
  .twin{padding:0 10px 6px;font-size:11px;color:#9aa6b8;min-height:14px}
+ .decide{padding:0 10px 6px;font-size:11px;color:#9be8af;min-height:14px}
  .btns{display:flex;gap:6px;padding:8px 10px;border-top:1px solid #2a313d}
  button{flex:1;background:#2a313d;color:#cdd3de;border:0;border-radius:5px;padding:6px;cursor:pointer;font-size:12px}
  button:hover{background:#36404f}button.play{background:#1d4d2b;color:#9be8af}button.down{background:#4d1d1d;color:#e89b9b}
@@ -88,6 +89,7 @@ async function tick(){
    <div class=hd><span class=nm>${i.name}</span><span class="ph ${ph}">${ph}</span></div>
    <div class=meta>${beh||(i.up?'idle':(i.error||'down'))}</div>
    <div class=twin id="twin-${i.name}"></div>
+   <div class=decide id="decide-${i.name}"></div>
    <div class=btns>
     <button class=play onclick="api('/api/play?name=${i.name}')">play</button>
     <button class=down onclick="api('/api/down?name=${i.name}')">down</button>
@@ -97,13 +99,17 @@ async function tick(){
  }
 }
 async function refreshTwin(name){
- const el=document.getElementById('twin-'+name);if(!el)return;
+ const el=document.getElementById('twin-'+name);
+ const de=document.getElementById('decide-'+name);
  try{
-  const s=await(await fetch('/api/state?name='+name)).json();
-  if(s.error){el.textContent='';return;}
+  const d=await(await fetch('/api/decide?name='+name)).json();
+  if(d.error){if(el)el.textContent='';if(de)de.textContent='';return;}
+  const s=d.state||{};
   const ready=(s.card||[]).filter(c=>c.ready).length;
-  el.textContent=`sel: ${s.selection&&s.selection.present?'yes':'no'} · skills ready: ${ready}/12`;
- }catch(e){el.textContent='';}
+  if(el)el.textContent=`sel: ${s.selection&&s.selection.present?'yes':'no'} · skills ready: ${ready}/12`;
+  const top=(d.decisions||[])[0];
+  if(de)de.textContent=top?('→ '+top.action+(top.ability?' '+top.ability:'')):'';
+ }catch(e){if(el)el.textContent='';if(de)de.textContent='';}
 }
 tick();setInterval(tick,2500);
 </script></body></html>"""
@@ -152,6 +158,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 self._json(200, _CTL.state(name))
+            except Exception as e:
+                self._json(502, {"error": str(e)})
+            return
+        if u.path == "/api/decide":
+            name = self._qs1(parse_qs(u.query), "name")
+            if not name:
+                self._json(400, {"error": "name required"})
+                return
+            try:
+                self._json(200, _CTL.decide(name))
             except Exception as e:
                 self._json(502, {"error": str(e)})
             return

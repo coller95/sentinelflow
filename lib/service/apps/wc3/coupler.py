@@ -23,10 +23,10 @@ from core.engine import detect
 from core.engine.affordance import Situation, read_options
 from core.engine.behaviour import GuardFn, Planner
 from core.engine.detect import ACTION_THRESHOLD, Anchors, Found
-from core.engine.model import GameState, Selection, Slot
+from core.engine.model import Decision, GameState, Selection, Slot
 from core.engine.perceive import Observation, TemplatePerceiver
 
-from apps.wc3 import flows, heroes
+from apps.wc3 import flows, heroes, policy
 from apps.wc3.intents import (
     ANCHOR_INTENT,
     INTENT_HOTKEY,
@@ -215,6 +215,11 @@ class WC3Coupler:
             "is_hero": is_hero, "name": None,
             "hp_frac": hp_frac, "mana_frac": mana_frac}
         return {"tag": tag, "selection": selection, "card": card}
+
+    def decide(self, state: GameState) -> list[Decision]:
+        """The twin -> recommended actions (the situation->decision layer). Pure;
+        the WC3 policy lives in apps/wc3/policy.decide."""
+        return policy.decide(state)
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         """A named behaviour -> its (planner, resolved goal, guard_fn) — the WC3

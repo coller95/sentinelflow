@@ -296,6 +296,26 @@ def cmd_state(args: list[str]) -> None:
         print("  " + " ".join(cells))
 
 
+def cmd_decide(args: list[str]) -> None:
+    """The situation->decision layer: GET /decide, print a one-line situation
+    summary (tag; selection hero/hp/mana) then each recommended decision as
+    "<action> <ability?> — <reason>". --json prints the raw {state, decisions}.
+    Usage: sf decide <name> [--json]. Mirrors cmd_state's style."""
+    d = get_json("/decide")
+    if "--json" in args:
+        print(json.dumps(d))
+        return
+    st = cast(JSON, d["state"])
+    sel = cast(JSON, st["selection"])
+    print(f"tag: {st['tag']}  "
+          f"sel={'yes' if sel['present'] else 'no'} hero={sel['is_hero']} "
+          f"hp={sel['hp_frac']} mana={sel['mana_frac']}")
+    decisions = cast("list[JSON]", d["decisions"])
+    for dec in decisions:
+        ability = f" {dec['ability']}" if dec["ability"] else ""
+        print(f"  {dec['action']}{ability} — {dec['reason']}")
+
+
 def _target(o: JSON) -> str:
     """Render an option's act target: a key send, else a click coord."""
     return f"key {o['key']}" if o["kind"] == "key" else f"click {o['nx']:.3f} {o['ny']:.3f}"
@@ -458,6 +478,8 @@ def main(argv: list[str]) -> None:
         cmd_see(rest)
     elif cmd == "state":
         cmd_state(rest)
+    elif cmd == "decide":
+        cmd_decide(rest)
     elif cmd == "behaviour":
         cmd_behaviour(rest)
     elif cmd in ("send-gold", "send-lumber"):

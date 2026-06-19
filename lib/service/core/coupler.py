@@ -28,7 +28,7 @@ from core.device.sway import WindowMatch
 from core.engine.affordance import Situation
 from core.engine.behaviour import GuardFn, Planner
 from core.engine.detect import Found
-from core.engine.model import GameState
+from core.engine.model import Decision, GameState
 from core.engine.perceive import Observation
 
 
@@ -65,6 +65,11 @@ class Coupler(Protocol):
         """One frame -> the GameState twin (a typed model of the visible game,
         updated from the frame). Cheap-CV fields are filled; what a single frame
         can't read stays None (honest UNKNOWN)."""
+        ...
+
+    def decide(self, state: GameState) -> list[Decision]:
+        """The twin -> the recommended actions (the situation->decision layer). The
+        app owns the policy (apps/wc3/policy.decide); pure over the GameState."""
         ...
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:

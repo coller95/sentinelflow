@@ -31,6 +31,7 @@ Routes:
   GET  /situation                      the affordance view (Situation JSON)
   GET  /see[?query=LABEL]              the SEE harness: discovered Observations (template match)
   GET  /state                          the GameState twin (cheap-CV card + selection)
+  GET  /decide                         the twin -> recommended actions (situation->decision)
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
   GET  /grid[?x0&y0&x1&y1&step]         image/png: frame upscaled + labeled native-px grid (locate)
@@ -232,6 +233,19 @@ def _job_state() -> tuple[int, JSON]:
     control.shot(f)
     st = _coupler.read_state(f, control.screen())
     return 200, cast(JSON, st)
+
+
+def _job_decide() -> tuple[int, JSON]:
+    """The situation->decision layer: capture + read_state (the twin) + decide ->
+    the recommended actions. Mirrors _job_state; the whole job runs on the worker
+    thread so the twin and decisions come from one frame. The payload carries BOTH
+    the state it reasoned over and the decisions, so /decide shows the full
+    reasoning (see the situation, pick the action)."""
+    f = control.scratch(f"{NAME}-decide.png")
+    control.shot(f)
+    st = _coupler.read_state(f, control.screen())
+    d = _coupler.decide(st)
+    return 200, {"state": cast(JSON, st), "decisions": cast(JSON, d)}
 
 
 def _job_shot(out: str) -> bytes:
@@ -612,6 +626,9 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             return _json_response(code, payload)
         if path == "/state":
             code, payload = await run_device(_job_state)
+            return _json_response(code, payload)
+        if path == "/decide":
+            code, payload = await run_device(_job_decide)
             return _json_response(code, payload)
         if path == "/behaviour":
             code, payload = await _behaviour_status(qs)

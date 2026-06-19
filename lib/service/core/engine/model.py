@@ -40,3 +40,13 @@ class GameState(TypedDict):
     tag: str                 # the derived phase tag (reuses phase detection)
     selection: Selection     # what (if anything) is selected
     card: list[Slot]         # the 12 command-card cells (3 rows x 4 cols)
+
+
+class Decision(TypedDict):
+    """One recommended action read off the twin (the situation->decision layer; the
+    app's policy fills it — see apps/wc3/policy.decide). Generic structure so the
+    core seam stays app-agnostic; `target` is a NORMALIZED click coord or None."""
+    action: str                        # e.g. "cast" | "select_hero" | "alert" | "wait" | "idle"
+    ability: str | None                # the ability name when action=="cast"
+    reason: str                        # human-legible why (shown at GET /decide)
+    target: tuple[float, float] | None  # NORMALIZED activate coord for a cast, else None

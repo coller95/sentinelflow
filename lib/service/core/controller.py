@@ -65,6 +65,11 @@ class Controller:
         """That instance's GameState twin (proxy its /state via the fleet)."""
         return self._fleet.client(name).get_json("/state", timeout=10)
 
+    def decide(self, name: str) -> JSON:
+        """That instance's recommended actions — the twin->decision layer (proxy
+        its /decide via the fleet). Returns {state, decisions}."""
+        return self._fleet.client(name).get_json("/decide", timeout=10)
+
     def play(self, name: str) -> None:
         """The single-instance autopilot — spawn run.py game (detached)."""
         _spawn([PY, RUN, "game", name])
