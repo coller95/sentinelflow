@@ -84,5 +84,26 @@ class TestWatchJoinAvailableJoins(unittest.TestCase):
         self.assertEqual(second.intent, "select_row")
 
 
+class TestWatchJoinLatch(unittest.TestCase):
+    """Once a join is COMMITTED, the wrapper hands full control to the inner
+    JoinGuard — a transient availability dip (the lan_game region overlaps the
+    highlighted select row) must NOT queue a refresh bounce that discards the
+    in-progress join."""
+
+    def test_latched_join_ignores_availability_dip(self) -> None:
+        p = _watch()
+        avail = _sit("lan", lan_game=FLOOR + 20.0)
+        p.next(avail)                      # the one-time pre-join wait
+        committed = p.next(avail)          # COMMIT: latch + delegate (select_row)
+        assert committed is not None
+        self.assertEqual(committed.intent, "select_row")
+        # now latched: a brightness dip below the floor must NOT bounce/refresh.
+        dip = _sit("lan", lan_game=FLOOR - 15.0)
+        step = p.next(dip)
+        assert step is not None
+        self.assertNotEqual(step.force_key, "Escape")   # no refresh-bounce
+        self.assertIn(step.intent, ("select_row", "join_game"))   # still delegating
+
+
 if __name__ == "__main__":
     unittest.main()

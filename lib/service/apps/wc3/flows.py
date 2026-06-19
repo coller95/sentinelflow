@@ -647,23 +647,42 @@ class WatchJoinPlanner:
 
     State machine off s["tag"], in order:
       - a queued refresh step pending           -> emit it
+      - COMMITTED to a join (_joining latch)    -> full delegation to JoinGuard
       - past lan (joined/lobby/etc.)            -> delegate to JoinGuard (race-set)
       - main_menu                               -> `l` back to LAN (bounded by max_navs)
       - lan + host NOT available                -> queue the Esc/`l` refresh bounce
       - lan + host available, not yet waited    -> the one-time prejoin wait
-      - lan + host available, waited            -> delegate to JoinGuard (the join)"""
+      - lan + host available, waited            -> COMMIT: latch + delegate the join
+
+    The `_joining` latch (set the moment we first delegate a real join) hands ALL
+    further control to the inner JoinGuard until the run ends. Without it the wrapper
+    would (a) intercept JoinGuard's own Esc->`l` lan-bounce — catching the Escape's
+    transient main_menu and firing its OWN `l`, desyncing the two-step bounce — and
+    (b) let a transient brightness dip on the HIGHLIGHTED select row (the lan_game
+    region overlaps the JOIN_ROW target) drop `avail` and cancel the in-progress
+    join. The latch closes both: poll only BEFORE committing; never re-poll after."""
     inner: JoinGuard
     floor: float
     refresh_s: float = 8.0
     prejoin_wait: float = 5.0
     max_navs: int = 6
+    # engine loop cap (read by behaviour.planner_max_steps): a poll loop must
+    # OUTLAST the default MAX_STEPS=40 to "sit and wait" for a host that may take
+    # many minutes — 600 steps (~2 per ~10s cycle) covers ~50min. >0 also makes the
+    # run long_running (opts out of stuck-detection; harmless here — the lan<->main
+    # tags alternate, never tripping the same-tag stuck guard).
+    max_steps: int = 600
     _navs: int = 0
     _waited: bool = False
+    _joining: bool = False
     _refresh_q: list[Step] = field(default_factory=lambda: [])
 
     def next(self, s: Situation) -> Step | None:
         if self._refresh_q:
             return self._refresh_q.pop(0)
+        if self._joining:
+            # committed -> JoinGuard owns nav/bounce/select/join/race-set.
+            return self.inner.next(s)
         if s["tag"] not in ("lan", "main_menu"):
             # joined / past lan -> JoinGuard finishes (race-set in the joiner lobby).
             return self.inner.next(s)
@@ -685,6 +704,7 @@ class WatchJoinPlanner:
         if not self._waited:
             self._waited = True
             return Step(wait=True, settle=self.prejoin_wait)   # the 5s pre-join wait, ONCE
+        self._joining = True                                   # COMMIT: latch, then delegate
         return self.inner.next(s)                              # delegate the actual join
 
     def on_acted(self, step: Step) -> None:
