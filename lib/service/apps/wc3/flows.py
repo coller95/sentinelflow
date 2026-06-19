@@ -17,8 +17,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, field
 
-from core.affordance import Situation, by_intent
-from core.behaviour import GoalPlanner, GuardFn, Planner, ScriptPlanner, Step
+from core.engine.affordance import Situation, by_intent
+from core.engine.behaviour import GoalPlanner, GuardFn, Planner, ScriptPlanner, Step
 
 from apps.wc3 import heroes
 from apps.wc3.intents import IntentId

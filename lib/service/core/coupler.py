@@ -24,11 +24,11 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from core.affordance import Situation
-from core.behaviour import GuardFn, Planner
-from core.detect import Found
-from core.perceive import Observation
-from core.sway import WindowMatch
+from core.device.sway import WindowMatch
+from core.engine.affordance import Situation
+from core.engine.behaviour import GuardFn, Planner
+from core.engine.detect import Found
+from core.engine.perceive import Observation
 
 
 class Coupler(Protocol):

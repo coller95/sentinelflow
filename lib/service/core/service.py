@@ -58,16 +58,12 @@ import cv2  # grid overlay; cv2 is already the service's matching engine (detect
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
-from core import (  # noqa: E402
-    affordance,
-    behaviour,
-    control,
-    detect,
-)
-from core.behaviour import GuardFn, Outcome, Planner  # noqa: E402
 from core.coupler import Coupler, load_coupler  # noqa: E402
-from core.sway import Sway, load_state  # noqa: E402
-from core.worker import prime, run_device  # noqa: E402
+from core.device import control  # noqa: E402
+from core.device.sway import Sway, load_state  # noqa: E402
+from core.device.worker import prime, run_device  # noqa: E402
+from core.engine import affordance, behaviour, detect  # noqa: E402
+from core.engine.behaviour import GuardFn, Outcome, Planner  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
 # The app coupler carries ALL game knowledge (anchors, phase rules, intent

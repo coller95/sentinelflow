@@ -18,12 +18,12 @@ from __future__ import annotations
 
 import os
 
-from core import detect
-from core.affordance import Situation, read_options
-from core.behaviour import GuardFn, Planner
-from core.detect import Anchors, Found
-from core.perceive import Observation, TemplatePerceiver
-from core.sway import WindowMatch
+from core.device.sway import WindowMatch
+from core.engine import detect
+from core.engine.affordance import Situation, read_options
+from core.engine.behaviour import GuardFn, Planner
+from core.engine.detect import Anchors, Found
+from core.engine.perceive import Observation, TemplatePerceiver
 
 from apps.wc3 import flows
 from apps.wc3.intents import (

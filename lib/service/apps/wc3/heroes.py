@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import NotRequired, TypedDict
 
-from core.affordance import OptionSpec
+from core.engine.affordance import OptionSpec
 
 
 class Barracks(TypedDict):

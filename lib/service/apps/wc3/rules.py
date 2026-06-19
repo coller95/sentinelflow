@@ -8,7 +8,7 @@ holds zero game knowledge.
 """
 from __future__ import annotations
 
-from core.sway import WindowMatch
+from core.device.sway import WindowMatch
 
 # WC3 renders at 640x480 and all anchors are captured at that res (the canonical
 # match space — res-independent matching scales the frame to this before search).

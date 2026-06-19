@@ -29,8 +29,8 @@ import sys
 
 LIB = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))  # lib/service (package root)
 sys.path.insert(0, LIB)
-from core import xinput  # noqa: E402
-from core.sway import STATE_DIR, Sway  # noqa: E402
+from core.device import xinput  # noqa: E402
+from core.device.sway import STATE_DIR, Sway  # noqa: E402
 
 
 def _mode() -> str:

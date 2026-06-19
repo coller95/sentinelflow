@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from core.affordance import KeySpec, OptionSpec
+from core.engine.affordance import KeySpec, OptionSpec
 
 from apps.wc3.heroes import ability_cooldown_regions, ability_option_specs
 

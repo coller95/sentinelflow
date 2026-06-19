@@ -24,7 +24,7 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from core.perceive import TemplatePerceiver  # noqa: E402
+from core.engine.perceive import TemplatePerceiver  # noqa: E402
 from cv2.typing import MatLike  # noqa: E402
 
 SCREEN = (640, 480)

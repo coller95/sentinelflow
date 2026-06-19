@@ -29,11 +29,17 @@ from apps.wc3.intents import (  # noqa: E402
     KEY_AFFORDANCES,
     WAIT_TAGS,
 )
-from core import behaviour  # noqa: E402
-from core.affordance import Found, Situation, by_intent  # noqa: E402
-from core.affordance import read_situation as _read_situation  # noqa: E402
-from core.behaviour import Effector, GuardFn, Outcome, Planner, Sensor  # noqa: E402
-from core.detect import Anchor  # noqa: E402
+from core.engine import behaviour  # noqa: E402
+from core.engine.affordance import Found, Situation, by_intent  # noqa: E402
+from core.engine.affordance import read_situation as _read_situation  # noqa: E402
+from core.engine.behaviour import (  # noqa: E402
+    Effector,
+    GuardFn,
+    Outcome,
+    Planner,
+    Sensor,
+)
+from core.engine.detect import Anchor  # noqa: E402
 
 SCREEN = (640, 480)
 

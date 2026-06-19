@@ -21,9 +21,9 @@ if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
 from apps.wc3.flows import PickHeroPlanner  # noqa: E402
-from core.affordance import Affordance, Situation  # noqa: E402
-from core.behaviour import Step  # noqa: E402
-from core.detect import Anchor  # noqa: E402
+from core.engine.affordance import Affordance, Situation  # noqa: E402
+from core.engine.behaviour import Step  # noqa: E402
+from core.engine.detect import Anchor  # noqa: E402
 
 
 def _aff(intent: str) -> Affordance:

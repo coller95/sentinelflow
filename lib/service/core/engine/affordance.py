@@ -32,8 +32,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Literal, NotRequired, TypedDict
 
-from core import detect
-from core.detect import Found
+from core.engine import detect
+from core.engine.detect import Found
 
 
 class Affordance(TypedDict):

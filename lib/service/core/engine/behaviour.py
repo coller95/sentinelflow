@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol, TypedDict, cast
 
-from core.affordance import Situation, by_intent
+from core.engine.affordance import Situation, by_intent
 
 
 # ---- the step + outcome -----------------------------------------------------

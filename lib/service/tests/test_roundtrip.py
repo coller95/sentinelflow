@@ -33,8 +33,8 @@ if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
 from core import service  # noqa: E402
-from core.affordance import Found, by_intent  # noqa: E402
-from core.detect import Anchor  # noqa: E402
+from core.engine.affordance import Found, by_intent  # noqa: E402
+from core.engine.detect import Anchor  # noqa: E402
 from test_behaviour import FakeEffector, read_situation  # noqa: E402
 
 SCREEN = (640, 480)

@@ -35,7 +35,7 @@ if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
 from apps.wc3.heroes import find_ability  # noqa: E402
-from core import detect  # noqa: E402
+from core.engine import detect  # noqa: E402
 
 
 # ---- 1. the generic brightness sensor --------------------------------------
@@ -82,9 +82,9 @@ from typing import Any  # noqa: E402
 
 from apps.wc3 import flows  # noqa: E402
 from apps.wc3.intents import WAIT_TAGS  # noqa: E402
-from core import behaviour  # noqa: E402
-from core.affordance import Found, Situation  # noqa: E402
-from core.behaviour import Outcome, planner_regions  # noqa: E402
+from core.engine import behaviour  # noqa: E402
+from core.engine.affordance import Found, Situation  # noqa: E402
+from core.engine.behaviour import Outcome, planner_regions  # noqa: E402
 
 _SCREEN = (640, 480)
 _HUD: Found = {"hud_menubar": {"score": 0.98, "nx": 0.5, "ny": 0.95, "nw": 0.5, "nh": 0.04}}
