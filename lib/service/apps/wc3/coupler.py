@@ -239,10 +239,14 @@ class WC3Coupler:
             found, screen, tag, score, state,
             intent_map=ANCHOR_INTENT, hotkeys=INTENT_HOTKEY,
             key_specs=KEY_AFFORDANCES, option_specs=OPTION_SPECS)
-        # On a lobby frame, carry the lobby twin (per-row act coords + self) into
+        # On a lobby SCREEN, carry the lobby twin (per-row act coords + self) into
         # the Situation so the join flow can drive the race-set off the twin (the
         # COUPLER populates it — read_situation/read_options are pure + frameless).
-        lobby = self._read_lobby(frame, found) if tag == "lobby" else None
+        # Gated on the lobby ANCHOR, NOT the tag: the JOINER lobby has no Start
+        # button so derive_phase reads `unknown` (not `lobby`) — yet that is exactly
+        # the flow that needs the twin, so tag-gating would make it dead code.
+        lobby = (self._read_lobby(frame, found)
+                 if tag == "lobby" or self._on_lobby(found) else None)
         return {"tag": tag, "score": round(score, 4), "affordances": affs,
                 "raw": found, "state": state, "options": options, "lobby": lobby}
 
@@ -276,10 +280,11 @@ class WC3Coupler:
 
           - tag == "in_game": fill the command card + selection from cheap CV (as
             before), lobby = None.
-          - tag == "lobby":  read the lobby sub-model (_read_lobby); card = [] and
-            selection all-empty (no in-game extraction).
-          - any other tag (menu/loading/unknown/dialog): card = [], selection
-            all-empty, lobby = None.
+          - a lobby SCREEN (_on_lobby: the lobby anchor present — host `lobby` tag
+            OR joiner `unknown` tag): read the lobby sub-model (_read_lobby); card =
+            [] and selection all-empty (no in-game extraction).
+          - anything else (menu/loading/dialog/non-lobby unknown): card = [],
+            selection all-empty, lobby = None.
 
         `screen` is unused (cheap CV is res-independent via normalized boxes) but
         kept for the read_state contract / phase 2."""
@@ -291,7 +296,9 @@ class WC3Coupler:
             card, selection = self._read_in_game(frame, found)
             return {"tag": tag, "selection": selection, "card": card,
                     "lobby": None, "minimap": self._read_minimap(frame)}
-        if tag == "lobby":
+        if tag == "lobby" or self._on_lobby(found):
+            # lobby SCREEN: host `lobby` tag (btn_start_game) OR the lobby anchor
+            # (the joiner, whose tag reads `unknown` — no Start button).
             return {"tag": tag, "selection": _empty_selection(), "card": [],
                     "lobby": self._read_lobby(frame, found), "minimap": None}
         return {"tag": tag, "selection": _empty_selection(), "card": [],
@@ -393,6 +400,19 @@ class WC3Coupler:
         cy = float(ys.mean()) / ch if ch > 0 else 0.0
         return (round(cx, 4), round(cy, 4))
 
+    def _on_lobby(self, found: Found) -> bool:
+        """True when the frame shows a lobby SCREEN (host OR joiner). The joiner
+        lobby has no Start button, so derive_phase reads `unknown` (not `lobby`) —
+        so the lobby twin must gate on the lobby SCREEN ANCHOR (the 'Forces of
+        Light' header, common to both), NOT the phase tag, or the joiner (the flow
+        that needs the twin) never gets it. The editable-dropdown anchor (_A_SELF)
+        is accepted as a second positive signal."""
+        for name in (_LOBBY_ANCHOR, _A_SELF):
+            a = found.get(name)
+            if a is not None and a["score"] >= detect.THRESHOLD:
+                return True
+        return False
+
     def _read_lobby(self, frame: str, found: Found) -> LobbyState:
         """One lobby frame -> the LobbyState sub-model (cheap CV, host OR joiner).
 
@@ -414,15 +434,19 @@ class WC3Coupler:
         SELF detection is RACE-INDEPENDENT (the editable dropdown is the only one
         the bot's own row has, and it exists BEFORE the race is ever set), priority:
           (i)  the row nearest the lobby_race_dropdown anchor (_A_SELF) when that
-               anchor is present at >= detect.THRESHOLD — preferred; works before
-               the race-set, so it breaks the chicken-egg of keying self on race.
+               anchor is present at >= detect.THRESHOLD — works before the race-set,
+               so it breaks the chicken-egg of keying self on race. PREFERRED ONLY
+               ONCE the anchor is re-captured tight (see NOTE): today's crop
+               straddles two rows, so the nearest-row pick can land on the wrong
+               row — it is NOT yet trustworthy without the live recapture.
           (ii) else the unique row whose race reads "human" (post-set confirmation /
                fallback when the dropdown anchor is absent).
         Exactly ONE slot is marked is_self True (prefer (i)).
 
-        NOTE: lobby_race_dropdown should be RE-CAPTURED tight in a live pass for a
+        NOTE: lobby_race_dropdown MUST be RE-CAPTURED tight in a live pass for a
         strong single-row match (NEEDS-LIVE-VERIFY) — today's crop is a weak
-        full-frame match (~0.81) straddling two rows."""
+        full-frame match (~0.81) straddling two rows, so (i) is plumbed but not yet
+        proven on a real joiner frame."""
         slots: list[LobbySlot] = []
         human_row = -1
         rx0, rx1 = _LOBBY_RACE_X

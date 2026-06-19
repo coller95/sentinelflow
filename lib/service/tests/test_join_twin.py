@@ -16,7 +16,11 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
+
+import cv2
+import numpy as np
 
 # package root = lib/service (so `core.*` / `apps.*` resolve).
 _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,8 +28,15 @@ if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
 from apps.wc3 import flows  # noqa: E402
+from apps.wc3.coupler import WC3Coupler  # noqa: E402
+from apps.wc3.rules import LOBBY_ANCHOR  # noqa: E402
+from core.engine import detect  # noqa: E402
 from core.engine.affordance import Situation  # noqa: E402
 from core.engine.model import LobbySlot, LobbyState, resolve_lobby_race  # noqa: E402
+
+# the editable-dropdown anchor name (apps/wc3/coupler.py _A_SELF) as a literal, so
+# the test asserts via the PUBLIC read_state (no private access).
+_DROPDOWN_ANCHOR = "lobby_race_dropdown"
 
 
 def _slot(row: int, *, is_self: bool, nx: float, ny: float,
@@ -117,6 +128,64 @@ class TestJoinGuardTwinRaceSet(unittest.TestCase):
         assert set_race_step.chain is not None
         self.assertEqual(set_race_step.chain[0], self_drop)
         self.assertNotEqual(set_race_step.chain[1], blind_default)
+
+
+class TestReadLobbySelfDetection(unittest.TestCase):
+    """The PRODUCER side via the PUBLIC read_state: the race-INDEPENDENT self
+    detection + per-row act coords. find_anchors is faked (like test_lobby) to inject
+    the lobby anchor (so _on_lobby fires + tag=lobby) plus the editable-dropdown
+    anchor at a chosen ny, so priority (i) runs on a blank frame — no live game."""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+        self._extra: dict[str, dict[str, float]] = {}
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, dict[str, float]]:
+            found: dict[str, dict[str, float]] = {
+                LOBBY_ANCHOR: {"score": 1.0, "nx": 0.05, "ny": 0.06,
+                               "nw": 0.1, "nh": 0.02}}
+            found.update(self._extra)
+            return found
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _blank(self) -> str:
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_self_is_nearest_row_to_dropdown_anchor(self) -> None:
+        # ny=0.0 -> the nearest row is the topmost (smallest Y) = row 1, with no need
+        # to reference the private row-Y table.
+        self._extra = {_DROPDOWN_ANCHOR: {"score": 1.0, "nx": 0.3, "ny": 0.0,
+                                          "nw": 0.05, "nh": 0.02}}
+        lobby = self.cpl.read_state(self._blank(), (640, 480))["lobby"]
+        self.assertIsNotNone(lobby)
+        assert lobby is not None
+        selves = [s for s in lobby["slots"] if s["is_self"]]
+        self.assertEqual(len(selves), 1)             # exactly ONE self row
+        self.assertEqual(selves[0]["row"], 1)        # nearest to ny=0.0
+        # the self row carries a race-dropdown act coord inside the race column band.
+        self.assertGreater(selves[0]["nx"], 0.25)
+        self.assertLess(selves[0]["nx"], 0.45)
+        # every row shares the same dropdown column mid (uniform nx).
+        self.assertTrue(all(s["nx"] == selves[0]["nx"] for s in lobby["slots"]))
+
+    def test_no_anchor_no_human_no_self(self) -> None:
+        # no dropdown anchor + a blank frame (no human race band) -> no self row.
+        self._extra = {}
+        lobby = self.cpl.read_state(self._blank(), (640, 480))["lobby"]
+        self.assertIsNotNone(lobby)
+        assert lobby is not None
+        self.assertTrue(all(not s["is_self"] for s in lobby["slots"]))
 
 
 if __name__ == "__main__":
