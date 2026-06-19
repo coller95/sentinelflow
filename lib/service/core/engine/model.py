@@ -160,6 +160,15 @@ class GameState(TypedDict):
     card: list[Slot]         # the 12 command-card cells (empty list off in_game)
     lobby: LobbyState | None  # the lobby sub-model on a lobby screen, else None
     minimap: MinimapState | None  # the minimap sub-model in_game, else None
+    # ---- in_game-only routine-sensing fields (None off in_game) ----
+    # The player gold amount. None == UNKNOWN/unread: an exact integer read needs
+    # digit-OCR (not yet built — phase 2), so it stays None for now. A routine rule
+    # that gates on gold treats None as "can't tell" and must not fire on it.
+    gold: int | None
+    # The hero is in STOP/idle mode — derived in the coupler from a command-card
+    # "Stop" cell being lit. None off in_game / until calibrated (so a routine rule
+    # keying on idleness only fires once the coupler actually reads it).
+    stop_idle: bool | None
 
 
 class Decision(TypedDict):

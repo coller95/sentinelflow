@@ -54,7 +54,8 @@ def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = 
         # actually emit a retreat (the policy's camera-drift gate).
         mm = {"enemy_strength": 0.2 if enemy_near_base else 0.0, "own_strength": 0.1,
               "camera": (0.1, 0.9), "enemy_near_base": enemy_near_base}
-    return {"tag": tag, "selection": sel, "card": card, "lobby": None, "minimap": mm}
+    return {"tag": tag, "selection": sel, "card": card, "lobby": None, "minimap": mm,
+            "gold": None, "stop_idle": None}
 
 
 class FakeTwinSource:

@@ -59,7 +59,8 @@ class TestSlotSchema(unittest.TestCase):
         sel: Selection = {"present": True, "is_hero": None, "name": None,
                           "hp_frac": None, "mana_frac": None}
         st: GameState = {"tag": "in_game", "selection": sel, "card": card,
-                         "lobby": None, "minimap": None}
+                         "lobby": None, "minimap": None,
+                         "gold": None, "stop_idle": None}
         self.assertEqual(len(st["card"]), 12)
 
 

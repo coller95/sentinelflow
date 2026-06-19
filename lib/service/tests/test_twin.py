@@ -54,7 +54,7 @@ def _state(tag: str = "in_game", sel: Selection | None = None,
            card: list[Slot] | None = None) -> GameState:
     return {"tag": tag, "selection": sel or _sel(),
             "card": card if card is not None else _card(), "lobby": None,
-            "minimap": None}
+            "minimap": None, "gold": None, "stop_idle": None}
 
 
 def _kinds(events: list[Event]) -> list[str]:

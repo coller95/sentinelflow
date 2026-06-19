@@ -63,7 +63,7 @@ def _state(tag: str = "in_game", *, present: bool = True,
         mm = {"enemy_strength": 0.2 if flag else 0.0, "own_strength": 0.1,
               "camera": camera, "enemy_near_base": flag}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None,
-            "minimap": mm}
+            "minimap": mm, "gold": None, "stop_idle": None}
 
 
 class TestPolicyDecide(unittest.TestCase):

@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""routine.py — the in-game ROUTINE orchestrator (app-agnostic rule engine).
+
+A behaviour (core.engine.behaviour) walks ONE named flow to completion; the actor
+(core.engine.actor) re-decides reactively every cycle. The ROUTINE sits ABOVE both:
+it is the in-game PLAY itself, expressed as a PRIORITIZED LIST OF RULES over the
+digital twin (core.engine.model.GameState). Each rule reads "when CONDITION (over
+the twin), do ACTION, optionally ONCE". Priority IS list order: each cycle the
+orchestrator reads a FRESH twin and dispatches the FIRST fireable rule.
+
+Two action KINDS unify the layers below:
+  - "flow"  — run a multi-step named behaviour to completion (pick a hero, share
+              units, walk to a lane). Dispatched via the injected `run_flow`
+              (typically wrapping run_behaviour). A flow rule may carry a
+              `once_key`: marked done after a SUCCESSFUL run so it never re-fires.
+  - "react" — delegate ONE cycle to the reactive policy (policy.decide + enact —
+              retreat, cast). Dispatched via the injected `enact_react`; it owns
+              its own re-decision, so a react rule is never "once".
+
+One-time / repeat / trigger are NOT separate concepts — they are just different
+`when` predicates (+ the once-flag memory): a one-time rule guards on
+`not memory.get(key)`, a trigger gates on a live twin condition, a repeat rule
+simply has no once_key.
+
+DEVICELESS: the orchestrator owns no device, no app knowledge, no I/O. Everything
+that touches the world is injected as a callable (read_twin / run_flow /
+enact_react). select_rule is PURE (twin + rules + memory -> the chosen rule),
+trivially testable with hand-built GameState literals. core/ never imports apps/.
+"""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from typing import Literal
+
+from core.engine.model import GameState
+
+# A rule's `when` predicate: PURE over the live twin + the one-time done-flags. The
+# app supplies the closure (it owns what a twin field means); the engine only calls
+# it. Returns True == this rule wants to fire THIS cycle.
+RoutineMemory = dict[str, bool]
+When = Callable[[GameState, RoutineMemory], bool]
+
+RuleKind = Literal["flow", "react"]
+
+
+@dataclass
+class Rule:
+    """One routine rule: "when CONDITION, do ACTION, optionally ONCE".
+
+    name      — a legible id (for logs / the dispatch trace).
+    kind      — "flow" (run a named behaviour to completion) or "react" (delegate
+                one cycle to the reactive policy).
+    when      — the PURE predicate over (twin, memory); True == fire this cycle.
+                The app owns the closure (twin-field semantics live in the coupler).
+    flow      — the (behaviour_name, goal) pair to run when kind == "flow"; None for
+                a react rule (the policy picks the act, not a named flow).
+    once_key  — when set, this rule is SPENT once memory[once_key] is True (select
+                skips it), and is MARKED done (memory[once_key]=True) after a
+                SUCCESSFUL flow run. None == repeatable every cycle it fires.
+    """
+    name: str
+    kind: RuleKind
+    when: When
+    flow: tuple[str, str] | None = None
+    once_key: str | None = None
+
+
+def select_rule(twin: GameState, rules: list[Rule],
+                memory: RoutineMemory) -> Rule | None:
+    """PURE: the FIRST fireable rule given the live twin + the done-flags, else None.
+
+    Walk `rules` in priority order (list order = priority). A rule is fireable when:
+      * it is NOT already spent — a once_key rule with memory[once_key] True is
+        skipped, and
+      * its when(twin, memory) predicate returns True.
+    Return the first such rule; None if nothing fires. No device, no app, no I/O —
+    the orchestrator (or a test) decides what to DO with the chosen rule."""
+    for rule in rules:
+        if rule.once_key is not None and memory.get(rule.once_key):
+            continue
+        if rule.when(twin, memory):
+            return rule
+    return None
+
+
+# ---- the injected I/O ports (deviceless core) -------------------------------
+# read_twin    — capture+read_state -> a FRESH GameState (one short device job at
+#                the service layer; a scripted value in tests).
+# run_flow     — run a named sub-behaviour (name, goal) to COMPLETION; returns
+#                success (typically wraps run_behaviour + an Outcome["ok"] read).
+# enact_react  — delegate ONE policy cycle (policy.decide + the app's enact) for the
+#                given twin; no return (the policy owns its own re-decision).
+ReadTwin = Callable[[], Awaitable[GameState]]
+RunFlow = Callable[[str, str], Awaitable[bool]]
+EnactReact = Callable[[GameState], Awaitable[None]]
+Settle = Callable[[float], Awaitable[None]]
+
+# Tags that END the routine (game over / left the game): the loop returns. The app
+# passes its own (e.g. {"defeat","main_menu","lan"}).
+STOP_TAGS = frozenset({"defeat", "main_menu", "lan"})
+# Transient tags: settle + re-read, never dispatch a rule on them.
+WAIT_TAGS = frozenset({"loading", "unknown"})
+MAX_CYCLES = 1000          # default loop cap (a maintain-the-play loop)
+
+
+@dataclass
+class RoutineOutcome:
+    """The structured result of a run_routine loop: WHY it ended + how many cycles
+    it ran. `ended_reason` is one of "stopped" (hit a stop_tag), "max_cycles"
+    (hit the cap), plus the tag that stopped it (or the last seen)."""
+    ended_reason: str
+    cycles: int
+    tag: str
+    fired: list[str] = field(default_factory=lambda: [])   # the dispatched rule names, in order
+
+
+async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
+                      enact_react: EnactReact, rules: list[Rule], memory: RoutineMemory,
+                      *, settle: Settle, idle_settle: float = 2.0,
+                      wait_settle: float = 1.0, max_cycles: int = MAX_CYCLES,
+                      stop_tags: frozenset[str] = STOP_TAGS,
+                      wait_tags: frozenset[str] = WAIT_TAGS) -> RoutineOutcome:
+    """Drive the routine: each cycle read a FRESH twin, dispatch the top fireable
+    rule, update the one-time memory; until a stop_tag ends it or the cap is hit.
+
+    Per cycle:
+      twin = await read_twin()
+      * twin.tag in stop_tags -> the game ended / we left it -> RETURN ("stopped").
+      * twin.tag in wait_tags -> transient (loading/unknown) -> settle + re-read,
+        no dispatch.
+      * select_rule(twin, rules, memory):
+          - None             -> nothing fires -> idle settle + re-read.
+          - kind == "flow"   -> ok = await run_flow(*rule.flow); if ok AND
+                                rule.once_key -> memory[once_key] = True (spent).
+          - kind == "react"  -> await enact_react(twin) (one policy cycle).
+
+    Bounded by max_cycles (hitting it returns "max_cycles" — the normal end of a
+    maintain loop, not a failure). Only the injected callables touch the world; the
+    loop itself is pure control flow."""
+    fired: list[str] = []
+    tag = ""
+    for cycle in range(1, max_cycles + 1):
+        twin = await read_twin()
+        tag = twin["tag"]
+        if tag in stop_tags:
+            return RoutineOutcome("stopped", cycle, tag, fired)
+        if tag in wait_tags:
+            await settle(wait_settle)
+            continue
+
+        rule = select_rule(twin, rules, memory)
+        if rule is None:
+            await settle(idle_settle)
+            continue
+
+        fired.append(rule.name)
+        if rule.kind == "flow" and rule.flow is not None:
+            ok = await run_flow(rule.flow[0], rule.flow[1])
+            if ok and rule.once_key is not None:
+                memory[rule.once_key] = True
+        else:
+            await enact_react(twin)
+    return RoutineOutcome("max_cycles", max_cycles, tag, fired)

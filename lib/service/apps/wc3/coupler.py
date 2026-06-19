@@ -318,15 +318,19 @@ class WC3Coupler:
 
         if tag == "in_game":
             card, selection = self._read_in_game(frame, found)
+            # gold/stop_idle are in_game-only but stay None until their CV reads
+            # land (gold needs digit-OCR; stop_idle needs the Stop-cell calibration).
             return {"tag": tag, "selection": selection, "card": card,
-                    "lobby": None, "minimap": self._read_minimap(frame)}
+                    "lobby": None, "minimap": self._read_minimap(frame),
+                    "gold": None, "stop_idle": None}
         if tag == "lobby" or self._on_lobby(found):
             # lobby SCREEN: host `lobby` tag (btn_start_game) OR the lobby anchor
             # (the joiner, whose tag reads `unknown` — no Start button).
             return {"tag": tag, "selection": _empty_selection(), "card": [],
-                    "lobby": self._read_lobby(frame, found), "minimap": None}
+                    "lobby": self._read_lobby(frame, found), "minimap": None,
+                    "gold": None, "stop_idle": None}
         return {"tag": tag, "selection": _empty_selection(), "card": [],
-                "lobby": None, "minimap": None}
+                "lobby": None, "minimap": None, "gold": None, "stop_idle": None}
 
     def _read_in_game(self, frame: str, found: Found
                       ) -> tuple[list[Slot], Selection]:
