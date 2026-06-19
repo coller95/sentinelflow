@@ -22,7 +22,7 @@ from core.device.sway import WindowMatch
 from core.engine import detect
 from core.engine.affordance import Situation, read_options
 from core.engine.behaviour import GuardFn, Planner
-from core.engine.detect import Anchors, Found
+from core.engine.detect import ACTION_THRESHOLD, Anchors, Found
 from core.engine.model import GameState, Selection, Slot
 from core.engine.perceive import Observation, TemplatePerceiver
 
@@ -38,17 +38,57 @@ from apps.wc3.intents import (
 from apps.wc3.rules import CANON, PHASE_RULES, WINDOW
 
 # Command-card cell brightness floors for the GameState twin (mean grayscale of a
-# cell box). TUNE LIVE — placeholder rough defaults: an empty cell reads near the
-# dark card background; an occupied icon is brighter; a READY icon is brighter
-# still than one dimmed by cooldown. Env-overridable so the live-capture agent can
-# set the measured values without a code change.
-EMPTY_FLOOR: float = float(os.environ.get("SF_CARD_EMPTY_FLOOR", "30.0"))
-READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "60.0"))
+# cell box). MEASURED LIVE (capture agent, in_game, hero selected): empty row3
+# cells read 6.3-20.4; occupied row1 cells 47.9-72.5; a borderline occupied cell
+# (row2col2=32.7, neighbour-icon bleed) sits just above the empty floor. So
+# EMPTY_FLOOR=25 (above the brightest empty), READY_FLOOR=40 (above the dimmest
+# clearly-occupied). Env-overridable for re-tuning without a code change.
+EMPTY_FLOOR: float = float(os.environ.get("SF_CARD_EMPTY_FLOOR", "25.0"))
+READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "40.0"))
 
 # Half-extent of a card cell box, NORMALIZED, around the cell centre. Rough — the
 # brightness read just needs to sit inside one icon, not span its neighbours.
 _CELL_HALF_W: float = 0.025
 _CELL_HALF_H: float = 0.035
+
+# Anchor that proves a HERO is the current selection (the bottom stats panel's
+# "Intelligence:" stat label — only a hero unit shows the attribute stat block).
+# Present (>= ACTION_THRESHOLD) in `found` -> selection.is_hero = True; it also
+# gates the HP/mana reads (no hero selected -> no stat bars to read).
+_HERO_ANCHOR: str = "hero_selected"
+
+# HP / mana readers (MEASURED LIVE — WC3 1.26a has NO graphical bars; the portrait
+# panel shows coloured TEXT "198/198" (green) / "448/448" (cream-white). We count
+# the glyph-colour pixel density in the text box and rescale by the full-value
+# baseline so a full bar reads ~1.0. Regions/colours/baselines are env-overridable.
+def _region_env(var: str, default: tuple[float, float, float, float]
+                ) -> tuple[float, float, float, float]:
+    raw = os.environ.get(var)
+    if not raw:
+        return default
+    p = tuple(float(x) for x in raw.split(","))
+    if len(p) != 4:
+        raise SystemExit(f"!! {var} must be nx0,ny0,nx1,ny1")
+    return (p[0], p[1], p[2], p[3])
+
+
+def _color_env(var: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
+    raw = os.environ.get(var)
+    if not raw:
+        return default
+    p = tuple(int(x) for x in raw.split(","))
+    if len(p) != 3:
+        raise SystemExit(f"!! {var} must be b,g,r")
+    return (p[0], p[1], p[2])
+
+
+_HP_REGION = _region_env("SF_HP_REGION", (0.275, 0.9437, 0.3625, 0.9708))
+_MANA_REGION = _region_env("SF_MANA_REGION", (0.275, 0.9792, 0.3625, 0.9958))
+_HP_COLOR_BGR = _color_env("SF_HP_COLOR", (0, 162, 0))            # pure-green glyphs
+_MANA_COLOR_BGR = _color_env("SF_MANA_COLOR", (241, 208, 187))    # cream-white glyphs
+# Glyph-density at the FULL value (text, not a fill bar — peaks well below 1.0).
+_HP_FULL_BASELINE = float(os.environ.get("SF_HP_FULL_BASELINE", "0.135"))
+_MANA_FULL_BASELINE = float(os.environ.get("SF_MANA_FULL_BASELINE", "0.147"))
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -129,16 +169,24 @@ class WC3Coupler:
         return tag, score, found
 
     def read_state(self, frame: str, screen: tuple[int, int]) -> GameState:
-        """One frame -> the GameState twin (phase 1a, cheap CV only).
+        """One frame -> the GameState twin (phase 1b, cheap CV only).
 
         tag reuses the phase derivation (find_anchors + derive_phase, as phase()).
         card: each command-card cell (col 1..4, row 1..3) becomes a Slot — a small
         NORMALIZED box around the cell centre (heroes.card_cell), its mean
         brightness (detect.region_mean) deciding occupied (> EMPTY_FLOOR) and ready
-        (occupied and > READY_FLOOR). selection.present = any cell occupied; the
-        capture-dependent fields (is_hero/name/hp_frac/mana_frac) stay None until
-        phase 2 — never faked. `screen` is unused here (cheap CV is res-independent
-        via normalized boxes) but kept for the read_state contract / phase 2."""
+        (occupied and > READY_FLOOR). selection.present = any cell occupied.
+
+        Phase-1b fills the formerly-None fields from CHEAP CV:
+          - is_hero: True iff the hero_selected anchor is present (>= ACTION_THRESHOLD)
+            in this frame's found-anchors, else False (the stats panel only shows
+            for a hero unit).
+          - hp_frac/mana_frac: the coloured-glyph density of the portrait HP/mana
+            TEXT boxes (detect.region_color_ratio), rescaled by the measured full
+            baseline -> ~1.0 at full. Only read when a hero IS selected (no hero ->
+            no stat text -> stays None, honest). name stays None (needs OCR/VLM).
+        `screen` is unused (cheap CV is res-independent via normalized boxes) but
+        kept for the read_state contract / phase 2."""
         _ = screen
         found = detect.find_anchors(frame, self._anchors, canon=CANON)
         tag, _score = detect.derive_phase(found, PHASE_RULES)
@@ -153,9 +201,19 @@ class WC3Coupler:
                 card.append({"col": col, "row": row, "brightness": b,
                              "occupied": occupied,
                              "ready": occupied and b > READY_FLOOR})
+        hero = found.get(_HERO_ANCHOR)
+        is_hero = hero is not None and hero["score"] >= ACTION_THRESHOLD
+        # HP/mana text only exists when a hero is selected -> None otherwise (honest).
+        hp_frac = (detect.region_color_ratio(frame, _HP_REGION, _HP_COLOR_BGR,
+                                             full_baseline=_HP_FULL_BASELINE)
+                   if is_hero else None)
+        mana_frac = (detect.region_color_ratio(frame, _MANA_REGION, _MANA_COLOR_BGR,
+                                               full_baseline=_MANA_FULL_BASELINE)
+                     if is_hero else None)
         selection: Selection = {
             "present": any(s["occupied"] for s in card),
-            "is_hero": None, "name": None, "hp_frac": None, "mana_frac": None}
+            "is_hero": is_hero, "name": None,
+            "hp_frac": hp_frac, "mana_frac": mana_frac}
         return {"tag": tag, "selection": selection, "card": card}
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:

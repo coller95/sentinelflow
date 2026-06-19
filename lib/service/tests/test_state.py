@@ -26,6 +26,7 @@ if _SVC not in sys.path:
 
 from apps.wc3 import heroes  # noqa: E402
 from apps.wc3.coupler import EMPTY_FLOOR, READY_FLOOR, WC3Coupler  # noqa: E402
+from core.engine import detect  # noqa: E402
 
 W, H = 640, 480
 SCREEN = (W, H)
@@ -79,8 +80,9 @@ class TestReadState(unittest.TestCase):
         self.addCleanup(os.remove, path)
         st = self.cpl.read_state(path, SCREEN)
         self.assertTrue(st["selection"]["present"])
-        # phase-2 fields stay honestly UNKNOWN.
-        self.assertIsNone(st["selection"]["is_hero"])
+        # no hero_selected anchor on a synthetic frame -> not a hero, and the
+        # hero-gated HP/mana reads stay honestly UNKNOWN (None). name needs OCR.
+        self.assertFalse(st["selection"]["is_hero"])
         self.assertIsNone(st["selection"]["name"])
         self.assertIsNone(st["selection"]["hp_frac"])
         self.assertIsNone(st["selection"]["mana_frac"])
@@ -91,6 +93,58 @@ class TestReadState(unittest.TestCase):
         st = self.cpl.read_state(path, SCREEN)
         self.assertFalse(st["selection"]["present"])
         self.assertTrue(all(not s["occupied"] for s in st["card"]))
+
+
+class TestColorRatio(unittest.TestCase):
+    """detect.region_color_ratio: the bar/glyph-density reader. A region half-filled
+    with the target colour reads ~0.5 of the full-fill baseline; off-colour reads 0."""
+
+    def _frame(self, fill_fraction: float, color_bgr: tuple[int, int, int]) -> str:
+        # A 100px-wide band; paint the left `fill_fraction` of columns the colour.
+        frame = np.zeros((H, W, 3), dtype=np.uint8)
+        x0, x1, y0, y1 = 100, 200, 100, 140
+        cut = x0 + round((x1 - x0) * fill_fraction)
+        frame[y0:y1, x0:cut] = color_bgr
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        return path
+
+    def test_half_filled_reads_half(self) -> None:
+        region = (100 / W, 100 / H, 200 / W, 140 / H)
+        color = (0, 162, 0)
+        # baseline 1.0: a fully-painted region reads 1.0; half-painted reads ~0.5.
+        full = self._frame(1.0, color)
+        self.addCleanup(os.remove, full)
+        self.assertAlmostEqual(
+            detect.region_color_ratio(full, region, color, full_baseline=1.0),
+            1.0, places=2)
+        half = self._frame(0.5, color)
+        self.addCleanup(os.remove, half)
+        self.assertAlmostEqual(
+            detect.region_color_ratio(half, region, color, full_baseline=1.0),
+            0.5, places=2)
+
+    def test_baseline_rescales_to_one_at_full(self) -> None:
+        # text-glyph case: full value only fills `baseline` density; passing that
+        # baseline rescales the full reading back to ~1.0 (clamped).
+        region = (100 / W, 100 / H, 200 / W, 140 / H)
+        color = (0, 162, 0)
+        f = self._frame(0.135, color)                   # 13.5% glyph density at full
+        self.addCleanup(os.remove, f)
+        self.assertAlmostEqual(
+            detect.region_color_ratio(f, region, color, full_baseline=0.135),
+            1.0, places=2)
+
+    def test_off_colour_reads_zero(self) -> None:
+        region = (100 / W, 100 / H, 200 / W, 140 / H)
+        f = self._frame(1.0, (0, 0, 255))               # red fill
+        self.addCleanup(os.remove, f)
+        # looking for green within tol -> nothing matches.
+        self.assertEqual(
+            detect.region_color_ratio(f, region, (0, 162, 0), tol=40,
+                                      full_baseline=1.0),
+            0.0)
 
 
 if __name__ == "__main__":

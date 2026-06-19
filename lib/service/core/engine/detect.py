@@ -121,6 +121,50 @@ def region_mean(frame_path: str, region: tuple[float, float, float, float]) -> f
     return round(float(gray.mean()), 4)
 
 
+def region_color_ratio(frame_path: str, region: tuple[float, float, float, float],
+                       color_bgr: tuple[int, int, int], *,
+                       tol: int = 60,
+                       full_baseline: float = 1.0) -> float:
+    """Fraction of pixels in a NORMALIZED [0,1] region matching `color_bgr`.
+
+    A generic, app-agnostic state SENSOR for "how full is this thing" where the
+    fill is a distinctive colour (a coloured bar, or — as in WC3 1.26a — coloured
+    TEXT whose glyph density tracks the value). We crop the normalized region,
+    count pixels within `tol` (per-channel, Chebyshev) of `color_bgr`, and divide
+    by the region's pixel count. `full_baseline` rescales that raw density to a
+    [0,1] fraction (the matched-pixel density at the FULL value — for glyph text it
+    is well below 1.0, so the caller passes the measured full baseline to normalize
+    the reading to ~1.0 at full). Result clamped to [0,1].
+
+    Res-independent (normalized region). Raises SystemExit on a frame-load failure
+    (consistent with find_anchors)."""
+    frame = cv2.imread(frame_path)
+    if frame is None:
+        raise SystemExit(f"!! cannot read frame {frame_path}")
+    h = int(frame.shape[0])
+    w = int(frame.shape[1])
+    nx0, ny0, nx1, ny1 = region
+    x0 = max(0, min(w, round(nx0 * w)))
+    x1 = max(0, min(w, round(nx1 * w)))
+    y0 = max(0, min(h, round(ny0 * h)))
+    y1 = max(0, min(h, round(ny1 * h)))
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    crop = frame[y0:y1, x0:x1].astype("int32")
+    b, g, r = color_bgr
+    matched = (
+        (abs(crop[:, :, 0] - b) <= tol)
+        & (abs(crop[:, :, 1] - g) <= tol)
+        & (abs(crop[:, :, 2] - r) <= tol)
+    )
+    total = int(crop.shape[0]) * int(crop.shape[1])
+    if total == 0:
+        return 0.0
+    density = float(matched.sum()) / float(total)
+    base = full_baseline if full_baseline > 0 else 1.0
+    return round(max(0.0, min(1.0, density / base)), 4)
+
+
 def derive_phase(found: Found, rules: list[tuple[str, list[str]]]) -> tuple[str, float]:
     """First phase in `rules` whose listed anchors are ALL present wins. `rules`
     is ordered: the more specific screen first when anchors overlap (the app
