@@ -100,7 +100,8 @@ class Event(TypedDict):
     """One cross-frame delta the snapshot alone can't express (derived by
     diff_events from prev->cur). `kind` is a small vocabulary
     (phase_change/selection_changed/hp_dropped/hp_recovered/mana_spent/
-    ability_used/ability_ready/defeat); `detail` is a human-legible specifics."""
+    ability_used/ability_ready/enemy_appeared/defeat); `detail` is human-legible
+    specifics."""
     kind: str
     detail: str
 
@@ -165,6 +166,17 @@ def diff_events(prev: GameState | None, cur: GameState) -> list[Event]:
     pmp, cmp = ps["mana_frac"], cs["mana_frac"]
     if pmp is not None and cmp is not None and pmp - cmp > MANA_DROP:
         events.append({"kind": "mana_spent", "detail": f"{pmp:.2f} -> {cmp:.2f} (cast)"})
+
+    # Minimap threat edge: enemy_near_base rising into True (from False/None/no
+    # minimap) -> enemy_appeared. Gated on both minimap blocks present (both in_game,
+    # already implied by the non-empty-card guard above) so menu/lobby never fires it.
+    pmm, cmm = prev["minimap"], cur["minimap"]
+    if (pmm is not None and cmm is not None
+            and cmm["enemy_near_base"] is True
+            and pmm["enemy_near_base"] is not True):
+        events.append({"kind": "enemy_appeared",
+                       "detail": f"enemy_strength {pmm['enemy_strength']:.3f} -> "
+                                 f"{cmm['enemy_strength']:.3f} (near base)"})
 
     prev_slots = {(s["col"], s["row"]): s for s in prev["card"]}
     for s in cur["card"]:

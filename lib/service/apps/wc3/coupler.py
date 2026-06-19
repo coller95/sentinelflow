@@ -143,27 +143,33 @@ _MANA_COLOR_BGR = _color_env("SF_MANA_COLOR", (241, 208, 187))    # cream-white 
 _HP_FULL_BASELINE = float(os.environ.get("SF_HP_FULL_BASELINE", "0.135"))
 _MANA_FULL_BASELINE = float(os.environ.get("SF_MANA_FULL_BASELINE", "0.147"))
 
-# ---- minimap sub-model geometry + colours (PLACEHOLDERS — TUNE-LIVE) ---------
-# The minimap is the bottom-left HUD region (~native x0-140 y350-480). Read with
-# cheap CV only: enemy/own colour density + the white viewport box centroid. The
-# region + colours below are PLACEHOLDERS chosen to give plausible numbers so the
-# gate is green NOW; a sibling agent measures the real region/colours live and
-# these are env-overridable (no code change to re-tune). DO NOT depend on the
-# placeholder values being exact — only the SHAPE of the output matters here.
+# ---- minimap sub-model geometry + colours (MEASURED LIVE @ 640x480) ----------
+# The minimap is the bottom-left HUD region. Read with cheap CV only: enemy/own
+# colour density + the white viewport-box centroid. Region + colours below were
+# MEASURED LIVE off /dev/shm/sentinelflow/ingame_ref.png AND a fresh sf1 frame
+# (capture agent; both read identically). The TIGHT content box (px 8-120, 378-461
+# at 640x480) EXCLUDES the dark HUD strip (x<8) and the right panel border (x>=120),
+# so the yellow-green outer PANEL border [225,255,0] and the dark HUD frame don't
+# pollute the colour densities. All env-overridable (re-tune without a code change).
 #
-# TUNE-LIVE: _MINIMAP_REGION (nx0,ny0,nx1,ny1) — the minimap's normalized box.
-_MINIMAP_REGION = _region_env("SF_MINIMAP_REGION", (0.0, 0.73, 0.22, 1.0))
-# TUNE-LIVE: enemy/own team blip colours (BGR) + match tolerance. Defaults: enemy
-# = WC3 red (player 1), own = blue (player 2). Replace with the measured colours.
-_ENEMY_COLOR_BGR = _color_env("SF_MINIMAP_ENEMY_COLOR", (40, 40, 220))   # red blips
-_OWN_COLOR_BGR = _color_env("SF_MINIMAP_OWN_COLOR", (220, 80, 40))       # blue blips
-# TUNE-LIVE: per-channel colour tolerance for the blip match (Chebyshev).
-_MINIMAP_COLOR_TOL = int(os.environ.get("SF_MINIMAP_COLOR_TOL", "60"))
-# TUNE-LIVE: grayscale floor a pixel must exceed to count as the white viewport box.
-_MINIMAP_CAMERA_WHITE = int(os.environ.get("SF_MINIMAP_CAMERA_WHITE", "200"))
-# TUNE-LIVE: enemy_strength above this within the minimap -> enemy_near_base True.
-# Placeholder threshold; None when no enemy signal at all (honestly unknown).
-_MINIMAP_THREAT = float(os.environ.get("SF_MINIMAP_THREAT", "0.02"))
+# _MINIMAP_REGION (nx0,ny0,nx1,ny1) — the minimap content box (px 8,378 -> 120,461).
+_MINIMAP_REGION = _region_env("SF_MINIMAP_REGION", (0.0125, 0.7875, 0.1875, 0.9604))
+# Enemy blips = pure RED [0,0,255] BGR (player-1, very stable across frames). Own
+# (Forces of Light) blips = dark indigo-blue [0,20,112] BGR (sparser). MEASURED.
+_ENEMY_COLOR_BGR = _color_env("SF_MINIMAP_ENEMY_COLOR", (0, 0, 255))     # pure-red blips
+_OWN_COLOR_BGR = _color_env("SF_MINIMAP_OWN_COLOR", (0, 20, 112))        # dark-indigo blips
+# Per-channel colour tolerance (Chebyshev). 40 reproduced the measured enemy
+# density (0.1026 on ref) exactly while excluding the dark-blue [58,0,0] terrain.
+_MINIMAP_COLOR_TOL = int(os.environ.get("SF_MINIMAP_COLOR_TOL", "40"))
+# The white viewport box is PURE WHITE [255,255,255] — isolated via HSV (V high,
+# S low) so the saturated yellow-green panel border (HSV S=255) never counts. These
+# are the HSV value floor / saturation ceiling for a "pure white" pixel.
+_MINIMAP_WHITE_V = int(os.environ.get("SF_MINIMAP_WHITE_V", "220"))
+_MINIMAP_WHITE_S = int(os.environ.get("SF_MINIMAP_WHITE_S", "30"))
+# enemy_strength above this within the minimap -> enemy_near_base True. The
+# measured near-base sample read enemy_strength ~0.10; threshold = half of that
+# (0.05), per the capture note. None when no enemy signal at all (honestly unknown).
+_MINIMAP_THREAT = float(os.environ.get("SF_MINIMAP_ENEMY_NEAR", "0.05"))
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -327,8 +333,7 @@ class WC3Coupler:
         enemy_near_base: derived threat flag — True/False once there is ANY enemy
         signal (enemy_strength compared to _MINIMAP_THREAT), else None (unknown).
 
-        All geometry/colours are PLACEHOLDERS (TUNE-LIVE) — this runs and yields
-        plausible numbers with no live tuning so the gate stays green."""
+        Geometry/colours are MEASURED LIVE @ 640x480 (env-overridable to re-tune)."""
         enemy_strength = detect.region_color_ratio(
             frame, _MINIMAP_REGION, _ENEMY_COLOR_BGR,
             tol=_MINIMAP_COLOR_TOL, full_baseline=1.0)
@@ -344,10 +349,12 @@ class WC3Coupler:
     def _minimap_camera(self, frame: str) -> tuple[float, float] | None:
         """The white viewport-box centre, NORMALIZED 0..1 WITHIN the minimap region.
 
-        Crop the minimap region, grayscale-threshold on _MINIMAP_CAMERA_WHITE, and
-        take the centroid of the white pixels (the box outline). None when nothing
-        crosses the threshold (no box visible). Cheap CV, no OCR. The frame-load /
-        empty-crop failure modes mirror detect.region_mean."""
+        Crop the minimap region, isolate PURE-WHITE pixels in HSV (value high, sat
+        low — the box outline; the saturated yellow-green panel border is excluded),
+        and take their centroid. None when no white pixels found (no box visible).
+        Cheap CV, no OCR. The frame-load / empty-crop failure modes mirror
+        detect.region_mean. MEASURED: ~25 pure-white pixels form a partial rectangle
+        near the bottom of the minimap (camera viewport)."""
         img = cv2.imread(frame)
         if img is None:
             return None
@@ -360,8 +367,10 @@ class WC3Coupler:
         y1 = max(0, min(h, round(ny1 * h)))
         if x1 <= x0 or y1 <= y0:
             return None
-        gray = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
-        ys, xs = np.where(gray >= _MINIMAP_CAMERA_WHITE)
+        hsv = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2HSV)
+        val = hsv[:, :, 2]
+        sat = hsv[:, :, 1]
+        ys, xs = np.where((val >= _MINIMAP_WHITE_V) & (sat <= _MINIMAP_WHITE_S))
         if xs.size == 0:
             return None
         cw = float(x1 - x0)
