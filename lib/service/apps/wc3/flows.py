@@ -229,8 +229,9 @@ def make_learn_skill(spec: str) -> tuple[ScriptPlanner, str]:
 
 def make_upskill(hero: str) -> tuple[ScriptPlanner, str]:
     """Spend skill points for `hero` (in-game): select the hero (F1), open the skill
-    menu (heroes.OPEN_SKILLS_KEY), press each skill hotkey in heroes.SKILLS learn
-    order (top-priority first; pressing a maxed/locked skill is a harmless no-op so
+    menu (heroes.OPEN_SKILLS_KEY), press each skill hotkey in the hero's learn order
+    (heroes.skill_order, from HEROES[hero]["skills"]; top-priority first; pressing a
+    maxed/locked skill is a harmless no-op so
     one fixed sequence covers every level), close with Esc. All KEYS (force_key) —
     no coords, so it's robust to camera/res. One uninterrupted script."""
     keys = heroes.skill_order(hero)
