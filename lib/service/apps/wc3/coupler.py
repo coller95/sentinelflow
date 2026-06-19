@@ -310,9 +310,13 @@ class WC3Coupler:
                        cx + _CELL_HALF_W, cy + _CELL_HALF_H)
                 b = detect.region_mean(frame, box)
                 occupied = b > EMPTY_FLOOR
-                card.append({"col": col, "row": row, "brightness": b,
-                             "occupied": occupied,
-                             "ready": occupied and b > READY_FLOOR})
+                # CHEAP pass: the fixed HUD click coord + status, every frame. The
+                # RICH fields (hotkey/tooltip/identity) stay None until a later
+                # hover/discover pass fills them.
+                card.append({"col": col, "row": row, "nx": cx, "ny": cy,
+                             "brightness": b, "occupied": occupied,
+                             "ready": occupied and b > READY_FLOOR,
+                             "hotkey": None, "tooltip": None, "identity": None})
         hero = found.get(_HERO_ANCHOR)
         is_hero = hero is not None and hero["score"] >= ACTION_THRESHOLD
         # HP/mana text only exists when a hero is selected -> None otherwise (honest).

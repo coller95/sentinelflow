@@ -18,6 +18,7 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
+from apps.wc3.heroes import card_cell  # noqa: E402
 from core.engine.model import (  # noqa: E402
     HP_DROP,
     Event,
@@ -41,8 +42,11 @@ def _card(ready: dict[tuple[int, int], bool] | None = None) -> list[Slot]:
     for row in range(1, 4):
         for col in range(1, 5):
             r = ready.get((col, row), False)
-            out.append({"col": col, "row": row, "brightness": 100.0 if r else 0.0,
-                        "occupied": r, "ready": r})
+            nx, ny = card_cell(col, row)
+            out.append({"col": col, "row": row, "nx": nx, "ny": ny,
+                        "brightness": 100.0 if r else 0.0,
+                        "occupied": r, "ready": r,
+                        "hotkey": None, "tooltip": None, "identity": None})
     return out
 
 

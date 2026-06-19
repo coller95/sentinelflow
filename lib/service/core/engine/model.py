@@ -18,12 +18,69 @@ from typing import NotRequired, TypedDict
 
 
 class Slot(TypedDict):
-    """One command-card cell: its grid position, brightness, and cheap-CV state."""
-    col: int            # card cell column (1-based, left->right)
-    row: int            # card cell row (1-based, top->bottom)
-    brightness: float   # mean grayscale of the cell box (the cheap-CV signal)
-    occupied: bool      # an icon is present (brightness above the empty floor)
-    ready: bool         # occupied AND lit (above the ready floor — not dimmed/cooldown)
+    """One command-card cell — a cell of the 12-cell command card (the bottom-right
+    HUD, a FIXED screen position the whole game). The command card is the PRIMARY
+    in-game control surface: most in-game actions go through clicking a cell (or
+    pressing its hotkey). This Slot models one cell across TWO READ TIERS:
+
+      CHEAP (filled EVERY frame by the maintainer, ~1.5Hz coupler.read_state):
+        col, row    — the grid position.
+        nx, ny      — the FIXED HUD click coord of this cell (heroes.card_cell);
+                      ALWAYS filled (the cell never moves), so /cell can act on it.
+        brightness  — mean grayscale of the cell box (the cheap-CV signal).
+        occupied    — an icon is present (brightness above the empty floor).
+        ready       — occupied AND lit (above the ready floor — not dimmed/cooldown).
+
+      RICH (NOT read every frame — filled later by an on-demand hover/discover pass;
+      ALWAYS PRESENT but default None until that pass runs, so the twin JSON shape
+      is stable and every reader sees the keys):
+        hotkey      — the cell's command key. CUSTOM per ability in this map (NOT
+                      positional), so it is NOT derivable from col/row — only a
+                      hover/discover read can fill it. None = not yet read.
+        tooltip     — the cell's hover text. None = not yet read.
+        identity    — what ability/hero this cell is. None = not yet read.
+    """
+    col: int                # card cell column (1-based, left->right)
+    row: int                # card cell row (1-based, top->bottom)
+    nx: float               # the FIXED HUD click coord (normalized) — ALWAYS filled
+    ny: float               # the FIXED HUD click coord (normalized) — ALWAYS filled
+    brightness: float       # mean grayscale of the cell box (the cheap-CV signal)
+    occupied: bool          # an icon is present (brightness above the empty floor)
+    ready: bool             # occupied AND lit (above the ready floor — not dimmed/cooldown)
+    hotkey: str | None      # RICH: the cell's command key (CUSTOM, not positional); None until hover/discover
+    tooltip: str | None     # RICH: the cell's hover text; None until hover/discover
+    identity: str | None    # RICH: what ability/hero this cell is; None until hover/discover
+
+
+class CellAction(TypedDict):
+    """The PURE resolution of "act on card cell (col,row) via `via`" against a twin:
+    either a click at the cell's fixed HUD coord, or a key press of its hotkey.
+    `kind` == "click" -> use (nx,ny); kind == "key" -> use `key`. The service runs
+    whichever the resolver picked; the decision itself is deviceless + testable."""
+    kind: str                  # "click" | "key"
+    nx: float | None           # click coord (set when kind == "click")
+    ny: float | None           # click coord (set when kind == "click")
+    key: str | None            # hotkey to press (set when kind == "key")
+
+
+def resolve_cell(card: list[Slot], col: int, row: int,
+                 via: str) -> CellAction | None:
+    """PURE: given the maintained card + a (col,row,via), decide HOW to trigger the
+    cell. None == no such cell (caller -> 400/clear error). Otherwise:
+
+      via == "key" AND the slot has a hotkey -> press that hotkey.
+      else (via == "click", OR via == "key" but the hotkey is unknown/None) ->
+           click the slot's fixed HUD coord (nx,ny). The hotkey is CUSTOM per
+           ability + only filled by a later discover pass, so "key" gracefully
+           falls back to the always-present click coord until then.
+
+    No device, no app, no I/O — the service wraps this and runs the chosen op."""
+    slot = next((s for s in card if s["col"] == col and s["row"] == row), None)
+    if slot is None:
+        return None
+    if via == "key" and slot["hotkey"] is not None:
+        return {"kind": "key", "nx": None, "ny": None, "key": slot["hotkey"]}
+    return {"kind": "click", "nx": slot["nx"], "ny": slot["ny"], "key": None}
 
 
 class Selection(TypedDict):

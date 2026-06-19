@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""12-cell command-card model tests — the card is the PRIMARY in-game control
+surface (a FIXED HUD position). Covers the two-tier Slot schema, that read_state
+fills the cheap coords+status per frame (rich fields None), and the PURE
+act-on-cell resolution (resolve_cell: click-vs-key).
+
+All DEVICELESS: the Slot/resolve_cell tests are pure types/logic; read_state runs
+over a synthetic frame (reusing test_state's bright-cell harness style) with
+find_anchors patched to force in_game.
+
+    .venv/bin/python -m unittest discover -s lib/service/tests
+"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+
+import cv2
+import numpy as np
+
+# package root = lib/service (so `core.*` / `apps.*` resolve).
+_SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _SVC not in sys.path:
+    sys.path.insert(0, _SVC)
+
+from apps.wc3 import heroes  # noqa: E402
+from apps.wc3.coupler import WC3Coupler  # noqa: E402
+from apps.wc3.heroes import card_cell  # noqa: E402
+from core.engine import detect  # noqa: E402
+from core.engine.model import GameState, Selection, Slot, resolve_cell  # noqa: E402
+
+W, H = 640, 480
+SCREEN = (W, H)
+
+
+def _slot(col: int, row: int, *, hotkey: str | None = None) -> Slot:
+    """One full-schema Slot literal carrying the fixed HUD coord + rich fields."""
+    nx, ny = card_cell(col, row)
+    return {"col": col, "row": row, "nx": nx, "ny": ny, "brightness": 50.0,
+            "occupied": True, "ready": True, "hotkey": hotkey,
+            "tooltip": None, "identity": None}
+
+
+class TestSlotSchema(unittest.TestCase):
+    """(a) the full Slot schema: nx,ny filled + hotkey/tooltip/identity present
+    (None by default), and a GameState.card of 12 such cells."""
+
+    def test_slot_has_coord_and_rich_none(self) -> None:
+        s = _slot(2, 3)
+        self.assertEqual((s["nx"], s["ny"]), card_cell(2, 3))
+        self.assertIsNone(s["hotkey"])
+        self.assertIsNone(s["tooltip"])
+        self.assertIsNone(s["identity"])
+
+    def test_gamestate_card_holds_12(self) -> None:
+        card: list[Slot] = [_slot(c, r) for c in range(1, 5) for r in range(1, 4)]
+        sel: Selection = {"present": True, "is_hero": None, "name": None,
+                          "hp_frac": None, "mana_frac": None}
+        st: GameState = {"tag": "in_game", "selection": sel, "card": card,
+                         "lobby": None, "minimap": None}
+        self.assertEqual(len(st["card"]), 12)
+
+
+class TestReadStateFillsCoords(unittest.TestCase):
+    """(b) coupler.read_state fills each of the 12 Slots' nx,ny == card_cell(col,row)
+    and leaves the rich fields None (the cheap per-frame pass)."""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            return {"hud_menubar": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                    "nw": 0.05, "nh": 0.05}}
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _dark_frame(self) -> str:
+        frame = np.zeros((H, W, 3), dtype=np.uint8)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_each_cell_coord_and_rich_none(self) -> None:
+        st = self.cpl.read_state(self._dark_frame(), SCREEN)
+        self.assertEqual(len(st["card"]), 12)
+        for s in st["card"]:
+            self.assertEqual((s["nx"], s["ny"]),
+                             card_cell(s["col"], s["row"]),
+                             (s["col"], s["row"]))
+            self.assertIsNone(s["hotkey"])
+            self.assertIsNone(s["tooltip"])
+            self.assertIsNone(s["identity"])
+
+
+class TestResolveCell(unittest.TestCase):
+    """(c) the PURE /cell selection logic (resolve_cell): click uses the slot's
+    nx,ny; via=key uses the hotkey when present, else falls back to click; a
+    missing cell -> None (the service turns that into a 400)."""
+
+    def _card(self) -> list[Slot]:
+        # cell (2,3) has a known hotkey; the rest have None (undiscovered).
+        out: list[Slot] = []
+        for c in range(1, 5):
+            for r in range(1, 4):
+                hk = "q" if (c, r) == (2, 3) else None
+                out.append(_slot(c, r, hotkey=hk))
+        return out
+
+    def test_click_uses_slot_coord(self) -> None:
+        act = resolve_cell(self._card(), 1, 1, "click")
+        assert act is not None
+        self.assertEqual(act["kind"], "click")
+        self.assertEqual((act["nx"], act["ny"]), card_cell(1, 1))
+        self.assertIsNone(act["key"])
+
+    def test_key_uses_hotkey_when_present(self) -> None:
+        act = resolve_cell(self._card(), 2, 3, "key")
+        assert act is not None
+        self.assertEqual(act["kind"], "key")
+        self.assertEqual(act["key"], "q")
+
+    def test_key_falls_back_to_click_when_no_hotkey(self) -> None:
+        # cell (1,1) has hotkey None -> via=key degrades to a click of its coord.
+        act = resolve_cell(self._card(), 1, 1, "key")
+        assert act is not None
+        self.assertEqual(act["kind"], "click")
+        self.assertEqual((act["nx"], act["ny"]), card_cell(1, 1))
+
+    def test_missing_cell_returns_none(self) -> None:
+        self.assertIsNone(resolve_cell(self._card(), 9, 9, "click"))
+        self.assertIsNone(resolve_cell([], 1, 1, "click"))
+
+    def test_helper_coords_agree_with_heroes(self) -> None:
+        # the Slot coord wiring agrees with the heroes card-cell helper.
+        for c in range(1, 5):
+            for r in range(1, 4):
+                self.assertEqual((card_cell(c, r)),
+                                 heroes.card_cell(c, r))
+
+
+if __name__ == "__main__":
+    unittest.main()

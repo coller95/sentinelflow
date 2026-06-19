@@ -34,8 +34,10 @@ def _state(tag: str = "in_game", *, present: bool = True,
     card: list[Slot] = []
     for col in range(1, 5):
         for row in range(1, 4):
-            card.append({"col": col, "row": row, "brightness": 50.0,
-                         "occupied": True, "ready": False})
+            nx, ny = heroes.card_cell(col, row)
+            card.append({"col": col, "row": row, "nx": nx, "ny": ny,
+                         "brightness": 50.0, "occupied": True, "ready": False,
+                         "hotkey": None, "tooltip": None, "identity": None})
     sel: Selection = {"present": present, "is_hero": is_hero, "name": None,
                       "hp_frac": hp_frac, "mana_frac": mana_frac}
     mm: MinimapState | None = None

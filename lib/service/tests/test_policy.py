@@ -23,7 +23,7 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from apps.wc3 import policy  # noqa: E402
+from apps.wc3 import heroes, policy  # noqa: E402
 from apps.wc3.coupler import WC3Coupler  # noqa: E402
 from core.engine.model import GameState, MinimapState, Selection, Slot  # noqa: E402
 
@@ -51,8 +51,10 @@ def _state(tag: str = "in_game", *, present: bool = True,
     for col in range(1, 5):
         for row in range(1, 4):
             ready = (col, row) in ready_slots
-            card.append({"col": col, "row": row, "brightness": 50.0,
-                         "occupied": True, "ready": ready})
+            nx, ny = heroes.card_cell(col, row)
+            card.append({"col": col, "row": row, "nx": nx, "ny": ny,
+                         "brightness": 50.0, "occupied": True, "ready": ready,
+                         "hotkey": None, "tooltip": None, "identity": None})
     sel: Selection = {"present": present, "is_hero": is_hero, "name": None,
                       "hp_frac": hp_frac, "mana_frac": 1.0}
     mm: MinimapState | None = None

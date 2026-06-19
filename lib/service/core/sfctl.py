@@ -482,6 +482,17 @@ def cmd_replay(args: list[str]) -> None:
     print(f">> replayed {len(steps)} step(s) from {path}")
 
 
+def cmd_cell(args: list[str]) -> None:
+    """`cell <col> <row> [--key]` -> POST /cell: trigger a command-card cell off the
+    maintained twin. Default via="click" (the cell's fixed HUD coord); --key uses
+    its hotkey (falling back to click when the hotkey is not yet discovered)."""
+    pos = [a for a in args if a != "--key"]
+    if len(pos) < 2:
+        sys.exit("usage: sf cell <name> <col> <row> [--key]")
+    via = "key" if "--key" in args else "click"
+    print(post("/cell", {"col": int(pos[0]), "row": int(pos[1]), "via": via}))
+
+
 def cmd_cast(args: list[str]) -> None:
     """In-game cast-when-ready: `sf cast <name> <hero> <ability> [count|forever]`.
     `count` may be a number, or 0 / "forever" / "loop" to MAINTAIN THE CYCLE
@@ -501,7 +512,7 @@ def cmd_cast(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|options|see|state|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|grid|move|click|key|cell|phase|situation|options|see|state|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -541,6 +552,8 @@ def main(argv: list[str]) -> None:
         cmd_pick_hero(rest)
     elif cmd == "cast":
         cmd_cast(rest)
+    elif cmd == "cell":
+        cmd_cell(rest)
     elif cmd == "actions":
         cmd_actions(rest)
     elif cmd == "record":

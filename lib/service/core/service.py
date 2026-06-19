@@ -40,6 +40,7 @@ Routes:
   POST /click   {nx,ny}                 human-like click (NORMALIZED [0,1]; denorm at the seam)
   POST /rclick  {nx,ny}                 right-click = in-game move/attack order (NORMALIZED [0,1])
   POST /key     {k}                     key (name or char)
+  POST /cell    {col,row,via?}          trigger a command-card cell off the maintained twin (via "click"=its fixed HUD coord [default] | "key"=its hotkey, falls back to click)
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
   POST /behaviour {name,goal?}         start a behaviour (202 + job id; 409 if one runs)
@@ -68,7 +69,7 @@ from core.device.sway import Sway, load_state  # noqa: E402
 from core.device.worker import prime, run_device  # noqa: E402
 from core.engine import actor, affordance, behaviour, detect  # noqa: E402
 from core.engine.behaviour import GuardFn, Outcome, Planner  # noqa: E402
-from core.engine.model import Event, GameState, diff_events  # noqa: E402
+from core.engine.model import Event, GameState, diff_events, resolve_cell  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
 # The app coupler carries ALL game knowledge (anchors, phase rules, intent
@@ -388,6 +389,29 @@ def _job_key(k: str) -> JSON:
     control.key(k)
     _rec_input("key", ph, k=k)
     return {"ok": True}
+
+
+def _job_cell(col: int, row: int, via: str) -> tuple[int, JSON]:
+    """Trigger command-card cell (col,row) off the MAINTAINED twin (the primary
+    in-game control surface). Reads the current twin's card, resolves HOW to act
+    (resolve_cell: a hotkey press when via=="key" and the cell has one, else a
+    click of its fixed HUD coord), and runs that device op. 400 (clear error) if no
+    twin yet or no such cell. Runs on the device worker (it touches the metal)."""
+    if _twin_current is None:
+        return 400, {"error": "no twin yet (maintainer has not ticked)"}
+    act = resolve_cell(_twin_current["card"], col, row, via)
+    if act is None:
+        return 400, {"error": f"no card cell {col},{row} in the twin"
+                              " (off in_game or empty card)"}
+    if act["kind"] == "key" and act["key"] is not None:
+        _job_key(act["key"])
+        return 200, {"ok": True, "via": "key", "key": act["key"],
+                     "col": col, "row": row}
+    nx, ny = act["nx"], act["ny"]
+    assert nx is not None and ny is not None   # resolve_cell guarantees on "click"
+    _job_click(nx, ny)
+    return 200, {"ok": True, "via": "click", "nx": nx, "ny": ny,
+                 "col": col, "row": row}
 
 
 def _job_res(w: int, h: int) -> JSON:
@@ -794,6 +818,13 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             if path == "/key":
                 k = str(b["k"])
                 return _json_response(200, await run_device(lambda: _job_key(k)))
+            if path == "/cell":
+                # trigger a command-card cell off the maintained twin (click its
+                # fixed HUD coord, or press its hotkey when via=="key" + known).
+                col, row = int(b["col"]), int(b["row"])
+                via = str(b.get("via", "click"))
+                code, payload = await run_device(lambda: _job_cell(col, row, via))
+                return _json_response(code, payload)
             if path == "/behaviour":
                 # runs on the event loop (creates the supervisor Task), NOT the
                 # worker — starting a behaviour must not block the device thread.

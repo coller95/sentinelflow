@@ -25,7 +25,7 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from apps.wc3 import policy  # noqa: E402
+from apps.wc3 import heroes, policy  # noqa: E402
 from apps.wc3.coupler import WC3Coupler  # noqa: E402
 from core.engine import actor, geometry  # noqa: E402
 from core.engine.behaviour import Outcome  # noqa: E402
@@ -42,8 +42,10 @@ def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = 
     for col in range(1, 5):
         for row in range(1, 4):
             lit = ready and (col, row) == (2, 3)   # the stack_buff slot
-            card.append({"col": col, "row": row, "brightness": 50.0,
-                         "occupied": True, "ready": lit})
+            nx, ny = heroes.card_cell(col, row)
+            card.append({"col": col, "row": row, "nx": nx, "ny": ny,
+                         "brightness": 50.0, "occupied": True, "ready": lit,
+                         "hotkey": None, "tooltip": None, "identity": None})
     sel: Selection = {"present": present, "is_hero": is_hero, "name": None,
                       "hp_frac": 1.0, "mana_frac": 1.0}
     mm: MinimapState | None = None
