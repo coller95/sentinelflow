@@ -188,5 +188,70 @@ class TestReadLobbySelfDetection(unittest.TestCase):
         self.assertTrue(all(not s["is_self"] for s in lobby["slots"]))
 
 
+class TestBlueDomSelfDetection(unittest.TestCase):
+    """The PRODUCER side via the PUBLIC read_state: SELF is the row whose race-column
+    band is strongly BLUE (the bot's own editable dropdown) — race-independent and
+    the robust primary signal. Paint a blue patch into ONE row's race-column band,
+    fake find_anchors to inject only the lobby anchor (so _on_lobby fires + tag
+    lobby), and assert that exactly that row is is_self — no private tables."""
+
+    # race-column X band (apps/wc3/coupler.py _LOBBY_RACE_X) as literals.
+    _RACE_X0, _RACE_X1 = 0.258, 0.422
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, dict[str, float]]:
+            # ONLY the lobby anchor -> derive_phase picks "lobby" + _on_lobby fires;
+            # NO dropdown anchor, so the nearest-anchor last-resort path is inert.
+            return {LOBBY_ANCHOR: {"score": 1.0, "nx": 0.05, "ny": 0.06,
+                                   "nw": 0.1, "nh": 0.02}}
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _frame_with_blue_row(self, ny_centre: float) -> str:
+        """A dark frame with a BLUE patch (BGR high B, low G/R) painted across the
+        race-column band of the row centred at `ny_centre`."""
+        W, H = 640, 480
+        frame = np.zeros((H, W, 3), dtype=np.uint8)
+        x0 = round(self._RACE_X0 * W)
+        x1 = round(self._RACE_X1 * W)
+        # a band ~half the row pitch tall, centred on ny_centre.
+        half = round(0.016 * H)
+        y0 = max(0, round(ny_centre * H) - half)
+        y1 = min(H, round(ny_centre * H) + half)
+        frame[y0:y1, x0:x1] = (230, 10, 10)        # BGR: strong blue
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_blue_row_is_self(self) -> None:
+        # paint the topmost row band (ny ~0.094, the first captured row centre).
+        path = self._frame_with_blue_row(0.094)
+        lobby = self.cpl.read_state(path, (640, 480))["lobby"]
+        self.assertIsNotNone(lobby)
+        assert lobby is not None
+        selves = [s for s in lobby["slots"] if s["is_self"]]
+        self.assertEqual(len(selves), 1)            # exactly ONE self row
+        self.assertEqual(selves[0]["row"], 1)       # the painted (topmost) row
+
+    def test_blue_row_lower_is_self(self) -> None:
+        # paint a LOWER row (ny ~0.219, the 4th captured row centre) -> that row,
+        # not the topmost, is self (proves it's the blue row, not a fixed index).
+        path = self._frame_with_blue_row(0.219)
+        lobby = self.cpl.read_state(path, (640, 480))["lobby"]
+        assert lobby is not None
+        selves = [s for s in lobby["slots"] if s["is_self"]]
+        self.assertEqual(len(selves), 1)
+        self.assertEqual(selves[0]["row"], 4)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -30,6 +30,12 @@ DIALOG_SETTLE = 2.0
 WAIT_SETTLE = 2.0
 WAIT_TAGS = {"loading", "unknown"}     # transient — wait + re-read, no progress
 
+# The watch_join LAN-game availability floor. Reads the SAME env var + default as
+# the coupler's _LAN_GAME_FLOOR (which owns the brightness read) — defined HERE,
+# NOT imported, because coupler imports flows (importing coupler back would be a
+# circular import). Both layers agree via the shared SF_LAN_GAME_FLOOR env.
+WATCH_JOIN_FLOOR = float(os.environ.get("SF_LAN_GAME_FLOOR", "30.0"))
+
 
 def guard(s: Situation) -> Step | None:
     """A reactive override Step, or None to defer to the planner. Lifts drive.py's
@@ -626,6 +632,76 @@ class JoinGuard:
             self.inner.on_acted(step)
 
 
+# ---- the watch-and-join poll loop (sit on LAN, refresh, join when host appears) -
+@dataclass
+class WatchJoinPlanner:
+    """SIT on the LAN screen, poll for the host game, and join when it appears.
+
+    The LAN game list does NOT live-refresh (CLAUDE.md), so each ~10s cycle BOUNCES
+    it (Escape -> main, `l` -> back to LAN) to repopulate, then checks availability
+    via Situation["state"]["lan_game"] (the coupler's race-column-style brightness
+    read of the top game rows; > `floor` == a host game is present). When the host
+    appears we WAIT `prejoin_wait` once (let the list settle) then DELEGATE to the
+    wrapped JoinGuard, which owns the actual select/join/race-set + the lan-bounce
+    retry — we never duplicate any of that here.
+
+    State machine off s["tag"], in order:
+      - a queued refresh step pending           -> emit it
+      - past lan (joined/lobby/etc.)            -> delegate to JoinGuard (race-set)
+      - main_menu                               -> `l` back to LAN (bounded by max_navs)
+      - lan + host NOT available                -> queue the Esc/`l` refresh bounce
+      - lan + host available, not yet waited    -> the one-time prejoin wait
+      - lan + host available, waited            -> delegate to JoinGuard (the join)"""
+    inner: JoinGuard
+    floor: float
+    refresh_s: float = 8.0
+    prejoin_wait: float = 5.0
+    max_navs: int = 6
+    _navs: int = 0
+    _waited: bool = False
+    _refresh_q: list[Step] = field(default_factory=lambda: [])
+
+    def next(self, s: Situation) -> Step | None:
+        if self._refresh_q:
+            return self._refresh_q.pop(0)
+        if s["tag"] not in ("lan", "main_menu"):
+            # joined / past lan -> JoinGuard finishes (race-set in the joiner lobby).
+            return self.inner.next(s)
+        if s["tag"] == "main_menu":
+            if self._navs < self.max_navs:
+                self._navs += 1
+                return Step(force_key="l", settle=2.0)
+            return None
+        # s["tag"] == "lan": check host availability via the brightness state read.
+        avail = s.get("state", {}).get("lan_game", 0.0) > self.floor
+        if not avail:
+            # no host yet -> bounce the list (Esc->main, `l`->lan); the refresh_s
+            # settle on `l` paces the cycle to ~10s. Reset the pre-join wait so the
+            # next time a host appears we wait the full prejoin_wait again.
+            self._waited = False
+            self._refresh_q = [Step(force_key="Escape", settle=2.0),
+                               Step(force_key="l", settle=self.refresh_s)]
+            return self._refresh_q.pop(0)
+        if not self._waited:
+            self._waited = True
+            return Step(wait=True, settle=self.prejoin_wait)   # the 5s pre-join wait, ONCE
+        return self.inner.next(s)                              # delegate the actual join
+
+    def on_acted(self, step: Step) -> None:
+        # JoinGuard filters to its own select_row/join_game intents, so our nav /
+        # refresh / wait steps are harmless no-ops there.
+        self.inner.on_acted(step)
+
+
+def make_watch_join() -> tuple[WatchJoinPlanner, str]:
+    """Build the watch-and-join planner: wrap a fresh JoinGuard (same as the `join`
+    behaviour — JoinGuard(make_join, race=blind fallback)) in a WatchJoinPlanner
+    that polls LAN availability against WATCH_JOIN_FLOOR before delegating the join."""
+    pj, _ = make_join()
+    inner = JoinGuard(pj, race=_race_select())
+    return WatchJoinPlanner(inner, floor=WATCH_JOIN_FLOOR), ""
+
+
 # ---- the named-behaviour planner registry -----------------------------------
 def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
     """Build the (planner, goal, guard_fn) for a named behaviour. Most behaviours
@@ -653,6 +729,12 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         # JoinGuard planner. Dialogs still cleared; lan-bounce lives in JoinGuard.
         pj, gj = make_join()
         return JoinGuard(pj, race=_race_select()), gj, guard_in_game
+    if name == "watch_join":
+        # SIT on LAN, poll the (non-live) game list by bouncing it, and join when the
+        # host appears (delegating to JoinGuard). Same guard as join: unknown/lan must
+        # reach the planner (act there), not be waited out.
+        p, g = make_watch_join()
+        return p, g, guard_in_game
     if name == "send_resource":
         # goal = "<kind> <row> <clicks>" (kind=gold|lumber; clicks = +100 each). In-
         # game guard (the Alliances panel reads unknown — blind clicks not blocked).
@@ -686,5 +768,5 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         # goal = "<1-4>". Minimap push + attack-move; in-game guard.
         p, g = make_go_lane(goal)
         return p, g, guard_in_game
-    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share|"
-                     "send_resource|pick_hero|cast|learn|upskill|go_lane)")
+    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|watch_join|"
+                     "share|send_resource|pick_hero|cast|learn|upskill|go_lane)")

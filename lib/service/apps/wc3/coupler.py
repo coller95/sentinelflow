@@ -104,6 +104,12 @@ _A_RACE_RANDOM = "race_random"    # "Random" race dropdown text
 _A_RACE_HUMAN = "race_human"      # "Human" race dropdown text
 _A_SELF = "lobby_race_dropdown"   # the bot's blue editable dropdown -> is_self row
 
+# SELF detection by race-column BLUE-DOMINANCE — race-INDEPENDENT and the robust
+# primary signal. MEASURED LIVE: the bot's OWN editable race dropdown is strongly
+# blue, so per-row blue-dominance (meanB - max(meanG,meanR)) of the race-column
+# band reads ~46.7 on the self row vs <1.5 on every other row; floor 15 separates.
+_LOBBY_SELF_BLUE_DOM = float(os.environ.get("SF_LOBBY_SELF_BLUE_DOM", "15.0"))
+
 # Anchor that proves a HERO is the current selection (the bottom stats panel's
 # "Intelligence:" stat label — only a hero unit shows the attribute stat block).
 # Present (>= ACTION_THRESHOLD) in `found` -> selection.is_hero = True; it also
@@ -134,6 +140,16 @@ def _color_env(var: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
         raise SystemExit(f"!! {var} must be b,g,r")
     return (p[0], p[1], p[2])
 
+
+# LAN game-list availability (resolution: the LAN list is NOT anchored, so a host
+# game is detected by region BRIGHTNESS — a present game lights the top list rows).
+# MEASURED LIVE: game present -> region_mean ~42.2; empty-list proxy (rows below the
+# top, no game) ~22.4; floor 30 cleanly separates the two. NEEDS-LIVE-VERIFY: the
+# empty baseline is a ROWS-BELOW proxy (sampled lower in the list with a game still
+# present), NOT a true host-down empty list — confirm it against an actually empty
+# game list once a host-down frame is available.
+_LAN_GAME_REGION = _region_env("SF_LAN_GAME_REGION", (0.04, 0.25, 0.40, 0.32))  # the Games: top rows (host row lives here)
+_LAN_GAME_FLOOR = float(os.environ.get("SF_LAN_GAME_FLOOR", "30.0"))
 
 _HP_REGION = _region_env("SF_HP_REGION", (0.275, 0.9437, 0.3625, 0.9708))
 _MANA_REGION = _region_env("SF_MANA_REGION", (0.275, 0.9792, 0.3625, 0.9958))
@@ -235,6 +251,13 @@ class WC3Coupler:
         state = ({name: detect.region_mean(frame, r)
                   for name, r in option_state_regions().items()}
                  if "hud_menubar" in found else {})
+        # On the LAN screen, sample ONE cheap brightness read: the top game-list
+        # rows (a present host game lights them). This lets the watch_join planner
+        # see host availability via Situation["state"]["lan_game"] without an anchor
+        # for the (un-anchored) game list. Only on `lan` frames -> no extra work
+        # elsewhere (the in-game state above is gated on hud_menubar, disjoint).
+        if tag == "lan":
+            state["lan_game"] = detect.region_mean(frame, _LAN_GAME_REGION)
         affs, options = read_options(
             found, screen, tag, score, state,
             intent_map=ANCHOR_INTENT, hotkeys=INTENT_HOTKEY,
@@ -413,6 +436,31 @@ class WC3Coupler:
                 return True
         return False
 
+    def _row_blue_dom(self, frame: str,
+                      band: tuple[float, float, float, float]) -> float:
+        """Blue-dominance (meanB - max(meanG,meanR)) of a NORMALIZED band — the
+        race-column probe for SELF detection. The bot's own editable race dropdown
+        is strongly blue (MEASURED LIVE: ~46.7 on the self row vs <1.5 elsewhere),
+        a race-INDEPENDENT signal. Mirrors _minimap_camera's cv2 crop; returns 0.0
+        on imread failure / an empty crop."""
+        img = cv2.imread(frame)
+        if img is None:
+            return 0.0
+        h = int(img.shape[0])
+        w = int(img.shape[1])
+        nx0, ny0, nx1, ny1 = band
+        x0 = max(0, min(w, round(nx0 * w)))
+        x1 = max(0, min(w, round(nx1 * w)))
+        y0 = max(0, min(h, round(ny0 * h)))
+        y1 = max(0, min(h, round(ny1 * h)))
+        if x1 <= x0 or y1 <= y0:
+            return 0.0
+        crop = img[y0:y1, x0:x1]
+        mean_b = float(crop[:, :, 0].mean())
+        mean_g = float(crop[:, :, 1].mean())
+        mean_r = float(crop[:, :, 2].mean())
+        return mean_b - max(mean_g, mean_r)
+
     def _read_lobby(self, frame: str, found: Found) -> LobbyState:
         """One lobby frame -> the LobbyState sub-model (cheap CV, host OR joiner).
 
@@ -431,24 +479,24 @@ class WC3Coupler:
         All reads are region-scoped (match only inside the row/column band) so the
         same small label in many rows is disambiguated by WHERE it matches.
 
-        SELF detection is RACE-INDEPENDENT (the editable dropdown is the only one
-        the bot's own row has, and it exists BEFORE the race is ever set), priority:
-          (i)  the row nearest the lobby_race_dropdown anchor (_A_SELF) when that
-               anchor is present at >= detect.THRESHOLD — works before the race-set,
-               so it breaks the chicken-egg of keying self on race. PREFERRED ONLY
-               ONCE the anchor is re-captured tight (see NOTE): today's crop
-               straddles two rows, so the nearest-row pick can land on the wrong
-               row — it is NOT yet trustworthy without the live recapture.
+        SELF detection is RACE-INDEPENDENT (the editable dropdown the bot's own row
+        carries exists BEFORE the race is ever set), priority:
+          (i)  PRIMARY — the row with the MAX race-column BLUE-DOMINANCE, when that
+               max exceeds _LOBBY_SELF_BLUE_DOM. The bot's own editable race dropdown
+               is strongly blue (MEASURED LIVE: ~46.7 on the self row vs <1.5 on every
+               other row), so this is the robust race-independent signal. It replaces
+               the old straddling-anchor heuristic (see (iii)).
           (ii) else the unique row whose race reads "human" (post-set confirmation /
-               fallback when the dropdown anchor is absent).
-        Exactly ONE slot is marked is_self True (prefer (i)).
-
-        NOTE: lobby_race_dropdown MUST be RE-CAPTURED tight in a live pass for a
-        strong single-row match (NEEDS-LIVE-VERIFY) — today's crop is a weak
-        full-frame match (~0.81) straddling two rows, so (i) is plumbed but not yet
-        proven on a real joiner frame."""
+               fallback when the blue dropdown is not clearly present).
+          (iii) LAST RESORT — the row nearest the lobby_race_dropdown anchor (_A_SELF).
+               UNRELIABLE: today's crop straddles two rows and mis-picked the wrong
+               row TWICE live (it chose an Open slot, not our player row), so it is
+               only used when neither (i) nor (ii) yields a row.
+        Exactly ONE slot is marked is_self True (prefer (i))."""
         slots: list[LobbySlot] = []
         human_row = -1
+        best_blue_row = -1
+        best_blue = _LOBBY_SELF_BLUE_DOM        # only a row ABOVE the floor can win
         rx0, rx1 = _LOBBY_RACE_X
         race_mid = round((rx0 + rx1) / 2.0, 4)
         for i in range(_LOBBY_ROWS):
@@ -464,6 +512,11 @@ class WC3Coupler:
             elif detect.region_mean(frame, name_band) > EMPTY_FLOOR:
                 kind = "player"
             race_band = (rx0, y0, rx1, y1)
+            # PRIMARY self signal: race-column blue-dominance (race-independent).
+            blue = self._row_blue_dom(frame, race_band)
+            if blue > best_blue:
+                best_blue = blue
+                best_blue_row = i
             race: str | None = None
             if kind != "open" and kind != "empty":
                 if self._row_has(frame, _A_RACE_HUMAN, race_band):
@@ -474,16 +527,20 @@ class WC3Coupler:
                     race = "random"
             slots.append({"row": i + 1, "kind": kind, "race": race,
                           "is_self": False, "nx": race_mid, "ny": round(ny, 4)})
-        # SELF, RACE-INDEPENDENT priority: (i) the row nearest the editable dropdown
-        # anchor (available BEFORE the race is set) wins; (ii) else the Human row.
+        # SELF, RACE-INDEPENDENT priority: (i) the MAX-blue-dominance row (above the
+        # floor) wins; (ii) else the Human row; (iii) last-resort the nearest-anchor
+        # row (UNRELIABLE — mis-picked live, kept only as a final fallback).
         self_row = -1
-        anchor = found.get(_A_SELF)
-        if anchor is not None and anchor["score"] >= detect.THRESHOLD:
-            ay = anchor["ny"]
-            self_row = min(range(_LOBBY_ROWS),
-                           key=lambda i: abs(_LOBBY_ROW_Y[i] - ay))
+        if best_blue_row >= 0:
+            self_row = best_blue_row
         elif human_row >= 0:
             self_row = human_row
+        else:
+            anchor = found.get(_A_SELF)
+            if anchor is not None and anchor["score"] >= detect.THRESHOLD:
+                ay = anchor["ny"]
+                self_row = min(range(_LOBBY_ROWS),
+                               key=lambda i: abs(_LOBBY_ROW_Y[i] - ay))
         if self_row >= 0:
             slots[self_row]["is_self"] = True
         # map name needs OCR/template -> None until the map region read lands.
