@@ -30,6 +30,7 @@ from core.engine.behaviour import Effector, GuardFn, Planner
 from core.engine.detect import Found
 from core.engine.model import Decision, GameState
 from core.engine.perceive import Observation
+from core.engine.routine import Rule
 
 
 class Coupler(Protocol):
@@ -74,6 +75,13 @@ class Coupler(Protocol):
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         """A named behaviour -> its (planner, resolved goal, guard_fn)."""
+        ...
+
+    def routine_rules(self, spec: str) -> list[Rule]:
+        """A routine `spec` -> the app's prioritized core.engine.routine.Rule list
+        (the in-game PLAY as data). The service drives run_routine over these, the
+        same way it asks for flow() — so core/ stays app-agnostic (the rule data +
+        predicates live in the app coupler)."""
         ...
 
     async def enact(self, decision: Decision, effector: Effector) -> None:

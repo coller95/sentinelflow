@@ -43,7 +43,9 @@ Routes:
   POST /cell    {col,row,via?}          trigger a command-card cell off the maintained twin (via "click"=its fixed HUD coord [default] | "key"=its hotkey, falls back to click)
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
-  POST /behaviour {name,goal?}         start a behaviour (202 + job id; 409 if one runs)
+  POST /behaviour {name,goal?}         start a behaviour (202 + job id; 409 if one runs).
+                                       name=="routine" runs the run_routine loop over the
+                                       coupler's common rule list (goal="<hero> [lane]").
   POST /act     {max_steps?,settle?}   start the twin actor loop (decide->enact); status at /behaviour
 """
 from __future__ import annotations
@@ -67,7 +69,7 @@ from core.coupler import Coupler, load_coupler  # noqa: E402
 from core.device import control  # noqa: E402
 from core.device.sway import Sway, load_state  # noqa: E402
 from core.device.worker import prime, run_device  # noqa: E402
-from core.engine import actor, affordance, behaviour, detect  # noqa: E402
+from core.engine import actor, affordance, behaviour, detect, routine  # noqa: E402
 from core.engine.behaviour import GuardFn, Outcome, Planner  # noqa: E402
 from core.engine.model import Event, GameState, diff_events, resolve_cell  # noqa: E402
 
@@ -584,6 +586,11 @@ def _start_behaviour(b: JSON) -> tuple[int, JSON]:
                      "job": _behaviour["id"], "name": _behaviour["name"]}
     name = str(b.get("name", ""))
     goal = str(b.get("goal", ""))
+    # The "routine" name is NOT a Step-planner — it is the run_routine loop over the
+    # coupler's common rule list. Dispatch it to its own supervisor (which still
+    # shares the single behaviour slot + status endpoint).
+    if name == "routine":
+        return _start_routine(b)
     planner, g, gd = _make_planner(name, goal)
     job_id = f"{name}-{int(time.time() * 1000)}"
     job: BehaviourJob = {"id": job_id, "name": name, "state": "running", "outcome": None}
@@ -641,6 +648,94 @@ def _start_actor(b: JSON) -> tuple[int, JSON]:
     _behaviour_done = done
     _behaviour_task = asyncio.create_task(_run_actor_task(job, done, max_steps, settle))
     return 202, {"job": job_id, "name": "act", "state": "running"}
+
+
+# ---- the routine driver (the run_routine loop over the coupler's rule list) ---
+# The routine is NOT a Step-planner: it is core.engine.routine.run_routine driving
+# the coupler's prioritized Rule list. We bind its three injected ports to THIS
+# service — all device touches stay on the worker (capture/enact), like the
+# behaviour/actor supervisors. run_flow reuses the SAME run_behaviour machinery the
+# /behaviour saga uses (build the coupler planner, drive it to its Outcome).
+
+async def _routine_run_flow(name: str, goal: str) -> bool:
+    """Run a named sub-behaviour (pick_hero/share/go_lane/send_resource/...) to
+    COMPLETION via the SAME machinery the /behaviour saga uses, returning success.
+    Builds the coupler planner+guard, drives run_behaviour, and reports outcome.ok.
+    A bad flow name / spec (ValueError) -> False (the routine treats it as a failed
+    flow and re-tries next cycle per the once_key contract)."""
+    try:
+        planner, g, guard_fn = _make_planner(name, goal)
+        sensor = ServiceSensor(behaviour.planner_regions(planner))
+        outcome = await behaviour.run_behaviour(
+            sensor, ServiceEffector(), planner, goal=g,
+            guard_fn=guard_fn, wait_tags=_coupler.wait_tags)
+        return outcome["ok"]
+    except Exception as e:                          # a device/engine/spec failure
+        print(f"!! [routine] flow {name}/{goal} failed: {e}", flush=True)
+        return False
+
+
+async def _routine_enact_react(twin: GameState) -> None:
+    """ONE reactive policy cycle for the given twin: coupler.decide(twin) -> enact
+    the top decision through the device (as /act does for one step). idle/alert/wait
+    decisions are no-ops in coupler.enact (the routine just settles next cycle)."""
+    decisions = _coupler.decide(twin)
+    if decisions:
+        await _coupler.enact(decisions[0], ServiceEffector())
+
+
+async def _routine_settle(seconds: float) -> None:
+    """The routine's settle port: asyncio.sleep on the EVENT LOOP (never the worker)
+    — same discipline as ServiceEffector.wait, so a settle never holds the device."""
+    await asyncio.sleep(seconds)
+
+
+async def _run_routine_task(job: BehaviourJob, done: asyncio.Event,
+                            spec: str, max_cycles: int) -> None:
+    """The routine supervisor (sibling of _run_behaviour_task/_run_actor_task): ask
+    the coupler for the rule list, then drive run_routine over it with the three
+    ports bound to this service. Reuses the single behaviour slot (one driver per
+    instance). Every device touch inside the injected callables is its own short
+    run_device job; settles sleep on the loop."""
+    global _behaviour
+    try:
+        rules = _coupler.routine_rules(spec)
+        memory: routine.RoutineMemory = {}
+        outcome = await routine.run_routine(
+            lambda: run_device(_job_state_raw), _routine_run_flow,
+            _routine_enact_react, rules, memory,
+            settle=_routine_settle, max_cycles=max_cycles,
+            wait_tags=_coupler.wait_tags)
+        job["state"] = "done"
+        job["outcome"] = {"ok": True, "goal": f"routine {spec}", "tag": outcome.tag,
+                          "steps_done": outcome.cycles,
+                          "reason": f"{outcome.ended_reason}; fired {outcome.fired}"}
+    except Exception as e:                          # a device/engine/spec failure
+        job["state"] = "failed"
+        job["outcome"] = {"ok": False, "goal": f"routine {spec}", "tag": "",
+                          "steps_done": 0, "reason": f"error: {e}"}
+    finally:
+        done.set()
+
+
+def _start_routine(b: JSON) -> tuple[int, JSON]:
+    """Start the ROUTINE driver as a supervisor Task: the run_routine loop over the
+    coupler's common rule list. 202 + a job id, or 409 if a driver already runs (one
+    per instance). Body: {goal: "<hero> [lane]", max_cycles?}. Shares the behaviour
+    slot + status endpoint. Reached from POST /behaviour {name:"routine", goal:...}."""
+    global _behaviour, _behaviour_task, _behaviour_done
+    if _behaviour is not None and _behaviour["state"] == "running":
+        return 409, {"error": "a behaviour is already running",
+                     "job": _behaviour["id"], "name": _behaviour["name"]}
+    spec = str(b.get("goal", ""))
+    max_cycles = int(b.get("max_cycles", routine.MAX_CYCLES))
+    job_id = f"routine-{int(time.time() * 1000)}"
+    job: BehaviourJob = {"id": job_id, "name": "routine", "state": "running", "outcome": None}
+    done = asyncio.Event()
+    _behaviour = job
+    _behaviour_done = done
+    _behaviour_task = asyncio.create_task(_run_routine_task(job, done, spec, max_cycles))
+    return 202, {"job": job_id, "name": "routine", "state": "running"}
 
 
 async def _behaviour_status(qs: dict[str, list[str]]) -> tuple[int, JSON]:

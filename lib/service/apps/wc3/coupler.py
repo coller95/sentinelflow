@@ -35,8 +35,9 @@ from core.engine.model import (
     Slot,
 )
 from core.engine.perceive import Observation, TemplatePerceiver
+from core.engine.routine import Rule
 
-from apps.wc3 import flows, heroes, policy
+from apps.wc3 import flows, heroes, policy, routine
 from apps.wc3.intents import (
     ANCHOR_INTENT,
     INTENT_HOTKEY,
@@ -60,6 +61,39 @@ READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "40.0"))
 # brightness read just needs to sit inside one icon, not span its neighbours.
 _CELL_HALF_W: float = 0.025
 _CELL_HALF_H: float = 0.035
+
+# The command-card STOP cell (col,row, 1-based) whose LIT state means the hero is
+# in STOP/idle mode (a stop button reads light-on when the unit is idle). Derived
+# from the SAME 12-cell card read _read_in_game already computes: stop_idle = this
+# cell is occupied AND ready (lit, above READY_FLOOR). Env-overridable
+# SF_STOP_CELL="col row".
+#
+# NEEDS-LIVE-VERIFY: the exact cell + the lit threshold (READY_FLOOR) MUST be
+# confirmed on a live in_game hero. WC3 basic-command cells live in the lower
+# command rows; col1/row2 is the best-guess Stop slot but is UNVERIFIED — drive an
+# in_game hero, read the card brightnesses with the hero idle vs moving, and lock
+# the real Stop cell (+ a separating lit floor) before trusting stop_idle.
+def _stop_cell_env() -> tuple[int, int]:
+    raw = os.environ.get("SF_STOP_CELL")
+    if not raw:
+        return (1, 2)            # best-guess basic-command Stop slot (UNVERIFIED)
+    p = raw.split()
+    if len(p) != 2:
+        raise SystemExit("!! SF_STOP_CELL must be 'col row'")
+    return (int(p[0]), int(p[1]))
+
+
+_STOP_CELL: tuple[int, int] = _stop_cell_env()
+
+
+def _stop_idle(card: list[Slot]) -> bool:
+    """Stop-mode (hero idle) from the 12-cell card read: the configured _STOP_CELL
+    is occupied AND ready (lit). The Slot.ready already encodes occupied AND above
+    READY_FLOOR, so a lit Stop cell == idle. Absent cell -> False (can't tell ->
+    not idle). NEEDS-LIVE-VERIFY: confirm the cell + lit floor on a live hero."""
+    col, row = _STOP_CELL
+    slot = next((s for s in card if s["col"] == col and s["row"] == row), None)
+    return slot is not None and slot["ready"]
 
 # ---- lobby sub-model geometry (CAPTURED LIVE @ 640x480) ----------------------
 # The game-lobby player list is a fixed grid; these NORMALIZED rows + column bands
@@ -318,11 +352,13 @@ class WC3Coupler:
 
         if tag == "in_game":
             card, selection = self._read_in_game(frame, found)
-            # gold/stop_idle are in_game-only but stay None until their CV reads
-            # land (gold needs digit-OCR; stop_idle needs the Stop-cell calibration).
+            # stop_idle: derived from the SAME card read — the configured Stop cell
+            # is occupied AND lit (ready). NEEDS-LIVE-VERIFY (cell + lit floor).
+            # gold stays None: the exact gold amount needs a SEPARATE digit-OCR
+            # reader (a future phase) — NOT attempted here.
             return {"tag": tag, "selection": selection, "card": card,
                     "lobby": None, "minimap": self._read_minimap(frame),
-                    "gold": None, "stop_idle": None}
+                    "gold": None, "stop_idle": _stop_idle(card)}
         if tag == "lobby" or self._on_lobby(found):
             # lobby SCREEN: host `lobby` tag (btn_start_game) OR the lobby anchor
             # (the joiner, whose tag reads `unknown` — no Start button).
@@ -617,3 +653,11 @@ class WC3Coupler:
         """A named behaviour -> its (planner, resolved goal, guard_fn) — the WC3
         flow registry (flows.make_planner)."""
         return flows.make_planner(name, goal)
+
+    def routine_rules(self, spec: str) -> list[Rule]:
+        """A routine `spec` ("<hero> [lane]") -> the WC3 common rule list (the
+        prioritized Rule list run_routine drives). The service asks the coupler for
+        the rules (like it asks for flow()) so core/ stays app-agnostic — the rule
+        DATA + predicates live here. Raises on an unknown hero."""
+        rules, _cfg = routine.routine_rules(spec)
+        return rules
