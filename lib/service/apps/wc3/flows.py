@@ -235,7 +235,8 @@ def make_upskill(hero: str) -> tuple[ScriptPlanner, str]:
     no coords, so it's robust to camera/res. One uninterrupted script."""
     keys = heroes.skill_order(hero)
     if keys is None:
-        raise ValueError(f"unknown hero {hero!r} for upskill (known: {sorted(heroes.SKILLS)})")
+        known = sorted(h for h in heroes.HEROES if heroes.skill_order(h))
+        raise ValueError(f"no skill order for hero {hero!r} for upskill (known: {known})")
     select_hero: IntentId = "select_hero"
     open_skills: IntentId = "open_skills"
     learn_key: IntentId = "learn_skill_key"
@@ -448,9 +449,16 @@ def make_pick_hero(spec: str) -> tuple[PickHeroPlanner, str]:
     verifies the barracks name (barracks_<type> anchor); raw mode skips verify."""
     parts = spec.split()
     if len(parts) == 1:
-        h = heroes.HEROES.get(parts[0].lower())
+        name = parts[0].lower()
+        h = heroes.HEROES.get(name)
         if h is None:
-            raise ValueError(f"unknown hero {parts[0]!r} (known: {sorted(heroes.HEROES)})")
+            raise ValueError(f"unknown hero {name!r} (known: {sorted(heroes.HEROES)})")
+        if "col" not in h or "row" not in h:
+            ready = sorted(k for k in heroes.HEROES if heroes.has_pick_cell(k))
+            raise ValueError(
+                f"hero {name!r} has no measured command-card cell — its (col,row) must be "
+                f"measured LIVE on our render before pick_hero can click it (do NOT guess a "
+                f"cell). Pick-ready heroes: {ready}.")
         btype = h["barracks"]
         return (PickHeroPlanner(heroes.BARRACKS[btype]["blind"],
                                 heroes.card_cell(h["col"], h["row"]),

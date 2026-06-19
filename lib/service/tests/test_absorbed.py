@@ -43,20 +43,67 @@ def _state(tag: str = "in_game", *, present: bool = True,
             "minimap": mm}
 
 
+# The expected learn orders, folded from the old SKILLS dict into HEROES["skills"].
+_KEY_HEROES: dict[str, list[str]] = {
+    "clawed":   ["t", "e", "w", "q", "r"],
+    "frog":     ["t", "e", "w", "q", "r"],
+    "admiral":  ["t", "e", "r", "w", "q"],
+    "thief":    ["r", "q", "e", "t", "w"],
+    "lord":     ["t", "w", "r", "e", "q"],
+    "assassin": ["t", "r", "e", "w", "q"],
+}
+# Heroes with NO skill order (key-less / strength) -> skill_order is None.
+_NO_SKILLS = ("child", "muradin", "halahk")
+
+
+class TestHeroModel(unittest.TestCase):
+    """The unified HERO model: one record per hero (barracks + skills + optional cell)."""
+
+    def test_every_hero_resolves_with_a_barracks(self) -> None:
+        for hero, spec in heroes.HEROES.items():
+            self.assertIn(spec["barracks"], heroes.BARRACKS, f"{hero} barracks")
+            self.assertIn("skills", spec, f"{hero} has a skills field")
+
+    def test_intelligence_heroes_have_intelligence_barracks(self) -> None:
+        for hero in (*_KEY_HEROES, "child"):
+            self.assertEqual(heroes.HEROES[hero]["barracks"], "intelligence",
+                             f"{hero} should be an intelligence hero")
+
+    def test_skill_order_matches_table_for_key_heroes(self) -> None:
+        for hero, order in _KEY_HEROES.items():
+            self.assertEqual(heroes.skill_order(hero), order, f"{hero} skill order")
+
+    def test_skill_order_none_for_keyless_heroes(self) -> None:
+        # child (card-clicks) + the two strength heroes have no skill order.
+        for hero in _NO_SKILLS:
+            self.assertIsNone(heroes.skill_order(hero), f"{hero} skill_order should be None")
+
+    def test_skill_order_unknown_hero_is_none(self) -> None:
+        self.assertIsNone(heroes.skill_order("nope"))
+
+    def test_has_pick_cell_only_for_measured_heroes(self) -> None:
+        # measured live: frog/clawed (INT) + muradin/halahk (STR). The 5 new INT
+        # heroes (and child) are UNMEASURED -> no pick cell.
+        for hero in ("frog", "clawed", "muradin", "halahk"):
+            self.assertTrue(heroes.has_pick_cell(hero), f"{hero} should be pick-ready")
+        for hero in ("admiral", "thief", "lord", "assassin", "child"):
+            self.assertFalse(heroes.has_pick_cell(hero), f"{hero} cell is unmeasured")
+
+
 class TestUpskill(unittest.TestCase):
     def test_upskill_frog_key_sequence(self) -> None:
         planner, goal = flows.make_upskill("frog")
         assert isinstance(planner, ScriptPlanner)
         self.assertEqual(goal, "")
         keys = [s.force_key for s in planner.steps]
-        # select (F1), open menu (o), the 5 skill keys in heroes.SKILLS order, close.
+        # select (F1), open menu (o), the 5 skill keys in the hero's order, close.
         self.assertEqual(keys, ["F1", "o", "t", "e", "w", "q", "r", "Escape"])
-        # the middle 5 == the absorbed learn order for frog.
-        self.assertEqual(keys[2:7], heroes.SKILLS["frog"])
+        # the middle 5 == the learn order for frog (now in HEROES["skills"]).
+        self.assertEqual(keys[2:7], heroes.skill_order("frog"))
 
-    def test_upskill_every_hero_sequence_matches_data(self) -> None:
-        # data-driven: a typo in ANY hero's SKILLS entry is caught here, not live.
-        for hero, order in heroes.SKILLS.items():
+    def test_upskill_every_key_hero_sequence_matches_data(self) -> None:
+        # data-driven: a typo in ANY hero's skill order is caught here, not live.
+        for hero, order in _KEY_HEROES.items():
             planner, _ = flows.make_upskill(hero)
             assert isinstance(planner, ScriptPlanner)
             keys = [s.force_key for s in planner.steps]
@@ -69,6 +116,30 @@ class TestUpskill(unittest.TestCase):
     def test_upskill_unknown_hero_raises(self) -> None:
         with self.assertRaises(ValueError):
             flows.make_upskill("nope")
+
+    def test_upskill_keyless_hero_raises(self) -> None:
+        # child (no keys) + the strength heroes have no skill order -> upskill refuses.
+        for hero in _NO_SKILLS:
+            with self.assertRaises(ValueError, msg=f"{hero} upskill should raise"):
+                flows.make_upskill(hero)
+
+
+class TestPickHeroCellGate(unittest.TestCase):
+    def test_pick_hero_frog_builds(self) -> None:
+        # frog has a measured cell -> still builds exactly as before.
+        p, goal = flows.make_pick_hero("frog")
+        self.assertEqual(goal, "")
+        self.assertEqual(p.cell, heroes.card_cell(2, 2))
+
+    def test_pick_hero_unmeasured_heroes_raise_live_verify(self) -> None:
+        # the 5 INT heroes (+ child) have UNMEASURED cells -> pick_hero refuses,
+        # naming the hero + that the cell must be measured live (no silent mis-click).
+        for hero in ("admiral", "thief", "lord", "assassin", "child"):
+            with self.assertRaises(ValueError) as cm:
+                flows.make_pick_hero(hero)
+            msg = str(cm.exception)
+            self.assertIn(hero, msg)
+            self.assertIn("measured", msg.lower())
 
 
 class TestGoLane(unittest.TestCase):

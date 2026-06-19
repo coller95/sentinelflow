@@ -27,8 +27,10 @@ class Barracks(TypedDict):
 
 class HeroSpec(TypedDict):
     barracks: str                   # a BARRACKS key
-    col: int                        # card cell column (1-based, left->right)
-    row: int                        # card cell row (1-based, top->bottom)
+    skills: list[str]               # learn-key priority order (empty = no skill order)
+    col: NotRequired[int]           # card cell column (1-based) — OMITTED = cell NOT
+                                    # measured live on OUR render yet (pick_hero refuses).
+    row: NotRequired[int]           # card cell row (1-based) — same: omitted = unmeasured.
     spawn_anchor: NotRequired[str]  # anchor present once the hero is spawned+selected
                                     # (the hero NAME text) — POST-click spawn verify.
                                     # Omitted -> no spawn verify (pre-click only).
@@ -43,13 +45,26 @@ BARRACKS: dict[str, Barracks] = {
     "intelligence": {"name": "High Intelligence Barracks",   "blind": (0.700, 0.35)},
 }
 
-# Hero key -> barracks type + card cell (1-based). Aliases welcome (frog == clawed).
+# Hero key -> ONE unified record: barracks type, learn-key skill order, and (when
+# MEASURED LIVE on our render) the command-card cell (col,row) + spawn anchor.
+# Aliases welcome (frog == clawed). col/row are OMITTED for the 5 intelligence
+# heroes whose cells we have NOT measured on our render yet (the sibling bot's pick
+# coords were a different mid-screen UI) — so pick_hero refuses them loudly rather
+# than guessing a cell (has_pick_cell / flows.make_pick_hero). Their skill orders
+# ARE known (key hotkeys, render-independent) so upskill works for all of them.
 # Verified: clawed = INT col2/row2 = "Clawed, Mur'gul Shadowcaster" (the purple frog).
 HEROES: dict[str, HeroSpec] = {
-    "clawed":  {"barracks": "intelligence", "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},
-    "frog":    {"barracks": "intelligence", "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # alias of clawed
-    "muradin": {"barracks": "strength",     "col": 2, "row": 2},
-    "halahk":  {"barracks": "strength",     "col": 2, "row": 1},
+    "clawed":   {"barracks": "intelligence", "skills": ["t", "e", "w", "q", "r"],
+                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},
+    "frog":     {"barracks": "intelligence", "skills": ["t", "e", "w", "q", "r"],
+                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},   # alias of clawed
+    "admiral":  {"barracks": "intelligence", "skills": ["t", "e", "r", "w", "q"]},  # cell UNMEASURED
+    "thief":    {"barracks": "intelligence", "skills": ["r", "q", "e", "t", "w"]},  # cell UNMEASURED
+    "lord":     {"barracks": "intelligence", "skills": ["t", "w", "r", "e", "q"]},  # cell UNMEASURED
+    "assassin": {"barracks": "intelligence", "skills": ["t", "r", "e", "w", "q"]},  # cell UNMEASURED
+    "child":    {"barracks": "intelligence", "skills": []},  # card-clicks not keys; cell UNMEASURED
+    "muradin":  {"barracks": "strength",     "skills": [], "col": 2, "row": 2},
+    "halahk":   {"barracks": "strength",     "skills": [], "col": 2, "row": 1},
 }
 
 # Command-card icon centres, NORMALIZED. 4 columns x 3 rows; measured at 640x480
@@ -114,25 +129,29 @@ _HERO_CANON: dict[str, str] = {"frog": "clawed"}
 
 # --- UPSKILL: per-hero learn-priority key order ------------------------------
 # ABSORBED game knowledge (a sibling bot's Dark-map config) re-expressed as OUR
-# data: open the skill menu with OPEN_SKILLS_KEY, press each skill hotkey in this
-# PRIORITY ORDER (spend whatever points are available, top-of-list first), close
-# with Esc. Pure game hotkeys (no pixel coords) -> portable; flow = flows.make_upskill.
-# (Child uses card-cell clicks not keys in the source -> omitted until cells are
+# data, now folded into the unified HEROES table (each record's "skills"): open the
+# skill menu with OPEN_SKILLS_KEY, press each skill hotkey in that PRIORITY ORDER
+# (spend whatever points are available, top-of-list first), close with Esc. Pure
+# game hotkeys (no pixel coords) -> portable; flow = flows.make_upskill. (Child uses
+# card-cell clicks not keys in the source -> empty skill order until cells are
 # measured live on OUR render.)
 OPEN_SKILLS_KEY = "o"
-SKILLS: dict[str, list[str]] = {
-    "clawed":   ["t", "e", "w", "q", "r"],
-    "frog":     ["t", "e", "w", "q", "r"],   # alias of clawed
-    "admiral":  ["t", "e", "r", "w", "q"],
-    "thief":    ["r", "q", "e", "t", "w"],
-    "lord":     ["t", "w", "r", "e", "q"],
-    "assassin": ["t", "r", "e", "w", "q"],
-}
 
 
 def skill_order(hero: str) -> list[str] | None:
-    """The upskill learn-key order for `hero` (alias-resolved), or None if unknown."""
-    return SKILLS.get(_HERO_CANON.get(hero, hero), SKILLS.get(hero))
+    """The upskill learn-key order for `hero` (alias-resolved), or None if the hero
+    is unknown OR has no skill order (empty list — e.g. child/muradin/halahk)."""
+    spec = HEROES.get(_HERO_CANON.get(hero, hero), HEROES.get(hero))
+    if spec is None or not spec["skills"]:
+        return None
+    return list(spec["skills"])
+
+
+def has_pick_cell(hero: str) -> bool:
+    """True iff the resolved hero record has BOTH a measured card cell (col, row).
+    False = the cell is UNMEASURED on our render -> pick_hero must refuse (no guess)."""
+    spec = HEROES.get(_HERO_CANON.get(hero, hero), HEROES.get(hero))
+    return spec is not None and "col" in spec and "row" in spec
 
 
 # --- LANES: minimap push targets ---------------------------------------------
