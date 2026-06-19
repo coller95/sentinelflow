@@ -3,7 +3,9 @@
 
 Pure planner logic, no device: we hand next()/on_acted synthetic Situations and
 assert the step sequence + the failure modes:
-  - PRE-click: the barracks_<type> name absent -> RAISE (wrong barracks).
+  - PRE-click: the barracks_<type> name verify is ADVISORY — a weak/absent score
+    only WARNS and PROCEEDS to the cell click (never raises). The camera-reset makes
+    the blind select deterministic; the post-click spawn anchor is the real guard.
   - POST-click: the hero spawn anchor absent -> RETRY the cell click up to
     max_retries, then RAISE; present -> done. This is the gap that cascaded in the
     live autopilot test (pick reported ok though no hero spawned).
@@ -32,11 +34,17 @@ def _aff(intent: str) -> Affordance:
             "key": None, "score": 0.99, "source": f"anchor:{intent}"}
 
 
-def _sit(*, barracks: str | None = None, spawn: str | None = None) -> Situation:
-    """A Situation with the barracks-verify affordance present (if `barracks`) and
-    the spawn anchor in raw (if `spawn`)."""
+def _sit(*, barracks: str | None = None, barracks_score: float = 0.99,
+         spawn: str | None = None) -> Situation:
+    """A Situation with the barracks-verify anchor in raw (if `barracks`, at
+    `barracks_score`) and the spawn anchor in raw (if `spawn`). The barracks verify
+    now reads s["raw"][verify]["score"] (advisory), so put it in raw — and mirror it
+    as an affordance for any by_intent-based test."""
     affs: list[Affordance] = [_aff(barracks)] if barracks else []
     raw: dict[str, Anchor] = {}
+    if barracks:
+        raw[barracks] = {"score": barracks_score, "nx": 0.7, "ny": 0.35,
+                         "nw": 0.1, "nh": 0.03}
     if spawn:
         raw[spawn] = {"score": 0.99, "nx": 0.5, "ny": 0.55, "nw": 0.1, "nh": 0.03}
     return {"tag": "in_game", "score": 0.99, "affordances": affs,
@@ -77,14 +85,41 @@ class PickHeroVerifyTest(unittest.TestCase):
         # 3. spawn anchor now present -> done.
         self.assertIsNone(p.next(_sit(barracks="barracks_intelligence", spawn="hero_clawed")))
 
-    def test_wrong_barracks_raises_preclick(self) -> None:
+    def test_weak_barracks_verify_proceeds(self) -> None:
+        # The barracks name verify is ADVISORY: a weak score (below BARRACKS_VERIFY)
+        # WARNS and STILL clicks the cell — it does NOT raise. (Old behaviour raised.)
         p = _planner()
-        s_no_barracks = _sit()                  # the barracks name not detected
-        step = p.next(s_no_barracks)
+        weak = _sit(barracks="barracks_intelligence",
+                    barracks_score=flows.BARRACKS_VERIFY - 0.1)
+        step = p.next(weak)
         assert step is not None and step.intent == "select_barracks"
         p.on_acted(step)
-        with self.assertRaises(RuntimeError):
-            p.next(s_no_barracks)
+        step = p.next(weak)                     # advisory warn, NOT a raise
+        assert step is not None
+        self.assertEqual(step.intent, "pick_hero")
+        self.assertEqual(step.blind, (0.833, 0.865))
+
+    def test_absent_barracks_verify_proceeds(self) -> None:
+        # score 0 (anchor absent from raw) -> still proceeds to the cell click, no raise.
+        p = _planner()
+        s_absent = _sit()                       # the barracks name not in raw
+        step = p.next(s_absent)
+        assert step is not None and step.intent == "select_barracks"
+        p.on_acted(step)
+        step = p.next(s_absent)
+        assert step is not None
+        self.assertEqual(step.intent, "pick_hero")
+
+    def test_strong_barracks_verify_proceeds(self) -> None:
+        # A strong score (>= BARRACKS_VERIFY) proceeds with no warning path — unchanged.
+        p = _planner()
+        strong = _sit(barracks="barracks_intelligence", barracks_score=0.99)
+        step = p.next(strong)
+        assert step is not None and step.intent == "select_barracks"
+        p.on_acted(step)
+        step = p.next(strong)
+        assert step is not None
+        self.assertEqual(step.intent, "pick_hero")
 
     def _cycle(self, p: PickHeroPlanner, s: Situation) -> None:
         """One select_barracks -> pick cell cycle (asserting the two intents)."""

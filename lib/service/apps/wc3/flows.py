@@ -281,6 +281,15 @@ def make_go_lane(spec: str) -> tuple[ScriptPlanner, str]:
 
 PICK_THRESHOLD = 0.85    # spawn-anchor match floor (the hero NAME text matches ~1.0)
 
+# The PRE-click barracks NAME verify floor — DELIBERATELY lower than detect's 0.85
+# ACTION_THRESHOLD. The "High X Barracks" name crop is legible but template-matches
+# the live HUD at only ~0.7-0.8 (trailing-background noise drops it under 0.85), so
+# the action gate would call it ABSENT and abort every otherwise-reliable pick. The
+# camera-reset makes the blind barracks select deterministic, so this verify is now
+# ADVISORY (warn-and-proceed below, never raise); the POST-click spawn anchor remains
+# the real success guard. Env BARRACKS_VERIFY tunes the advisory floor.
+BARRACKS_VERIFY = float(os.environ.get("BARRACKS_VERIFY", "0.62"))
+
 # Clicking this minimap point recentres the camera on base, so the blind barracks
 # coords land at the SAME camera reference they were measured at (barracks are
 # WORLD objects — their screen position tracks the camera; without a reset the
@@ -299,7 +308,10 @@ class PickHeroPlanner:
 
     Two verifies, two distinct failure modes:
       - PRE-click (`verify`, the barracks_<type> name anchor): the right barracks is
-        selected — guards the Muradin-vs-frog trap. Absent -> RAISE (wrong coord).
+        selected — guards the Muradin-vs-frog trap. ADVISORY now: the name crop
+        matches the live HUD at only ~0.7-0.8, so a weak/absent score (< the dedicated
+        BARRACKS_VERIFY floor) only WARNS and proceeds (the camera-reset makes the
+        select deterministic; the post-click spawn anchor is the real guard).
       - POST-click (`spawn`, the hero NAME anchor): clicking the cell auto-selects
         the spawned hero, so its name appears IFF the spawn took. Absent after the
         click -> the click missed (the silent failure that cascaded in the autopilot
@@ -351,9 +363,18 @@ class PickHeroPlanner:
         if self._phase == "select":
             return Step(select_barracks, blind=self.barracks, settle=2.0)
         if self._phase == "pick":
-            if self.verify and by_intent(s, self.verify) is None:
-                raise RuntimeError(f"pick_hero: expected {self.verify!r} not detected after "
-                                   "select — wrong barracks coord/cell (re-aim or recapture)")
+            # ADVISORY barracks verify (no longer fatal): read the RAW anchor score
+            # against the dedicated BARRACKS_VERIFY floor (lower than the 0.85 action
+            # gate by_intent uses — the name crop matches ~0.7-0.8). The camera-reset
+            # makes the blind select deterministic and the post-click spawn anchor is
+            # the real guard, so a weak/absent name only WARNS — we still click the cell.
+            if self.verify:
+                a = s["raw"].get(self.verify)
+                score = a["score"] if a else 0.0
+                if score < BARRACKS_VERIFY:
+                    print(f"!! pick_hero: {self.verify} weak/absent ({score:.2f} < "
+                          f"{BARRACKS_VERIFY}) — proceeding (reset-based select; "
+                          "spawn-verify guards)", flush=True)
             return Step(pick, blind=self.cell, settle=1.5)
         # _phase == "verify": a cell-click happened. Confirm the hero spawned.
         if not self.spawn or self._spawned(s):
