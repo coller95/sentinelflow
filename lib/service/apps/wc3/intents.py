@@ -49,6 +49,8 @@ IntentId = Literal[
     "select_barracks",   # in-game: select a typed barracks (its card holds that attr's heroes)
     "pick_hero",          # in-game: click a hero's command-card cell to spawn it
     "select_hero",        # in-game: hotkey-select the hero (cast flow; force_key)
+    "open_learn",         # in-game: click the hero card's learn-skills (+) button
+    "learn_skill",        # in-game: click a skill cell in the opened learn panel
     "cast_ability",       # in-game: activate an ability icon + click the cast target
     "barracks_strength",     # the selected-barracks HUD name (verify the right barracks)
     "barracks_agility",

@@ -22,6 +22,7 @@ from core import detect
 from core.affordance import Situation, read_options
 from core.behaviour import GuardFn, Planner
 from core.detect import Anchors, Found
+from core.perceive import Observation, TemplatePerceiver
 from core.sway import WindowMatch
 
 from apps.wc3 import flows
@@ -38,6 +39,12 @@ from apps.wc3.rules import CANON, PHASE_RULES, WINDOW
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "assets", "anchors")
+# Discovery sprites for the SEE harness (apps/wc3/assets/sprites/*.png): static
+# crops of WORLD objects to self-locate by multi-scale template match (e.g. a
+# barracks), camera-independent — what a fixed `blind` coord cannot do. Empty dir
+# -> sf see returns []. Distinct from anchors (HUD-fixed) on purpose.
+_SPRITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "assets", "sprites")
 
 
 class WC3Coupler:
@@ -50,11 +57,16 @@ class WC3Coupler:
 
     def __init__(self) -> None:
         self._anchors: Anchors = {}
+        self._perceiver: TemplatePerceiver = TemplatePerceiver({})
 
     def load(self) -> None:
-        """Preload the WC3 anchor templates. Called inside the worker job (cv2 is
-        thread-affine) before any perceive/phase call."""
+        """Preload the WC3 anchor templates AND the discovery sprites. Called inside
+        the worker job (cv2 is thread-affine) before any perceive/phase/see call.
+        load_anchors is the generic png->template loader; sprites reuse it. A
+        missing/empty sprites dir yields an empty Perceiver (sf see -> [])."""
         self._anchors = detect.load_anchors(_ANCHOR_DIR)
+        sprites = detect.load_anchors(_SPRITE_DIR) if os.path.isdir(_SPRITE_DIR) else {}
+        self._perceiver = TemplatePerceiver(sprites)
 
     def perceive(self, frame: str, screen: tuple[int, int]) -> Situation:
         """One frame -> the WC3 Situation carrying the UNIFIED Option model:
@@ -81,6 +93,13 @@ class WC3Coupler:
             key_specs=KEY_AFFORDANCES, option_specs=OPTION_SPECS)
         return {"tag": tag, "score": round(score, 4), "affordances": affs,
                 "raw": found, "state": state, "options": options}
+
+    def see(self, frame: str, screen: tuple[int, int],
+            query: str | None) -> list[Observation]:
+        """One frame -> DISCOVERED Observations via the WC3 TemplatePerceiver
+        (multi-scale match over the loaded sprites). `query` narrows to one sprite
+        label; None reports every sprite found. No sprites loaded -> []."""
+        return self._perceiver.look(frame, screen, query=query)
 
     def option_state_regions(self) -> dict[str, tuple[float, float, float, float]]:
         """The coupler-owned state regions /situation samples so the STATE-detector

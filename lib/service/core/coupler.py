@@ -27,6 +27,7 @@ from typing import Protocol
 from core.affordance import Situation
 from core.behaviour import GuardFn, Planner
 from core.detect import Found
+from core.perceive import Observation
 from core.sway import WindowMatch
 
 
@@ -44,6 +45,14 @@ class Coupler(Protocol):
 
     def perceive(self, frame: str, screen: tuple[int, int]) -> Situation:
         """One frame -> the affordance Situation (the decision move-set)."""
+        ...
+
+    def see(self, frame: str, screen: tuple[int, int],
+            query: str | None) -> list[Observation]:
+        """One frame -> DISCOVERED Observations (the SEE harness). The app owns
+        which Perceiver backend runs (template/VLM/NN) — the engine never knows.
+        `query` narrows to one label; None reports everything. {} of sprites ->
+        []; an app with no Perceiver may return []."""
         ...
 
     def phase(self, frame: str) -> tuple[str, float, Found]:

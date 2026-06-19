@@ -250,6 +250,23 @@ def cmd_situation(args: list[str]) -> None:
                   f"{_target(o)}  ({o['score']:.2f})")
 
 
+def cmd_see(args: list[str]) -> None:
+    """The SEE harness: discovered Observations (multi-scale template match over the
+    app's sprites). Usage: sf see <name> [label] [--json]. With a label, narrows to
+    that one sprite; without, reports every sprite found. Prints "label nx ny score"
+    per hit (camera-independent world locate — what a fixed blind coord cannot do)."""
+    label = next((a for a in args if not a.startswith("--")), None)
+    q = f"?query={label}" if label else ""   # sprite labels are simple ascii filenames
+    d = get_json("/see" + q)
+    if "--json" in args:
+        print(json.dumps(d))
+        return
+    obs = cast("list[JSON]", d.get("observations", []))
+    print(f"see: {len(obs)} observation(s)" + (f" for {label!r}" if label else "") + ":")
+    for o in obs:
+        print(f"  {o['label']:<22} {o['nx']:.3f} {o['ny']:.3f}  ({o['score']:.2f})")
+
+
 def _target(o: JSON) -> str:
     """Render an option's act target: a key send, else a click coord."""
     return f"key {o['key']}" if o["kind"] == "key" else f"click {o['nx']:.3f} {o['ny']:.3f}"
@@ -386,7 +403,7 @@ def cmd_cast(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|options|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|options|see|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -408,6 +425,8 @@ def main(argv: list[str]) -> None:
         cmd_phase(rest)
     elif cmd in ("situation", "options"):
         cmd_situation(rest)
+    elif cmd == "see":
+        cmd_see(rest)
     elif cmd == "behaviour":
         cmd_behaviour(rest)
     elif cmd in ("send-gold", "send-lumber"):

@@ -205,34 +205,95 @@ def make_send_resource(kind: str, row: int, clicks: int) -> tuple[ScriptPlanner,
     return (ScriptPlanner(steps, goal_tag=None), "")
 
 
+def make_learn_skill(spec: str) -> tuple[ScriptPlanner, str]:
+    """Learn a hero skill: select the hero (its select_key, e.g. F1), open the
+    learn-skills panel (click the card's + button), click the skill's cell. `spec`
+    = "<select_key> <col> <row>" (the learn-panel cell, 1-based on the fixed 3x4
+    card grid — e.g. "F1 2 1" = the 2nd skill, top row). Blind clicks: the panel is
+    HUD-fixed (resolution #2), no perception needed; one uninterrupted script (the
+    panel stays open between the two clicks)."""
+    parts = spec.split()
+    if len(parts) != 3:
+        raise ValueError("learn spec = '<select_key> <col> <row>' (e.g. 'F1 2 1')")
+    select_key, col, row = parts[0], int(parts[1]), int(parts[2])
+    cell = heroes.card_cell(col, row)
+    select_hero: IntentId = "select_hero"
+    open_learn: IntentId = "open_learn"
+    learn: IntentId = "learn_skill"
+    return (ScriptPlanner([
+        Step(select_hero, via="key", force_key=select_key, settle=0.6),
+        Step(open_learn, blind=heroes.LEARN_BUTTON, settle=0.8),
+        Step(learn, blind=cell, settle=0.8),
+    ], goal_tag=None), "")
+
+
+PICK_THRESHOLD = 0.85    # spawn-anchor match floor (the hero NAME text matches ~1.0)
+
+
 @dataclass
 class PickHeroPlanner:
     """Pick an in-game hero: select the typed barracks, VERIFY its HUD name matches
-    the expected type, then click the hero's card cell. The verify (the
-    barracks_<type> name anchor, present once the right barracks is selected) is the
-    guard against silently picking the wrong hero (the Muradin-vs-frog trap): if the
-    expected name isn't detected after the select — wrong cell / blind coord off /
-    click missed — RAISE so the behaviour reports FAILED instead of mis-picking.
-    `verify` empty = raw-coord mode, no name to check."""
+    the expected type, click the hero's card cell, then VERIFY THE HERO SPAWNED
+    (post-click) and RETRY the click if it did not.
+
+    Two verifies, two distinct failure modes:
+      - PRE-click (`verify`, the barracks_<type> name anchor): the right barracks is
+        selected — guards the Muradin-vs-frog trap. Absent -> RAISE (wrong coord).
+      - POST-click (`spawn`, the hero NAME anchor): clicking the cell auto-selects
+        the spawned hero, so its name appears IFF the spawn took. Absent after the
+        click -> the click missed (the silent failure that cascaded in the autopilot
+        test) -> RETRY the cell click up to `max_retries`, then RAISE. `spawn` empty
+        = no post-verify (pre-click-only, the old behaviour)."""
     barracks: tuple[float, float]
     cell: tuple[float, float]
     verify: str
-    _i: int = 0
+    spawn: str = ""
+    max_retries: int = 2
+    # Opt OUT of the engine's affordance stuck-detection (read by
+    # behaviour.planner_max_steps): pick DELIBERATELY acts several times on the same
+    # in_game tag (select -> pick -> re-select retries), which the generic stuck
+    # guard would mis-read as "stuck in in_game" and abort before the spawn-verify
+    # can give its accurate verdict. The bound still caps a runaway.
+    max_steps: int = 16
+    # phase: "select" -> click barracks; "pick" -> verify barracks + click cell;
+    # "verify" -> confirm spawn (post cell-click).
+    _phase: str = "select"
+    _retries: int = 0
+
+    def _spawned(self, s: Situation) -> bool:
+        """The hero's spawn anchor is present (hero spawned + auto-selected)."""
+        a = s["raw"].get(self.spawn)
+        return a is not None and a["score"] >= PICK_THRESHOLD
 
     def next(self, s: Situation) -> Step | None:
         select_barracks: IntentId = "select_barracks"
         pick: IntentId = "pick_hero"
-        if self._i == 0:
-            return Step(select_barracks, blind=self.barracks, settle=1.0)
-        if self._i == 1:
+        if self._phase == "select":
+            return Step(select_barracks, blind=self.barracks, settle=2.0)
+        if self._phase == "pick":
             if self.verify and by_intent(s, self.verify) is None:
                 raise RuntimeError(f"pick_hero: expected {self.verify!r} not detected after "
                                    "select — wrong barracks coord/cell (re-aim or recapture)")
-            return Step(pick, blind=self.cell, settle=1.2)
-        return None
+            return Step(pick, blind=self.cell, settle=1.5)
+        # _phase == "verify": a cell-click happened. Confirm the hero spawned.
+        if not self.spawn or self._spawned(s):
+            return None                                   # spawned (or no verify) -> done
+        if self._retries < self.max_retries:
+            # RE-SELECT the barracks then re-click the cell (a missed cell click
+            # often means the barracks lost selection — re-clicking the cell alone
+            # would hit an empty/again-deselected card). on_acted drives the retry
+            # back through select -> pick.
+            self._retries += 1
+            self._phase = "select"
+            return Step(select_barracks, blind=self.barracks, settle=2.0)
+        raise RuntimeError(f"pick_hero: {self.spawn!r} not detected after "
+                           f"{self.max_retries} retries — hero did not spawn (cell click missed)")
 
     def on_acted(self, step: Step) -> None:
-        self._i += 1
+        if step.intent == "select_barracks":
+            self._phase = "pick"
+        elif step.intent == "pick_hero":
+            self._phase = "verify"
 
 
 @dataclass
@@ -343,7 +404,7 @@ def make_pick_hero(spec: str) -> tuple[PickHeroPlanner, str]:
         btype = h["barracks"]
         return (PickHeroPlanner(heroes.BARRACKS[btype]["blind"],
                                 heroes.card_cell(h["col"], h["row"]),
-                                f"barracks_{btype}"), "")
+                                f"barracks_{btype}", spawn=h.get("spawn_anchor", "")), "")
     if len(parts) == 4:
         return (PickHeroPlanner((float(parts[0]), float(parts[1])),
                                 heroes.card_cell(int(parts[2]), int(parts[3])), ""), "")
@@ -477,5 +538,11 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         # cast must not be waited out by the planner — guard_in_game leaves unknown).
         p, g = make_cast(goal)
         return p, g, guard_in_game
+    if name == "learn":
+        # goal = "<select_key> <col> <row>" (e.g. "F1 2 1"). In-game guard (the open
+        # learn panel covers hud_menubar -> phase reads unknown; blind clicks must
+        # not be waited out).
+        p, g = make_learn_skill(goal)
+        return p, g, guard_in_game
     raise ValueError(f"unknown behaviour {name!r} "
-                     "(want drive|host|start|join|share|send_resource|pick_hero|cast)")
+                     "(want drive|host|start|join|share|send_resource|pick_hero|cast|learn)")

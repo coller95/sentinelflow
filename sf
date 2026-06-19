@@ -17,11 +17,13 @@
 #   sf phase <name> [--json]   detect the current screen
 #   sf situation <name> [--json] the affordance view (decisions + live targets)
 #   sf options <name> [--json]  the full decision set: what you CAN + CANNOT (and why)
+#   sf see <name> [label]      the SEE harness: discovered Observations (template match; world locate)
 #   sf actions <name> [--watch] list the decisions available on the live page
 #   sf res   <name> <WxH>      set the output mode (size)
 #   sf health <name>           service health (mode/output/res/window)
 #   sf drive <name> [goal]     auto-navigate to a goal screen (default in_game)
 #   sf recon [host ho join jo] 2-instance LAN recon: host + join -> both in_game
+#   sf play <name> [plan]      autopilot: run the whole same-every-game flow (default plan 'game')
 #   sf join  <name>            join a LAN game hosted by someone else
 #   sf share <name>            in-game: share units with allies (F11 + Accept)
 #   sf send-gold   <name> <row> <clicks>  in-game: send gold to ally row (F11, +100/click, Accept)
@@ -51,7 +53,7 @@ case "$cmd" in
   bootstrap)             exec "$SCRIPTS/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
-  shot|grid|hover|discover|move|click|key|phase|situation|options|actions|res|health|ls|record|replay)
+  shot|grid|hover|discover|move|click|key|phase|situation|options|see|actions|res|health|ls|record|replay)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
   view)
@@ -62,6 +64,9 @@ case "$cmd" in
     name="${1:?usage: sf drive <name> [goal]}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour drive "$@" ;;
   recon)                 exec "$PY" "$SERVICE/apps/wc3/orchestrate.py" "$@" ;;
+  play)
+    name="${1:?usage: sf play <name> [plan]}"; shift
+    exec env SF_NAME="$name" "$PY" "$SERVICE/apps/wc3/play.py" "$name" "$@" ;;
   join)
     name="${1:?usage: sf join <name>}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour join "$@" ;;

@@ -15,7 +15,7 @@ HUD label used to VERIFY the right barracks is selected (and, later, to detect i
 """
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 from core.affordance import OptionSpec
 
@@ -29,6 +29,9 @@ class HeroSpec(TypedDict):
     barracks: str                   # a BARRACKS key
     col: int                        # card cell column (1-based, left->right)
     row: int                        # card cell row (1-based, top->bottom)
+    spawn_anchor: NotRequired[str]  # anchor present once the hero is spawned+selected
+                                    # (the hero NAME text) — POST-click spawn verify.
+                                    # Omitted -> no spawn verify (pre-click only).
 
 
 # Barracks type -> its HUD name (for verify/detect) + blind fallback coord on the
@@ -43,8 +46,8 @@ BARRACKS: dict[str, Barracks] = {
 # Hero key -> barracks type + card cell (1-based). Aliases welcome (frog == clawed).
 # Verified: clawed = INT col2/row2 = "Clawed, Mur'gul Shadowcaster" (the purple frog).
 HEROES: dict[str, HeroSpec] = {
-    "clawed":  {"barracks": "intelligence", "col": 2, "row": 2},
-    "frog":    {"barracks": "intelligence", "col": 2, "row": 2},   # alias of clawed
+    "clawed":  {"barracks": "intelligence", "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},
+    "frog":    {"barracks": "intelligence", "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # alias of clawed
     "muradin": {"barracks": "strength",     "col": 2, "row": 2},
     "halahk":  {"barracks": "strength",     "col": 2, "row": 1},
 }
@@ -59,6 +62,13 @@ CARD_ROW_Y: tuple[float, ...] = (0.788, 0.865, 0.942)
 def card_cell(col: int, row: int) -> tuple[float, float]:
     """The normalized click target for command-card cell (col,row), 1-based."""
     return (CARD_COL_X[col - 1], CARD_ROW_Y[row - 1])
+
+
+# The hero command-card "learn skills" (+) button = cell col4/row2 (verified live:
+# F1 selects the hero, clicking here opens the skill-learn panel — a fixed 3x4
+# grid of learnable skills at the SAME card geometry, so card_cell(col,row)
+# addresses a skill in the opened panel too).
+LEARN_BUTTON: tuple[float, float] = card_cell(4, 2)
 
 
 # --- ABILITY REGISTRY -------------------------------------------------------

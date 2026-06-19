@@ -29,6 +29,7 @@ Routes:
   GET  /window                         {name,class,xid,rect}
   GET  /phase[?json|?anchor=N|?actions] detection (preloaded anchors)
   GET  /situation                      the affordance view (Situation JSON)
+  GET  /see[?query=LABEL]              the SEE harness: discovered Observations (template match)
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
   GET  /grid[?x0&y0&x1&y1&step]         image/png: frame upscaled + labeled native-px grid (locate)
@@ -214,6 +215,16 @@ def _job_situation() -> tuple[int, JSON]:
     control.shot(f)
     sit = _coupler.perceive(f, control.screen())
     return 200, cast(JSON, sit)
+
+
+def _job_see(query: str | None) -> tuple[int, JSON]:
+    """The SEE harness: capture + the coupler's Perceiver -> discovered
+    Observations. Mirrors _job_situation (one frame, whole job on the worker
+    thread). `query` narrows to one sprite label; absent -> report all."""
+    f = f"/tmp/{NAME}-see.png"
+    control.shot(f)
+    obs = _coupler.see(f, control.screen(), query)
+    return 200, {"query": query, "observations": cast(JSON, obs)}
 
 
 def _job_shot(out: str) -> bytes:
@@ -587,6 +598,10 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             return _json_response(code, payload)
         if path == "/situation":
             code, payload = await run_device(_job_situation)
+            return _json_response(code, payload)
+        if path == "/see":
+            query = qs["query"][0] if "query" in qs else None
+            code, payload = await run_device(lambda: _job_see(query))
             return _json_response(code, payload)
         if path == "/behaviour":
             code, payload = await _behaviour_status(qs)
