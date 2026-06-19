@@ -183,11 +183,15 @@ class TestWatchJoinPersistentRearm(unittest.TestCase):
         flick = p.next(_sit("unknown"))
         assert flick is not None
         self.assertTrue(flick.wait)          # transient -> wait, NOT a re-arm
-        # still joined: a following lobby frame keeps supervising (a wait), proving
-        # the flicker did not re-arm.
+        # still joined: a following lobby frame keeps SUPERVISING — assert the exact
+        # supervising signature (wait, settle==2.0, no intent). A wrongly re-armed
+        # planner would route lobby through POLL/inner (different settle/intent), so
+        # this discriminates supervise-vs-rearmed (not just "some wait").
         again = p.next(_sit("lobby"))
         assert again is not None
         self.assertTrue(again.wait)
+        self.assertEqual(again.settle, 2.0)
+        self.assertIsNone(again.intent)
 
     def test_one_shot_terminates_on_kick(self) -> None:
         p = self._joined()

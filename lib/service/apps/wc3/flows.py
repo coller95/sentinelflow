@@ -715,6 +715,10 @@ class WatchJoinPlanner:
             return self._refresh_q.pop(0)
         # TERMINAL SUCCESS: the host Started (lobby -> loading -> in_game). STOP
         # watching. MUST precede kick handling so a normal Start is never a "kick".
+        # In_game is the REAL terminal; `loading` is a defensive belt — in the wired
+        # behaviour guard_in_game waits `loading` out BEFORE it reaches the planner,
+        # so the loading arm normally never fires (it guards a planner used without
+        # that guard, e.g. a unit test).
         if tag in ("in_game", "loading"):
             return None
         # SUPERVISING: we have joined and sit in the lobby keeping watch.
