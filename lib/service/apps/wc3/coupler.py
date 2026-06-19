@@ -596,10 +596,12 @@ class WC3Coupler:
             return False
         return detect.match_in_region(frame, tmpl, band, canon=CANON) >= _LOBBY_MATCH
 
-    def decide(self, state: GameState) -> list[Decision]:
+    def decide(self, state: GameState, hero: str = "frog") -> list[Decision]:
         """The twin -> recommended actions (the situation->decision layer). Pure;
-        the WC3 policy lives in apps/wc3/policy.decide."""
-        return policy.decide(state)
+        the WC3 policy lives in apps/wc3/policy.decide. `hero` selects WHICH hero's
+        ability policy to apply (the routine threads its configured hero so a non-frog
+        hero reacts with its OWN abilities, not the frog default)."""
+        return policy.decide(state, hero)
 
     async def enact(self, decision: Decision, effector: Effector) -> None:
         """Execute ONE Decision on the device (the actor's act seam — core.actor
@@ -654,10 +656,11 @@ class WC3Coupler:
         flow registry (flows.make_planner)."""
         return flows.make_planner(name, goal)
 
-    def routine_rules(self, spec: str) -> list[Rule]:
-        """A routine `spec` ("<hero> [lane]") -> the WC3 common rule list (the
-        prioritized Rule list run_routine drives). The service asks the coupler for
-        the rules (like it asks for flow()) so core/ stays app-agnostic — the rule
-        DATA + predicates live here. Raises on an unknown hero."""
-        rules, _cfg = routine.routine_rules(spec)
-        return rules
+    def routine_rules(self, spec: str) -> tuple[list[Rule], str]:
+        """A routine `spec` ("<hero> [lane]") -> (the WC3 common rule list, the
+        resolved hero). The service asks the coupler for the rules (like it asks for
+        flow()) so core/ stays app-agnostic — the rule DATA + predicates live here.
+        The hero is returned so the service can thread it into the react path
+        (coupler.decide(twin, hero)). Raises on an unknown hero."""
+        rules, cfg = routine.routine_rules(spec)
+        return rules, cfg.hero

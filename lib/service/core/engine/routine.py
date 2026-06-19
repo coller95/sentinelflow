@@ -97,8 +97,11 @@ EnactReact = Callable[[GameState], Awaitable[None]]
 Settle = Callable[[float], Awaitable[None]]
 
 # Tags that END the routine (game over / left the game): the loop returns. The app
-# passes its own (e.g. {"defeat","main_menu","lan"}).
-STOP_TAGS = frozenset({"defeat", "main_menu", "lan"})
+# passes its own. `lobby` is included: the routine runs in_game, so a drop back to
+# the lobby (a Dark-map wipe, a kick) means we left the game -> end promptly. (Note
+# `defeat` is aspirational — detect emits no `defeat` phase yet, CLAUDE.md — but
+# main_menu/lan/lobby still catch every real exit.)
+STOP_TAGS = frozenset({"defeat", "main_menu", "lan", "lobby"})
 # Transient tags: settle + re-read, never dispatch a rule on them.
 WAIT_TAGS = frozenset({"loading", "unknown"})
 MAX_CYCLES = 1000          # default loop cap (a maintain-the-play loop)
@@ -118,7 +121,8 @@ class RoutineOutcome:
 async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
                       enact_react: EnactReact, rules: list[Rule], memory: RoutineMemory,
                       *, settle: Settle, idle_settle: float = 2.0,
-                      wait_settle: float = 1.0, max_cycles: int = MAX_CYCLES,
+                      wait_settle: float = 1.0, react_settle: float = 1.0,
+                      max_cycles: int = MAX_CYCLES,
                       stop_tags: frozenset[str] = STOP_TAGS,
                       wait_tags: frozenset[str] = WAIT_TAGS) -> RoutineOutcome:
     """Drive the routine: each cycle read a FRESH twin, dispatch the top fireable
@@ -155,10 +159,17 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
             continue
 
         fired.append(rule.name)
-        if rule.kind == "flow" and rule.flow is not None:
+        # Explicit dispatch on KIND (never infer from flow presence): a misconfigured
+        # flow rule with no payload raises loudly rather than silently reacting.
+        if rule.kind == "react":
+            await enact_react(twin)
+            # Pace the loop: a react cycle can be a no-op (policy idle -> enact does
+            # nothing) — settle so an idle react doesn't busy-spin fresh captures.
+            await settle(react_settle)
+        elif rule.flow is not None:
             ok = await run_flow(rule.flow[0], rule.flow[1])
             if ok and rule.once_key is not None:
                 memory[rule.once_key] = True
         else:
-            await enact_react(twin)
+            raise ValueError(f"flow rule {rule.name!r} has no flow payload")
     return RoutineOutcome("max_cycles", max_cycles, tag, fired)

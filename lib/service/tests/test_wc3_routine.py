@@ -36,7 +36,7 @@ from apps.wc3.routine import (  # noqa: E402
     make_common_rules,
     routine_rules,
 )
-from core.engine.model import GameState, Selection  # noqa: E402
+from core.engine.model import GameState, MinimapState, Selection  # noqa: E402
 from core.engine.routine import RoutineMemory, Rule, select_rule  # noqa: E402
 
 
@@ -45,13 +45,24 @@ def _sel(present: bool, is_hero: bool | None) -> Selection:
             "hp_frac": None, "mana_frac": None}
 
 
+def _threat_minimap() -> MinimapState:
+    """A minimap with an enemy AT the base + unknown camera -> policy.decide returns
+    `retreat` (an ACT), so the react rule's `when` (which gates on policy having a
+    real act this cycle) fires. camera None -> the retreat drift-gate recentres."""
+    return {"enemy_strength": 0.2, "own_strength": 0.1, "camera": None,
+            "enemy_near_base": True}
+
+
 def _twin(tag: str = "in_game", *, present: bool = True,
           is_hero: bool | None = True, gold: int | None = None,
-          stop_idle: bool | None = None) -> GameState:
-    """A minimal in-game-ish GameState literal: the WC3 routine predicates read only
-    tag / selection / gold / stop_idle, so card/minimap/lobby stay empty/None."""
+          stop_idle: bool | None = None, threat: bool = False) -> GameState:
+    """A minimal in-game-ish GameState literal. The routine predicates read tag /
+    selection / gold / stop_idle; `threat=True` adds an enemy-near-base minimap so
+    policy.decide yields an ACT (retreat) and the react rule fires (else react yields
+    to the lower economy/positioning rules — the corrected priority)."""
     return {"tag": tag, "selection": _sel(present, is_hero), "card": [],
-            "lobby": None, "minimap": None, "gold": gold, "stop_idle": stop_idle}
+            "lobby": None, "minimap": _threat_minimap() if threat else None,
+            "gold": gold, "stop_idle": stop_idle}
 
 
 def _pick(twin: GameState, rules: list[Rule], mem: RoutineMemory) -> str | None:
@@ -74,12 +85,19 @@ class TestCommonRules(unittest.TestCase):
         twin = _twin(present=True, is_hero=True)
         self.assertEqual(_pick(twin, self.rules, {}), "share")
 
-    def test_hero_present_shared_reacts(self) -> None:
-        # hero up + shared in memory -> pick False, share spent -> react is chosen
-        # (NOT pick/share).
-        twin = _twin(present=True, is_hero=True)
+    def test_hero_present_shared_reacts_on_threat(self) -> None:
+        # hero up + shared + a THREAT (enemy near base -> policy.decide=retreat) ->
+        # pick False, share spent, react has a real act -> react is chosen.
+        twin = _twin(present=True, is_hero=True, threat=True)
         mem: RoutineMemory = {SHARED: True}
         self.assertEqual(_pick(twin, self.rules, mem), "react")
+
+    def test_hero_present_shared_idle_no_react(self) -> None:
+        # hero up + shared but IDLE (no threat, no ready ability) -> react YIELDS
+        # (policy.decide has no act) -> with nothing else eligible, None fires.
+        twin = _twin(present=True, is_hero=True)        # no threat, gold None, stop None
+        mem: RoutineMemory = {SHARED: True}
+        self.assertIsNone(_pick(twin, self.rules, mem))
 
     def test_present_via_spawned_hero_only(self) -> None:
         # `present` True but is_hero unknown (the spawned-hero fallback) still counts
@@ -100,12 +118,16 @@ class TestCommonRules(unittest.TestCase):
         busy = _twin(present=True, is_hero=True, stop_idle=False)
         self.assertIsNone(_pick(busy, no_react, mem))
 
-    def test_react_pre_empts_go_lane_when_present(self) -> None:
-        # react sits ABOVE go_lane: even when idle, the FULL list picks react first
-        # (the reactive cycle pre-empts lane-pushing).
+    def test_react_priority_threat_preempts_idle_yields(self) -> None:
+        # The corrected priority: react sits ABOVE go_lane, but only FIRES on a real
+        # act. With a THREAT, react pre-empts go_lane (survival first). When IDLE (no
+        # threat) react YIELDS, so go_lane (Stop button lit) becomes reachable — this
+        # is the fix: an always-on react would make go_lane dead by priority.
         mem: RoutineMemory = {SHARED: True}
-        idle = _twin(present=True, is_hero=True, stop_idle=True)
-        self.assertEqual(_pick(idle, self.rules, mem), "react")
+        idle_threatened = _twin(present=True, is_hero=True, stop_idle=True, threat=True)
+        self.assertEqual(_pick(idle_threatened, self.rules, mem), "react")
+        idle_safe = _twin(present=True, is_hero=True, stop_idle=True)   # no threat
+        self.assertEqual(_pick(idle_safe, self.rules, mem), "go_lane")
 
     def test_gold_none_never_sends(self) -> None:
         # gold None (the dormant send_gold rule): send_gold must NEVER be selected.

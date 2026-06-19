@@ -675,11 +675,13 @@ async def _routine_run_flow(name: str, goal: str) -> bool:
         return False
 
 
-async def _routine_enact_react(twin: GameState) -> None:
-    """ONE reactive policy cycle for the given twin: coupler.decide(twin) -> enact
-    the top decision through the device (as /act does for one step). idle/alert/wait
-    decisions are no-ops in coupler.enact (the routine just settles next cycle)."""
-    decisions = _coupler.decide(twin)
+async def _routine_enact_react(twin: GameState, hero: str) -> None:
+    """ONE reactive policy cycle for the given twin: coupler.decide(twin, hero) ->
+    enact the top decision through the device (as /act does for one step). idle/alert/
+    wait decisions are no-ops in coupler.enact (the routine just settles next cycle).
+    `hero` threads the routine's configured hero so the react path uses ITS abilities
+    (not the frog default)."""
+    decisions = _coupler.decide(twin, hero)
     if decisions:
         await _coupler.enact(decisions[0], ServiceEffector())
 
@@ -699,11 +701,11 @@ async def _run_routine_task(job: BehaviourJob, done: asyncio.Event,
     run_device job; settles sleep on the loop."""
     global _behaviour
     try:
-        rules = _coupler.routine_rules(spec)
+        rules, hero = _coupler.routine_rules(spec)
         memory: routine.RoutineMemory = {}
         outcome = await routine.run_routine(
             lambda: run_device(_job_state_raw), _routine_run_flow,
-            _routine_enact_react, rules, memory,
+            lambda twin: _routine_enact_react(twin, hero), rules, memory,
             settle=_routine_settle, max_cycles=max_cycles,
             wait_tags=_coupler.wait_tags)
         job["state"] = "done"

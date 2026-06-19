@@ -363,7 +363,10 @@ def cmd_behaviour(args: list[str]) -> None:
     name = args[0]
     body: JSON = {"name": name}
     if len(args) > 1:
-        body["goal"] = args[1]
+        # JOIN the trailing args into one goal (not just args[1]) so multi-token
+        # specs reach the service intact: `behaviour routine frog 2` -> "frog 2"
+        # (the lane survives), `go_lane mid 2`, etc. — matches cmd_pick_hero.
+        body["goal"] = " ".join(args[1:])
     _await_outcome(name, _start_behaviour(name, body))
 
 

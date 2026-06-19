@@ -13,9 +13,10 @@ PRIORITY = list order (core.engine.routine.select_rule walks it; first fireable
 wins). The order here is deliberate:
   1. pick      — no hero yet -> get one (idempotent: a spawned hero stops it).
   2. share     — hero up, not yet shared -> share units (once).
-  3. react     — ALWAYS-eligible reactive cycle (retreat + ability cast via the
-                 policy). Sits ABOVE send_gold/go_lane so threat/casts pre-empt the
-                 economy/positioning chores every cycle the hero is up.
+  3. react     — fires ONLY when policy.decide (for this hero) has a real act this
+                 cycle (a retreat or a ready cast). Sits ABOVE send_gold/go_lane so a
+                 threat/cast pre-empts the chores — but yields to them when idle (so
+                 go_lane/send_gold are actually reachable, not dead by priority).
   4. send_gold — gold over the reserve -> send it to the host. DORMANT today (gold
                  stays None until the OCR reader lands; the predicate never fires
                  on None) — documented below.
@@ -33,7 +34,12 @@ from dataclasses import dataclass
 from core.engine.model import GameState
 from core.engine.routine import RoutineMemory, Rule
 
-from apps.wc3 import heroes
+from apps.wc3 import heroes, policy
+
+# Decisions that mean react has REAL work this cycle (a threat to flee or an ability
+# to cast) — so react fires. idle/wait/alert are NOT acts: react yields to the lower
+# economy/positioning rules (send_gold/go_lane) instead of pre-empting them.
+_ACT_ACTIONS = frozenset({"cast", "retreat", "select_hero"})
 
 
 @dataclass(frozen=True)
@@ -102,13 +108,13 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
        once the hero spawns (_has_hero True) the predicate is False, so even without
        the once_key it would stop; the once_key makes it cheap + explicit.
     2. share (once "shared"): a hero IS present and memory has not marked shared.
-    3. react (kind "react", NO once_key): ALWAYS-eligible reactive cycle — in_game
-       with a hero present. Delegates ONE policy cycle (retreat + ability cast) via
-       enact_react. NOTE: ability SPAM relies on per-hero AbilitySpecs in
-       heroes.ABILITIES, which TODAY holds only clawed/frog stack_buff — so react
-       covers retreat for every hero but only casts for frog/clawed; other heroes
-       spam nothing until their abilities are captured (honest: the cast arm is a
-       no-op for them).
+    3. react (kind "react", NO once_key): fires ONLY when policy.decide(twin, hero)
+       returns a real act (cast/retreat/select_hero) this cycle — so it pre-empts the
+       chores on a threat/cast but yields when idle (send_gold/go_lane reachable).
+       Delegates ONE policy cycle via enact_react. NOTE: ability SPAM relies on
+       per-hero AbilitySpecs in heroes.ABILITIES, which TODAY holds only clawed/frog
+       stack_buff — so react covers retreat for every hero but only casts for
+       frog/clawed; other heroes spam nothing until their abilities are captured.
     4. send_gold (flow, NO once_key): twin.gold is not None AND gold > reserve.
        DORMANT today — twin.gold stays None until the digit-OCR gold reader lands,
        and the predicate never fires on None, so this rule cannot select yet. It
@@ -131,9 +137,16 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
                 and not m.get(SHARED))
 
     def when_react(twin: GameState, _m: RoutineMemory) -> bool:
-        # ALWAYS-eligible reactive cycle: in_game with a hero up. policy.decide owns
-        # the retreat/cast choice each cycle; this just gates "we are set up to react".
-        return twin["tag"] == "in_game" and _has_hero(twin)
+        # React fires ONLY when policy.decide (for THIS hero) has a real act this
+        # cycle — a threat to retreat from or a ready ability to cast. When the hero
+        # is idle (no threat, nothing ready), react yields so the lower rules
+        # (send_gold/go_lane) can run — otherwise an always-on react would
+        # structurally pre-empt them every cycle. Threads cfg.hero so non-frog heroes
+        # react with THEIR own policy (not the frog default).
+        if not (twin["tag"] == "in_game" and _has_hero(twin)):
+            return False
+        decisions = policy.decide(twin, hero)
+        return bool(decisions) and decisions[0]["action"] in _ACT_ACTIONS
 
     def when_send_gold(twin: GameState, _m: RoutineMemory) -> bool:
         # gold over the reserve -> send the surplus. DORMANT: gold is None today

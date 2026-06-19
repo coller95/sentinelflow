@@ -68,20 +68,21 @@ class Coupler(Protocol):
         can't read stays None (honest UNKNOWN)."""
         ...
 
-    def decide(self, state: GameState) -> list[Decision]:
+    def decide(self, state: GameState, hero: str = "frog") -> list[Decision]:
         """The twin -> the recommended actions (the situation->decision layer). The
-        app owns the policy (apps/wc3/policy.decide); pure over the GameState."""
+        app owns the policy (apps/wc3/policy.decide); pure over the GameState. `hero`
+        selects which hero's ability policy applies (the routine threads its hero)."""
         ...
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         """A named behaviour -> its (planner, resolved goal, guard_fn)."""
         ...
 
-    def routine_rules(self, spec: str) -> list[Rule]:
-        """A routine `spec` -> the app's prioritized core.engine.routine.Rule list
-        (the in-game PLAY as data). The service drives run_routine over these, the
-        same way it asks for flow() — so core/ stays app-agnostic (the rule data +
-        predicates live in the app coupler)."""
+    def routine_rules(self, spec: str) -> tuple[list[Rule], str]:
+        """A routine `spec` -> (the app's prioritized core.engine.routine.Rule list,
+        the resolved hero). The service drives run_routine over the rules the same way
+        it asks for flow() — so core/ stays app-agnostic (the rule data + predicates
+        live in the app coupler) — and threads the hero into the react path."""
         ...
 
     async def enact(self, decision: Decision, effector: Effector) -> None:

@@ -173,5 +173,49 @@ class TestResolveCell(unittest.TestCase):
                                  heroes.card_cell(c, r))
 
 
+class TestStopIdle(unittest.TestCase):
+    """(d) read_state derives stop_idle from the Stop command-card cell being LIT.
+    A fully-bright card -> the Stop cell reads ready -> stop_idle True; a dark card
+    -> not ready -> False; off in_game -> None. (The exact Stop cell is provisional /
+    NEEDS-LIVE-VERIFY, but the DERIVATION wiring is what this locks.)"""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+        self._in_game = True
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            # hud_menubar present -> tag in_game; absent -> off in_game (stop_idle None).
+            return ({"hud_menubar": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                     "nw": 0.05, "nh": 0.05}} if self._in_game else {})
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _frame(self, value: int) -> str:
+        frame = np.full((H, W, 3), value, dtype=np.uint8)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_lit_stop_cell_is_idle(self) -> None:
+        st = self.cpl.read_state(self._frame(255), SCREEN)   # all cells lit
+        self.assertIs(st["stop_idle"], True)
+
+    def test_dark_stop_cell_not_idle(self) -> None:
+        st = self.cpl.read_state(self._frame(0), SCREEN)     # no cell lit
+        self.assertIs(st["stop_idle"], False)
+
+    def test_off_in_game_stop_idle_none(self) -> None:
+        self._in_game = False
+        st = self.cpl.read_state(self._frame(255), SCREEN)
+        self.assertIsNone(st["stop_idle"])
+
+
 if __name__ == "__main__":
     unittest.main()
