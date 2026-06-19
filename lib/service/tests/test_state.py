@@ -15,15 +15,18 @@ import os
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 
 import cv2
 import numpy as np
+from cv2.typing import MatLike
 
 # package root = lib/service (so `core.*` / `apps.*` resolve).
 _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
+from apps.wc3 import coupler as wc3_coupler  # noqa: E402
 from apps.wc3 import heroes  # noqa: E402
 from apps.wc3.coupler import EMPTY_FLOOR, READY_FLOOR, WC3Coupler  # noqa: E402
 from core.engine import detect  # noqa: E402
@@ -223,6 +226,95 @@ class TestColorRatio(unittest.TestCase):
             detect.region_color_ratio(f, region, (0, 162, 0), tol=40,
                                       full_baseline=1.0),
             0.0)
+
+
+class TestMinimap(unittest.TestCase):
+    """The minimap sub-model (_read_minimap, cheap CV): enemy-colour pixels in the
+    minimap region -> enemy_strength>0; a white rectangle -> camera not None; an
+    all-dark minimap -> ~0 strengths and camera None. Synthetic frames painted into
+    the coupler's (placeholder) minimap region; force in_game so read_state fills
+    minimap, and verify it is None off in_game (lobby / menu)."""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _force_phase(self, found: dict[str, object]) -> None:
+        def fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                 canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            return found
+        detect.find_anchors = fake  # type: ignore[assignment]
+
+    def _region_px(self) -> tuple[int, int, int, int]:
+        nx0, ny0, nx1, ny1 = wc3_coupler._MINIMAP_REGION  # type: ignore[attr-defined]
+        return (round(nx0 * W), round(ny0 * H), round(nx1 * W), round(ny1 * H))
+
+    def _frame(self, paint: Callable[[MatLike], None] | None = None) -> str:
+        frame = np.zeros((H, W, 3), dtype=np.uint8)
+        if paint is not None:
+            paint(frame)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_enemy_pixels_give_strength(self) -> None:
+        x0, y0, _x1, _y1 = self._region_px()
+        color = wc3_coupler._ENEMY_COLOR_BGR  # type: ignore[attr-defined]
+
+        def paint(f: MatLike) -> None:
+            f[y0 + 5:y0 + 25, x0 + 5:x0 + 25] = color
+        path = self._frame(paint)
+        self._force_phase({"hud_menubar": {"score": 0.99}})
+        st = self.cpl.read_state(path, SCREEN)
+        mm = st["minimap"]
+        assert mm is not None
+        self.assertGreater(mm["enemy_strength"], 0.0)
+
+    def test_white_box_gives_camera(self) -> None:
+        x0, y0, _x1, _y1 = self._region_px()
+
+        def paint(f: MatLike) -> None:
+            f[y0 + 10:y0 + 30, x0 + 10:x0 + 30] = (255, 255, 255)
+        path = self._frame(paint)
+        self._force_phase({"hud_menubar": {"score": 0.99}})
+        st = self.cpl.read_state(path, SCREEN)
+        mm = st["minimap"]
+        assert mm is not None
+        self.assertIsNotNone(mm["camera"])
+        cam = mm["camera"]
+        assert cam is not None
+        self.assertTrue(0.0 <= cam[0] <= 1.0 and 0.0 <= cam[1] <= 1.0)
+
+    def test_all_dark_zero_and_no_camera(self) -> None:
+        path = self._frame()                                 # all-black
+        self._force_phase({"hud_menubar": {"score": 0.99}})
+        st = self.cpl.read_state(path, SCREEN)
+        mm = st["minimap"]
+        assert mm is not None
+        self.assertEqual(mm["enemy_strength"], 0.0)
+        self.assertEqual(mm["own_strength"], 0.0)
+        self.assertIsNone(mm["camera"])
+        self.assertIsNone(mm["enemy_near_base"])
+
+    def test_minimap_only_in_game(self) -> None:
+        path = self._frame()
+        # lobby -> minimap None
+        self._force_phase({"btn_start_game": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                              "nw": 0.05, "nh": 0.05}})
+        self.assertIsNone(self.cpl.read_state(path, SCREEN)["minimap"])
+        # menu -> minimap None
+        self._force_phase({"btn_single_player": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                                 "nw": 0.05, "nh": 0.05}})
+        self.assertIsNone(self.cpl.read_state(path, SCREEN)["minimap"])
+        # in_game -> minimap present
+        self._force_phase({"hud_menubar": {"score": 0.99}})
+        self.assertIsNotNone(self.cpl.read_state(path, SCREEN)["minimap"])
 
 
 if __name__ == "__main__":

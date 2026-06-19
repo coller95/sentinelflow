@@ -297,6 +297,16 @@ def cmd_state(args: list[str]) -> None:
             race = sl["race"] if sl["race"] is not None else "-"
             print(f"  {int(sl['row'])}  {sl['kind']!s:<8} {race!s:<9}{self_mark}")
         return
+    minimap = s.get("minimap")
+    if minimap is not None:
+        mm = cast(JSON, minimap)
+        cam = mm["camera"]
+        cam_s = (f"({float(cast('list[float]', cam)[0]):.2f},"
+                 f"{float(cast('list[float]', cam)[1]):.2f})"
+                 if cam is not None else "none")
+        print(f"minimap: enemy={float(mm['enemy_strength']):.3f} "
+              f"own={float(mm['own_strength']):.3f} camera={cam_s} "
+              f"near_base={mm['enemy_near_base']}")
     card = cast("list[JSON]", s["card"])
     by_cell = {(int(c["col"]), int(c["row"])): c for c in card}
     print("card (3 rows x 4 cols — brightness, mark . empty / o occ / R ready):")

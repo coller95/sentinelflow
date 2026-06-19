@@ -45,7 +45,8 @@ def _state(tag: str = "in_game", *, present: bool = True,
                          "occupied": True, "ready": ready})
     sel: Selection = {"present": present, "is_hero": is_hero, "name": None,
                       "hp_frac": hp_frac, "mana_frac": 1.0}
-    return {"tag": tag, "selection": sel, "card": card, "lobby": None}
+    return {"tag": tag, "selection": sel, "card": card, "lobby": None,
+            "minimap": None}
 
 
 class TestPolicyDecide(unittest.TestCase):

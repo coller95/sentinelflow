@@ -52,15 +52,29 @@ class LobbyState(TypedDict):
     map: str | None              # the selected map name (None=unknown until OCR/template)
 
 
+class MinimapState(TypedDict):
+    """The minimap sub-model for one in_game frame, from CHEAP CV only (no OCR/VLM).
+    The minimap (bottom-left HUD) is the highest-value cheap signal: enemy presence
+    (red blips), own-force presence (own team colour), and the camera viewport box
+    (the white rectangle = where the camera currently looks). Filled only in_game;
+    GameState.minimap is None otherwise."""
+    enemy_strength: float                  # enemy-colour pixel density/area in the minimap [0,1]
+    own_strength: float                    # own-team-colour pixel density/area [0,1]
+    camera: tuple[float, float] | None     # viewport-box centre, NORMALIZED 0..1 WITHIN the minimap; None=not found
+    enemy_near_base: bool | None           # derived threat flag; None=unknown
+
+
 class GameState(TypedDict):
     """The visible twin for one frame: phase tag, the selection, the 12 card cells,
     and (on a lobby screen) the lobby sub-model. `lobby` is None off a lobby
-    screen; `card`/`selection` are the in-game fields (empty/all-None off in_game).
+    screen; `card`/`selection` are the in-game fields (empty/all-None off in_game);
+    `minimap` is the in-game minimap sub-model (None off in_game).
     Superset — /state consumers reading tag/selection/card stay valid."""
     tag: str                 # the derived phase tag (reuses phase detection)
     selection: Selection     # what (if anything) is selected (all-empty off in_game)
     card: list[Slot]         # the 12 command-card cells (empty list off in_game)
     lobby: LobbyState | None  # the lobby sub-model on a lobby screen, else None
+    minimap: MinimapState | None  # the minimap sub-model in_game, else None
 
 
 class Decision(TypedDict):

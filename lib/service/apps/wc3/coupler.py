@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import os
 
+import cv2
+import numpy as np
 from core.device.sway import WindowMatch
 from core.engine import detect
 from core.engine.affordance import Situation, read_options
@@ -28,6 +30,7 @@ from core.engine.model import (
     GameState,
     LobbySlot,
     LobbyState,
+    MinimapState,
     Selection,
     Slot,
 )
@@ -140,6 +143,28 @@ _MANA_COLOR_BGR = _color_env("SF_MANA_COLOR", (241, 208, 187))    # cream-white 
 _HP_FULL_BASELINE = float(os.environ.get("SF_HP_FULL_BASELINE", "0.135"))
 _MANA_FULL_BASELINE = float(os.environ.get("SF_MANA_FULL_BASELINE", "0.147"))
 
+# ---- minimap sub-model geometry + colours (PLACEHOLDERS — TUNE-LIVE) ---------
+# The minimap is the bottom-left HUD region (~native x0-140 y350-480). Read with
+# cheap CV only: enemy/own colour density + the white viewport box centroid. The
+# region + colours below are PLACEHOLDERS chosen to give plausible numbers so the
+# gate is green NOW; a sibling agent measures the real region/colours live and
+# these are env-overridable (no code change to re-tune). DO NOT depend on the
+# placeholder values being exact — only the SHAPE of the output matters here.
+#
+# TUNE-LIVE: _MINIMAP_REGION (nx0,ny0,nx1,ny1) — the minimap's normalized box.
+_MINIMAP_REGION = _region_env("SF_MINIMAP_REGION", (0.0, 0.73, 0.22, 1.0))
+# TUNE-LIVE: enemy/own team blip colours (BGR) + match tolerance. Defaults: enemy
+# = WC3 red (player 1), own = blue (player 2). Replace with the measured colours.
+_ENEMY_COLOR_BGR = _color_env("SF_MINIMAP_ENEMY_COLOR", (40, 40, 220))   # red blips
+_OWN_COLOR_BGR = _color_env("SF_MINIMAP_OWN_COLOR", (220, 80, 40))       # blue blips
+# TUNE-LIVE: per-channel colour tolerance for the blip match (Chebyshev).
+_MINIMAP_COLOR_TOL = int(os.environ.get("SF_MINIMAP_COLOR_TOL", "60"))
+# TUNE-LIVE: grayscale floor a pixel must exceed to count as the white viewport box.
+_MINIMAP_CAMERA_WHITE = int(os.environ.get("SF_MINIMAP_CAMERA_WHITE", "200"))
+# TUNE-LIVE: enemy_strength above this within the minimap -> enemy_near_base True.
+# Placeholder threshold; None when no enemy signal at all (honestly unknown).
+_MINIMAP_THREAT = float(os.environ.get("SF_MINIMAP_THREAT", "0.02"))
+
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "assets", "anchors")
@@ -248,11 +273,13 @@ class WC3Coupler:
 
         if tag == "in_game":
             card, selection = self._read_in_game(frame, found)
-            return {"tag": tag, "selection": selection, "card": card, "lobby": None}
+            return {"tag": tag, "selection": selection, "card": card,
+                    "lobby": None, "minimap": self._read_minimap(frame)}
         if tag == "lobby":
             return {"tag": tag, "selection": _empty_selection(), "card": [],
-                    "lobby": self._read_lobby(frame, found)}
-        return {"tag": tag, "selection": _empty_selection(), "card": [], "lobby": None}
+                    "lobby": self._read_lobby(frame, found), "minimap": None}
+        return {"tag": tag, "selection": _empty_selection(), "card": [],
+                "lobby": None, "minimap": None}
 
     def _read_in_game(self, frame: str, found: Found
                       ) -> tuple[list[Slot], Selection]:
@@ -288,6 +315,60 @@ class WC3Coupler:
             "is_hero": is_hero, "name": None,
             "hp_frac": hp_frac, "mana_frac": mana_frac}
         return card, selection
+
+    def _read_minimap(self, frame: str) -> MinimapState:
+        """One in_game frame -> the MinimapState sub-model (cheap CV only).
+
+        enemy_strength / own_strength: blip-colour pixel density inside the minimap
+        region (detect.region_color_ratio with full_baseline=1.0 -> raw density of
+        the team colour). camera: the bright-white viewport box — threshold the
+        minimap crop on high grayscale, take the centroid of the white pixels, and
+        normalize WITHIN the minimap region (None if no white pixels found).
+        enemy_near_base: derived threat flag — True/False once there is ANY enemy
+        signal (enemy_strength compared to _MINIMAP_THREAT), else None (unknown).
+
+        All geometry/colours are PLACEHOLDERS (TUNE-LIVE) — this runs and yields
+        plausible numbers with no live tuning so the gate stays green."""
+        enemy_strength = detect.region_color_ratio(
+            frame, _MINIMAP_REGION, _ENEMY_COLOR_BGR,
+            tol=_MINIMAP_COLOR_TOL, full_baseline=1.0)
+        own_strength = detect.region_color_ratio(
+            frame, _MINIMAP_REGION, _OWN_COLOR_BGR,
+            tol=_MINIMAP_COLOR_TOL, full_baseline=1.0)
+        camera = self._minimap_camera(frame)
+        enemy_near_base: bool | None = (
+            None if enemy_strength <= 0.0 else enemy_strength >= _MINIMAP_THREAT)
+        return {"enemy_strength": enemy_strength, "own_strength": own_strength,
+                "camera": camera, "enemy_near_base": enemy_near_base}
+
+    def _minimap_camera(self, frame: str) -> tuple[float, float] | None:
+        """The white viewport-box centre, NORMALIZED 0..1 WITHIN the minimap region.
+
+        Crop the minimap region, grayscale-threshold on _MINIMAP_CAMERA_WHITE, and
+        take the centroid of the white pixels (the box outline). None when nothing
+        crosses the threshold (no box visible). Cheap CV, no OCR. The frame-load /
+        empty-crop failure modes mirror detect.region_mean."""
+        img = cv2.imread(frame)
+        if img is None:
+            return None
+        h = int(img.shape[0])
+        w = int(img.shape[1])
+        nx0, ny0, nx1, ny1 = _MINIMAP_REGION
+        x0 = max(0, min(w, round(nx0 * w)))
+        x1 = max(0, min(w, round(nx1 * w)))
+        y0 = max(0, min(h, round(ny0 * h)))
+        y1 = max(0, min(h, round(ny1 * h)))
+        if x1 <= x0 or y1 <= y0:
+            return None
+        gray = cv2.cvtColor(img[y0:y1, x0:x1], cv2.COLOR_BGR2GRAY)
+        ys, xs = np.where(gray >= _MINIMAP_CAMERA_WHITE)
+        if xs.size == 0:
+            return None
+        cw = float(x1 - x0)
+        ch = float(y1 - y0)
+        cx = float(xs.mean()) / cw if cw > 0 else 0.0
+        cy = float(ys.mean()) / ch if ch > 0 else 0.0
+        return (round(cx, 4), round(cy, 4))
 
     def _read_lobby(self, frame: str, found: Found) -> LobbyState:
         """One lobby frame -> the LobbyState sub-model (cheap CV, host OR joiner).

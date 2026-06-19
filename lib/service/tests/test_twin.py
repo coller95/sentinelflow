@@ -49,7 +49,8 @@ def _card(ready: dict[tuple[int, int], bool] | None = None) -> list[Slot]:
 def _state(tag: str = "in_game", sel: Selection | None = None,
            card: list[Slot] | None = None) -> GameState:
     return {"tag": tag, "selection": sel or _sel(),
-            "card": card if card is not None else _card(), "lobby": None}
+            "card": card if card is not None else _card(), "lobby": None,
+            "minimap": None}
 
 
 def _kinds(events: list[Event]) -> list[str]:
