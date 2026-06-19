@@ -48,8 +48,10 @@ def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = 
                       "hp_frac": 1.0, "mana_frac": 1.0}
     mm: MinimapState | None = None
     if enemy_near_base is not None:
+        # camera far from RETREAT_BASE (0.5,0.5) so a True threat drifts enough to
+        # actually emit a retreat (the policy's camera-drift gate).
         mm = {"enemy_strength": 0.2 if enemy_near_base else 0.0, "own_strength": 0.1,
-              "camera": (0.5, 0.5), "enemy_near_base": enemy_near_base}
+              "camera": (0.1, 0.9), "enemy_near_base": enemy_near_base}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None, "minimap": mm}
 
 
@@ -114,6 +116,13 @@ class TestActor(unittest.TestCase):
         expect = geometry.recenter_click(MINIMAP_REGION, (0.5, 0.5))
         self.assertEqual(eff.acts(), [("click", expect)])
         self.assertTrue(out["ok"])
+
+    def test_threat_and_ready_enacts_only_retreat(self) -> None:
+        # both a ready cast AND a threat present: the actor enacts ONLY the top
+        # decision (retreat) this cycle, never the whole list -> no cast clicks.
+        _out, eff = _run([_twin(ready=True, enemy_near_base=True), _twin(tag="main_menu")])
+        expect = geometry.recenter_click(MINIMAP_REGION, (0.5, 0.5))
+        self.assertEqual(eff.acts(), [("click", expect)])
 
     def test_select_hero_presses_hotkey(self) -> None:
         _out, eff = _run([_twin(present=False, is_hero=None), _twin(tag="main_menu")])

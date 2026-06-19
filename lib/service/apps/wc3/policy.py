@@ -23,11 +23,33 @@ an ability is one ABILITIES entry; the policy needs no change.
 """
 from __future__ import annotations
 
+import os
+
+from core.engine import geometry
 from core.engine.model import Decision, GameState
 
 from apps.wc3 import heroes
 
 LOW_HP = 0.35      # hp_frac below this -> surface a low-hp alert (env-tunable later)
+
+
+def _point_env(name: str, default: tuple[float, float]) -> tuple[float, float]:
+    v = os.environ.get(name)
+    if not v:
+        return default
+    p = v.split()
+    return (float(p[0]), float(p[1]))
+
+
+# Where "base" sits in MINIMAP space [0,1]^2 — the retreat decision recentres the
+# camera there (the enact maps it to a minimap click via geometry.recenter_click).
+# No base detection yet, so a tunable blind default (map centre). Shared with
+# coupler.enact (which reads policy.RETREAT_BASE for the click).
+RETREAT_BASE = _point_env("SF_RETREAT_BASE", (0.5, 0.5))
+# How far the camera must sit from base (minimap-space Euclidean, geometry.
+# camera_drift) before a retreat recentre is worth a click — below it the view
+# already frames base, so retreat is suppressed (no redundant camera jump).
+RETREAT_DRIFT = float(os.environ.get("SF_RETREAT_DRIFT", "0.1"))
 
 
 def _slot_of(activate: tuple[float, float]) -> tuple[int, int]:
@@ -79,9 +101,14 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
     # click); target=None — the base coord is geometry the app layer computes.
     mm = state["minimap"]
     if mm is not None and mm["enemy_near_base"] is True:
-        out.append({"action": "retreat", "ability": None,
-                    "reason": f"enemy near base (strength {mm['enemy_strength']:.0%}) — recentre on base",
-                    "target": None})
+        # gate on camera drift: only retreat-recentre if the camera is NOT already
+        # framing base (camera unknown -> recentre to be safe). Avoids a redundant
+        # camera jump when the view is already home.
+        cam = mm["camera"]
+        if cam is None or geometry.camera_drift(cam, RETREAT_BASE) > RETREAT_DRIFT:
+            out.append({"action": "retreat", "ability": None,
+                        "reason": f"enemy near base (strength {mm['enemy_strength']:.0%}) — recentre on base",
+                        "target": None})
 
     hp = sel["hp_frac"]
     if hp is not None and hp < LOW_HP:

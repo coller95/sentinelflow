@@ -172,19 +172,9 @@ _MINIMAP_WHITE_S = int(os.environ.get("SF_MINIMAP_WHITE_S", "30"))
 _MINIMAP_THREAT = float(os.environ.get("SF_MINIMAP_ENEMY_NEAR", "0.05"))
 
 # --- actor enact config -------------------------------------------------------
-# Where "base" sits in MINIMAP space [0,1]^2 — the actor's retreat recentres the
-# camera there (via geometry.recenter_click on _MINIMAP_REGION). Default = map
-# centre; SF_RETREAT_BASE="mx my" overrides once the base is localized. (No base
-# detection yet, so this is a tunable blind default, like the other coords.)
-def _point_env(name: str, default: tuple[float, float]) -> tuple[float, float]:
-    v = os.environ.get(name)
-    if not v:
-        return default
-    p = v.split()
-    return (float(p[0]), float(p[1]))
-
-
-_RETREAT_BASE = _point_env("SF_RETREAT_BASE", (0.5, 0.5))
+# The retreat base (MINIMAP space) lives in policy (policy.RETREAT_BASE) — the
+# decision layer gates retreat on the camera's drift from it, and enact clicks
+# geometry.recenter_click(_MINIMAP_REGION, policy.RETREAT_BASE) to pan there.
 _SELECT_HERO_KEY = os.environ.get("SF_SELECT_HERO_KEY", "F1")   # first-hero hotkey
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
@@ -490,7 +480,7 @@ class WC3Coupler:
         elif action == "select_hero":
             await effector.key(_SELECT_HERO_KEY)
         elif action == "retreat":
-            nx, ny = geometry.recenter_click(_MINIMAP_REGION, _RETREAT_BASE)
+            nx, ny = geometry.recenter_click(_MINIMAP_REGION, policy.RETREAT_BASE)
             await effector.click(nx, ny)
 
     async def _enact_cast(self, decision: Decision, effector: Effector) -> None:

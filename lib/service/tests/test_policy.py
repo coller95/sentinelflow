@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from typing import cast
 
 # package root = lib/service (so `core.*` / `apps.*` resolve).
 _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -31,14 +32,20 @@ STACK_SLOT = (2, 3)
 STACK_TARGET = (0.833, 0.948)
 
 
+_NO_MINIMAP = object()   # sentinel: no minimap attached (vs a present flag of None)
+
+
 def _state(tag: str = "in_game", *, present: bool = True,
            is_hero: bool | None = True, hp_frac: float | None = 1.0,
            ready_slots: set[tuple[int, int]] | None = None,
-           enemy_near_base: bool | None = None) -> GameState:
+           enemy_near_base: object = _NO_MINIMAP,
+           camera: tuple[float, float] | None = (0.1, 0.9)) -> GameState:
     """A synthetic GameState twin: every card cell occupied, only `ready_slots`
     ready (the rest occupied-but-not-ready). selection fields are overridable.
-    `enemy_near_base` not None -> attach a minimap sub-model carrying that threat
-    flag (else minimap is None, as off a non-in_game frame)."""
+    `enemy_near_base` given (incl. an explicit None=unknown) -> attach a minimap
+    sub-model carrying that flag; the _NO_MINIMAP sentinel leaves minimap None (as
+    off a non-in_game frame). `camera` defaults to (0.1,0.9) — far from the default
+    RETREAT_BASE (0.5,0.5), so a True threat drifts enough to actually retreat."""
     ready_slots = ready_slots or set()
     card: list[Slot] = []
     for col in range(1, 5):
@@ -49,9 +56,10 @@ def _state(tag: str = "in_game", *, present: bool = True,
     sel: Selection = {"present": present, "is_hero": is_hero, "name": None,
                       "hp_frac": hp_frac, "mana_frac": 1.0}
     mm: MinimapState | None = None
-    if enemy_near_base is not None:
-        mm = {"enemy_strength": 0.2 if enemy_near_base else 0.0, "own_strength": 0.1,
-              "camera": (0.5, 0.5), "enemy_near_base": enemy_near_base}
+    if enemy_near_base is not _NO_MINIMAP:
+        flag = cast("bool | None", enemy_near_base)
+        mm = {"enemy_strength": 0.2 if flag else 0.0, "own_strength": 0.1,
+              "camera": camera, "enemy_near_base": flag}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None,
             "minimap": mm}
 
@@ -94,6 +102,21 @@ class TestPolicyDecide(unittest.TestCase):
     def test_retreat_and_low_hp_order(self) -> None:
         out = policy.decide(_state(hp_frac=0.1, ready_slots=set(), enemy_near_base=True))
         self.assertEqual([d["action"] for d in out], ["retreat", "alert"])
+
+    def test_camera_already_on_base_suppresses_retreat(self) -> None:
+        # camera AT base (within RETREAT_DRIFT) -> no redundant recentre, just idle
+        out = policy.decide(_state(ready_slots=set(), enemy_near_base=True,
+                                   camera=policy.RETREAT_BASE))
+        self.assertNotIn("retreat", [d["action"] for d in out])
+
+    def test_camera_unknown_still_retreats(self) -> None:
+        out = policy.decide(_state(ready_slots=set(), enemy_near_base=True, camera=None))
+        self.assertEqual(out[0]["action"], "retreat")
+
+    def test_threat_unknown_does_not_retreat(self) -> None:
+        # minimap present but the threat flag is None (unknown) -> never guess retreat
+        out = policy.decide(_state(ready_slots=set(), enemy_near_base=None))
+        self.assertNotIn("retreat", [d["action"] for d in out])
 
     def test_hero_slot_not_ready_idles(self) -> None:
         out = policy.decide(_state(ready_slots=set()))

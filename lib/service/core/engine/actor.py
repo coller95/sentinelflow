@@ -76,7 +76,10 @@ async def run_actor(source: TwinSource, effector: Effector, policy: Policy,
         if tag not in active_tags and tag not in wait_tags:
             return _ok(tag, step_n, acted, f"left in_game (tag={tag})")
 
-        top = policy(twin)[0]              # decide() never returns an empty list
+        decisions = policy(twin)
+        if not decisions:                  # decide() shouldn't, but never crash on it
+            return _fail(tag, step_n, acted, "policy returned no decisions")
+        top = decisions[0]
         action = top["action"]
         if action == "wait" or action in NOOP_ACTIONS:
             await effector.wait(settle)    # transient/nothing-to-do — re-read next cycle
@@ -90,4 +93,9 @@ async def run_actor(source: TwinSource, effector: Effector, policy: Policy,
 def _ok(tag: str, steps: int, acted: int, reason: str) -> Outcome:
     # steps_done reuses the Outcome shape; `acted` (real device acts) rides in reason.
     return {"ok": True, "goal": "act", "tag": tag, "steps_done": steps,
+            "reason": f"{reason}; acted {acted}"}
+
+
+def _fail(tag: str, steps: int, acted: int, reason: str) -> Outcome:
+    return {"ok": False, "goal": "act", "tag": tag, "steps_done": steps,
             "reason": f"{reason}; acted {acted}"}
