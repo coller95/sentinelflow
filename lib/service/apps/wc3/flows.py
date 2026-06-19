@@ -227,6 +227,56 @@ def make_learn_skill(spec: str) -> tuple[ScriptPlanner, str]:
     ], goal_tag=None), "")
 
 
+def make_upskill(hero: str) -> tuple[ScriptPlanner, str]:
+    """Spend skill points for `hero` (in-game): select the hero (F1), open the skill
+    menu (heroes.OPEN_SKILLS_KEY), press each skill hotkey in heroes.SKILLS learn
+    order (top-priority first; pressing a maxed/locked skill is a harmless no-op so
+    one fixed sequence covers every level), close with Esc. All KEYS (force_key) —
+    no coords, so it's robust to camera/res. One uninterrupted script."""
+    keys = heroes.skill_order(hero)
+    if keys is None:
+        raise ValueError(f"unknown hero {hero!r} for upskill (known: {sorted(heroes.SKILLS)})")
+    select_hero: IntentId = "select_hero"
+    open_skills: IntentId = "open_skills"
+    learn_key: IntentId = "learn_skill_key"
+    close_menu: IntentId = "close_menu"
+    steps = [Step(select_hero, via="key", force_key="F1", settle=0.4),
+             Step(open_skills, force_key=heroes.OPEN_SKILLS_KEY, settle=0.4)]
+    steps += [Step(learn_key, force_key=k, settle=0.2) for k in keys]
+    steps.append(Step(close_menu, force_key="Escape", settle=0.3))
+    return (ScriptPlanner(steps, goal_tag=None), "")
+
+
+def _lane_minimap(n: int) -> tuple[float, float]:
+    """Lane `n`'s minimap point, NORMALIZED. Default heroes.LANE_MINIMAP; env
+    LANE_<n>="nx ny" overrides (live-tune per render)."""
+    d = heroes.LANE_MINIMAP.get(n)
+    if d is None:
+        raise ValueError(f"unknown lane {n} (known: {sorted(heroes.LANE_MINIMAP)})")
+    return _pair(f"LANE_{n}", d)
+
+
+def make_go_lane(spec: str) -> tuple[ScriptPlanner, str]:
+    """Push lane `spec` (1-4) (in-game): click the lane's minimap point, attack-move
+    (heroes.ATTACK_MOVE_KEY) to the lane target, recenter on the hero (F1 F1 — the
+    select-twice camera-centre idiom). Blind minimap/target coords (resolution #2),
+    KEYS for the orders. ABSORBED coords -> env-overridable, NEEDS LIVE VERIFY."""
+    n = int(spec)
+    mm = _lane_minimap(n)
+    tgt = _pair("LANE_TARGET", heroes.LANE_TARGET)
+    move_minimap: IntentId = "move_minimap"
+    attack_move: IntentId = "attack_move"
+    lane_target: IntentId = "lane_target"
+    select_hero: IntentId = "select_hero"
+    return (ScriptPlanner([
+        Step(move_minimap, blind=mm, settle=0.4),
+        Step(attack_move, force_key=heroes.ATTACK_MOVE_KEY, settle=0.2),
+        Step(lane_target, blind=tgt, settle=0.4),
+        Step(select_hero, via="key", force_key="F1", settle=0.2),
+        Step(select_hero, via="key", force_key="F1", settle=0.2),
+    ], goal_tag=None), "")
+
+
 PICK_THRESHOLD = 0.85    # spawn-anchor match floor (the hero NAME text matches ~1.0)
 
 
@@ -544,5 +594,14 @@ def make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         # not be waited out).
         p, g = make_learn_skill(goal)
         return p, g, guard_in_game
-    raise ValueError(f"unknown behaviour {name!r} "
-                     "(want drive|host|start|join|share|send_resource|pick_hero|cast|learn)")
+    if name == "upskill":
+        # goal = "<hero>" (frog/admiral/thief/lord/assassin). Key-only sequence; the
+        # open skill menu covers the HUD -> in-game guard (don't wait out unknown).
+        p, g = make_upskill(goal)
+        return p, g, guard_in_game
+    if name in ("go_lane", "lane"):
+        # goal = "<1-4>". Minimap push + attack-move; in-game guard.
+        p, g = make_go_lane(goal)
+        return p, g, guard_in_game
+    raise ValueError(f"unknown behaviour {name!r} (want drive|host|start|join|share|"
+                     "send_resource|pick_hero|cast|learn|upskill|go_lane)")

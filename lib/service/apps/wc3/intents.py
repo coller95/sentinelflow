@@ -62,6 +62,12 @@ IntentId = Literal[
     "video",            # options: Video tab
     "sound",            # options: Sound tab
     "cast_stack_buff",  # in-game STATE-gated ability option (available iff off cooldown)
+    "open_skills",       # in-game: open the hero skill/learn menu (the 'O' hotkey)
+    "learn_skill_key",   # in-game: press one skill hotkey to spend a point (upskill)
+    "close_menu",        # in-game: close an open menu (Esc)
+    "move_minimap",      # in-game: click a minimap point (lane push / camera)
+    "attack_move",       # in-game: attack-move order (the 'A' hotkey)
+    "lane_target",       # in-game: click the lane destination after attack-move
 ]
 
 

@@ -112,6 +112,42 @@ ABILITIES: dict[tuple[str, str], AbilitySpec] = {
 _HERO_CANON: dict[str, str] = {"frog": "clawed"}
 
 
+# --- UPSKILL: per-hero learn-priority key order ------------------------------
+# ABSORBED game knowledge (a sibling bot's Dark-map config) re-expressed as OUR
+# data: open the skill menu with OPEN_SKILLS_KEY, press each skill hotkey in this
+# PRIORITY ORDER (spend whatever points are available, top-of-list first), close
+# with Esc. Pure game hotkeys (no pixel coords) -> portable; flow = flows.make_upskill.
+# (Child uses card-cell clicks not keys in the source -> omitted until cells are
+# measured live on OUR render.)
+OPEN_SKILLS_KEY = "o"
+SKILLS: dict[str, list[str]] = {
+    "clawed":   ["t", "e", "w", "q", "r"],
+    "frog":     ["t", "e", "w", "q", "r"],   # alias of clawed
+    "admiral":  ["t", "e", "r", "w", "q"],
+    "thief":    ["r", "q", "e", "t", "w"],
+    "lord":     ["t", "w", "r", "e", "q"],
+    "assassin": ["t", "r", "e", "w", "q"],
+}
+
+
+def skill_order(hero: str) -> list[str] | None:
+    """The upskill learn-key order for `hero` (alias-resolved), or None if unknown."""
+    return SKILLS.get(_HERO_CANON.get(hero, hero), SKILLS.get(hero))
+
+
+# --- LANES: minimap push targets ---------------------------------------------
+# ABSORBED: lane-push minimap points (normalized; they fall INSIDE our minimap
+# region 0.0125..0.1875 / 0.7875..0.9604, so plausibly compatible) + the shared
+# attack-move screen target. Each lane = click the minimap point, attack-move (A)
+# to the target, recenter (F1 F1). Coords from the source bot's resolution ->
+# env-overridable + NEEDS LIVE VERIFY on OUR render. Flow = flows.make_go_lane.
+ATTACK_MOVE_KEY = "a"
+LANE_MINIMAP: dict[int, tuple[float, float]] = {
+    1: (0.061, 0.838), 2: (0.083, 0.841), 3: (0.121, 0.841), 4: (0.140, 0.841),
+}
+LANE_TARGET: tuple[float, float] = (0.659, 0.410)   # attack-move screen destination
+
+
 def find_ability(hero: str, ability: str) -> AbilitySpec | None:
     """Look up an AbilitySpec by (hero, ability), resolving hero aliases."""
     return ABILITIES.get((_HERO_CANON.get(hero, hero), ability))

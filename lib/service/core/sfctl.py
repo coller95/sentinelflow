@@ -353,12 +353,14 @@ def cmd_behaviour(args: list[str]) -> None:
     POST /behaviour {name, goal?} -> 202 + a job id (or 409 if one already runs);
     then GET /behaviour?wait=1 long-polls each cycle until the job leaves
     "running", printing the final outcome. Exit code reflects outcome["ok"].
-    Usage: sf behaviour <name> {drive|host|join|share} [goal]."""
+    A 2nd arg is forwarded as the behaviour's `goal` for ANY behaviour (the goal's
+    meaning is per-behaviour: drive's target tag, upskill/go_lane's hero/lane, ...).
+    Usage: sf behaviour <name> {drive|host|join|share|upskill|go_lane} [goal]."""
     if not args:
-        sys.exit("usage: sf behaviour <name> {drive|host|join|share} [goal]")
+        sys.exit("usage: sf behaviour <name> {drive|host|join|share|upskill|go_lane} [goal]")
     name = args[0]
     body: JSON = {"name": name}
-    if name == "drive" and len(args) > 1:
+    if len(args) > 1:
         body["goal"] = args[1]
     _await_outcome(name, _start_behaviour(name, body))
 

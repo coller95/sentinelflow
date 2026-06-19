@@ -31,6 +31,8 @@ from core.engine.model import Decision, GameState
 from apps.wc3 import heroes
 
 LOW_HP = 0.35      # hp_frac below this -> surface a low-hp alert (env-tunable later)
+LOW_MANA = 0.2     # mana_frac below this -> surface a low-mana alert (absorbed from
+                   # the sibling bot's Go-Home-Mana threshold; mirrors LOW_HP)
 
 
 def _point_env(name: str, default: tuple[float, float]) -> tuple[float, float]:
@@ -78,6 +80,7 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
       enemy near base       -> retreat (recentre on base — SNAPSHOT signal, the
                                minimap's enemy_near_base; pre-empts routine casts)
       hp below LOW_HP       -> alert (no heal action yet)
+      mana below LOW_MANA   -> alert (low-mana; no recover action yet)
       each ready ability    -> cast (its slot is off cooldown)
       nothing to do         -> idle
 
@@ -114,6 +117,11 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
     if hp is not None and hp < LOW_HP:
         out.append({"action": "alert", "ability": None,
                     "reason": f"hero hp low ({hp:.0%}) — no heal action yet", "target": None})
+
+    mana = sel["mana_frac"]
+    if mana is not None and mana < LOW_MANA:
+        out.append({"action": "alert", "ability": None,
+                    "reason": f"hero mana low ({mana:.0%})", "target": None})
 
     for (_h, ability), spec in heroes.ABILITIES.items():
         if heroes.find_ability(hero, ability) != spec:   # belongs to `hero` (alias-resolved)
