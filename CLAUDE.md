@@ -6,18 +6,21 @@ survival map). No human in the loop. One idea, one loop:
 > **launch wine on a headless display → screenshot → detect game phase → send
 > input (click/key) → repeat.**
 
-Lightweight and orchestrator-free: a screenshot-and-drive layer, not a
-game-state server.
+SentinelFlow is a **fleet orchestrator**: a daemon (`sfd`) that runs **Plans**
+(intentions, expressed as data) over a fleet of instances. Each instance is a
+WC3 game fronted by its own per-instance REST service; the daemon's Runner
+executes a Plan across one or more of them. (It is no longer "orchestrator-free /
+a screenshot-and-drive layer" — the orchestration tier is now first-class.)
 
 ## Status: launch + control working
 
 `launch.sh` brings WC3 up and supervises it; the per-instance control service
-(`lib/service/service.py`, driven by `sf`) screenshots and sends clicks that
-land. Proven end to end — menu navigation confirmed (main ⇄ Options).
+(`core/service.py`, driven by `sf ctl` / the daemon) screenshots and sends clicks
+that land. Proven end to end — menu navigation confirmed (main ⇄ Options).
 
 - `MODE=gpu` (default; the **only headless mode**): hardware GL via a headless
   **sway** on the GPU render node; input via **XTEST** to the instance's nested
-  Xwayland (`lib/service/xinput.py`); capture via **grim**.
+  Xwayland (`core/device/xinput.py`); capture via **grim**.
 - `MODE=desktop`: attended — render on the host's live GNOME `:0` so a human
   drives with the real mouse/keyboard (hosting/setup while bots join). No
   synthetic input/capture.
@@ -27,18 +30,19 @@ Plan, in order:
 1. ✅ **Wine env** — headless WC3 up + clean teardown (`launch.sh`).
 2. ✅ **Control** — clicks land + drive menus (the `sf` control service).
 3. **Automate** (in progress) — ✅ phase detection (anchors @640, every phase
-   ≥0.99), ✅ action enumeration (`sf actions`), ✅ a phase-driven behaviour
-   driver (`sf drive` reaches `in_game` by hosting a single instance), ✅ the
-   2-instance **join** path (`sf recon`: host + join → both `in_game`, verified
-   end to end). Next: in-game behaviours + the autonomous recon loop.
+   ≥0.99), ✅ action enumeration (`sf ctl <name> actions`), ✅ a phase-driven
+   behaviour driver (the `GAME_PLAN` reaches `in_game` by hosting a single
+   instance), ✅ the 2-instance **join** path (`RECON_PLAN`: host + join → both
+   `in_game`, verified end to end). Next: in-game behaviours + the autonomous
+   recon loop.
 
 Input on gpu mode: clicks + keys via **XTEST** straight to the instance's nested
-Xwayland (`lib/service/xinput.py` holds a persistent `Xlib.display.Display`,
-`sf click`/`key` via the service). WC3 is forced to run as an X11 client
+Xwayland (`core/device/xinput.py` holds a persistent `Xlib.display.Display`,
+`sf ctl <name> click`/`key` via the service). WC3 is forced to run as an X11 client
 (`WINEDLLOVERRIDES=winewayland.drv=d`), so Xwayland processes XTEST entirely in
 X-land — no wlroots-seat pointer/keyboard needed.
 
-**Detection is anchor-based** (`lib/service/detect.py`, `sf phase`), not
+**Detection is anchor-based** (`core/engine/detect.py`, `sf ctl <name> phase`), not
 whole-screen classification. `lib/service/assets/anchors/<name>.png` are small static crops of UI
 elements (titles/button labels — never the animated background). detect.py
 searches each over the frame (resized to a canonical `CANON` = the standard
@@ -59,31 +63,59 @@ is the right behaviour). `defeat` not yet captured. A plain 1-human game can't
 start ("must have an opponent") — reach `in_game` via two instances (host+join,
 below) or an AI slot.
 
+## Architecture (the noun model)
+
+The system is built from 7 nouns; each maps to a file in the tree:
+
+- **Daemon** (`sfd` → `core/daemon.py`) — the system front door: a thin HTTP
+  server + routes + embedded browser UI that hosts the control plane.
+- **Fleet** (`core/fleet.py` `FleetClient`) — discovers live instances (the
+  `sf-*.url` files) and fans out reads concurrently across them.
+- **Instance** — one WC3 game (a netns + sway + wine) plus its per-instance
+  **Service**.
+- **Service** (`core/service.py`) — the per-instance async REST control surface
+  (capture/input/detect/behaviour over HTTP); one per instance.
+- **Runner** (`core/runner.py`) — the generic, app-agnostic executor; `run_plan`
+  walks a Plan over 1+ instances (it replaced `play.py` + `orchestrate.py`).
+- **Plan** — the INTENTION as DATA (`apps/wc3/plans.py`: `GAME_PLAN`,
+  `RECON_PLAN`); `apps/wc3/run.py` resolves a named plan + roster and calls the
+  Runner.
+- **Coupler** (`core/coupler.py` + `apps/wc3/coupler.py`) — binds the **Engines**
+  (`core/engine/`: `detect → perceive → affordance → behaviour`) to one game; the
+  only `core → apps` import is the lazy `load_coupler`.
+- **Metal** (`core/device/`: `control`, `xinput`, `sway`, `worker`) — the device
+  layer (capture/input/window/the single device worker).
+
+The daemon also holds a **Controller** (`core/controller.py`) — the brain: a
+`FleetClient` plus the control actions (status/shot fan-out, behaviour proxying,
+play/recon spawns, up/down lifecycle). `daemon.py` is the thin HTTP/UI shell that
+delegates to it.
+
 ## Layout
 
 Two exposed entrypoints at the repo root — `sfd` (the control DAEMON / system front
 door: run it to host the dashboard + REST and drive everything) and `sf` (the
 lifecycle/debug CLI it calls underneath). All implementation hidden in `lib/`, split
 by role: `lib/scripts/` (shell: infra + instance LIFECYCLE), `lib/service/` (python:
-the control plane — control + orchestration + the dashboard). `lib/tools/` is gone
-(the C virtual-input tools were deleted when input moved to XTEST).
+the control plane — split into `core/` app-agnostic and `apps/wc3/` the WC3 coupler).
+`lib/tools/` is gone (the C virtual-input tools were deleted when input moved to XTEST).
 
-**Control is a per-instance HTTP service** (`lib/service/service.py`), not
+**Control is a per-instance HTTP service** (`core/service.py`), not
 per-call CLIs. `launch.sh` brings up the infra (sway + wine) then supervises the
 service, which attaches and holds the expensive state open: one persistent
 **i3ipc** connection (window/output/res), the cv2 anchor templates preloaded, and
 a persistent `Xlib.display.Display` to the instance's nested Xwayland (held in
-`xinput.py`'s module cache, in-process — XTEST input). It runs inside the netns,
-binds `0.0.0.0:8080` (advertising its eth0 IP `10.0.0.<octet>:8080` in the URL
-file), and writes its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. This service IS the
-per-instance control REST API (the control surface). The `sf ctl <name> …` debug
-client (`shot/move/click/key/phase/actions/res/health/record/replay/behaviour/…`) is
-a thin HTTP wrapper (`lib/service/core/sfctl.py`) reaching it over the `br-sf` bridge
+`core/device/xinput.py`'s module cache, in-process — XTEST input). It runs inside
+the netns, binds `0.0.0.0:8080` (advertising its eth0 IP `10.0.0.<octet>:8080` in
+the URL file), and writes its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. This service
+IS the per-instance control REST API (the control surface). The `sf ctl <name> …`
+debug client (`shot/move/click/key/phase/actions/res/health/record/replay/behaviour/…`)
+is a thin HTTP wrapper (`core/sfctl.py`) reaching it over the `br-sf` bridge
 — fast (no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
 Captures write to a tmpfs scratch dir (`control.SCRATCH` = `/dev/shm/sentinelflow`,
 RAM), never the disk.
-**Async + single device worker** (`lib/service/service.py` on asyncio,
-`lib/service/worker.py`): the event loop pipelines concurrent HTTP/1.1 clients,
+**Async + single device worker** (`core/service.py` on asyncio,
+`core/device/worker.py`): the event loop pipelines concurrent HTTP/1.1 clients,
 but EVERY device op (Xlib/i3ipc/cv2/grim + the macro file) runs on ONE
 `ThreadPoolExecutor(max_workers=1)` worker via `run_device()`. python-xlib's
 Display and i3ipc's Connection are thread-affine + not thread-safe, so funnelling
@@ -106,45 +138,53 @@ reports relaxed for cv2/i3ipc/Xlib).
   <verb>` (e.g. `sf ctl sf1 phase`, `sf ctl sf1 cast frog stack_buff forever`); the
   underlying REST endpoints + engine behaviour are unchanged. `sf help` lists the
   lifecycle verbs.
-  - **Control daemon / front door** (`sfd [port]`, default `:9000`, `core/dashboard.py`):
-    run `sfd` to host the system — the fleet REST API + browser UI above the per-instance
-    services (the client tier with `play.py`/`orchestrate.py`). `sfd` is to `sf` what
-    `dockerd` is to `docker`: the daemon hosts everything; `sf` is the lifecycle/debug CLI. `core/fleet.py` `FleetClient` discovers live instances
+  - **Control daemon / front door** (`sfd [port]`, default `:9000`, `core/daemon.py`
+    HTTP/UI + `core/controller.py` brain): run `sfd` to host the system — the fleet
+    REST API + browser UI above the per-instance services. Orchestration is the
+    generic `core/runner.py` driving Plans-as-data (`apps/wc3/plans.py`) via the WC3
+    CLI entry `apps/wc3/run.py` (the controller spawns it by path). `sfd` is to `sf`
+    what `dockerd` is to `docker`: the daemon hosts everything; `sf` is the
+    lifecycle/debug CLI. `core/fleet.py` `FleetClient` discovers live instances
     (the `sf-*.url` files) and fans out reads CONCURRENTLY. Routes: `GET /api/fleet`
     (status), `GET /api/shot?name=` (frame), `POST /api/play|behaviour|recon|up|down`.
-    App-agnostic (reads generic endpoints; control via the `sf` entrypoint + the
-    play/orchestrate clients).
-  - `sf click <name> NX NY` takes NORMALIZED coords (floats 0..1; nx=px/W,
+    App-agnostic (reads generic endpoints; orchestration spawns `apps/wc3/run.py` by
+    path, lifecycle shells `sf`; the daemon never imports `apps/`).
+  - `sf ctl <name> click NX NY` takes NORMALIZED coords (floats 0..1; nx=px/W,
     ny=py/H against the live screen) and lands in-game too — clicks work at any
     output res because the single denorm seam (`_job_click`/`_job_move` in
     `core/service.py`) multiplies by the live `control.screen()` to recover pixels
-    for xinput; no special in-game click path. `sf res <name> WxH` sets the output
-    mode (utility; don't use it to "match" the in-game res — that desyncs the swapchain).
-  - `sf actions <name> [--watch]` prints the live page's move-set (the present
+    for xinput; no special in-game click path. `sf ctl <name> res WxH` sets the
+    output mode (utility; don't use it to "match" the in-game res — desyncs the swapchain).
+  - `sf ctl <name> actions [--watch]` prints the live page's move-set (the present
     `btn_*`/`hud_*` anchors as click targets, score ≥ `ACTION_THRESHOLD`;
     `title_*` excluded — they signal phase, aren't decisions).
-  - `sf drive <name> [goal]` auto-navigates to a goal screen (default `in_game`)
-    via the in-service **behaviour engine** (`POST /behaviour`, `behaviour.py`):
-    each loop reads the live **affordances** (`affordance.read_situation`) and
+  - **Driving a single instance to a goal** (default `in_game`) runs the in-service
+    **behaviour engine** (`POST /behaviour`, `core/engine/behaviour.py`): each loop
+    reads the live **affordances** (`core/engine/affordance.read_situation`) and
     acts on the highest-priority goal intent actually present this frame — **not**
     a `phase→coord` table (`GoalPlanner` is affordance-keyed; `tag` only
     terminates/guards). Dismisses `dialog`, waits out loading/unknown, bails if
-    stuck. `sf drive`/`join`/`share` all `POST /behaviour`; `sf recon` execs
-    `orchestrate.py`. `sf situation <name>` prints the live affordance move-set.
-  - `sf recon [host ho join jo]` (default `sf1 11 sf2 12`) orchestrates a
-    2-instance LAN session: ups both, drives the host to its lobby, navigates the
-    joiner into the host's game (row-select + Join), the host Starts, both load
-    to `in_game`. Sequential so the joiner is in before Start (no race). The
-    joiner lobby has no Start button → detect reads `unknown`, so "joined" is
-    detected as "left the `lan` screen" and the joiner needs zero further input.
-  - `sf record <name> {start <file>|stop}` / `sf replay <name> <file> [--sync]` —
+    stuck. `join`/`share`/`cast`/etc. all `POST /behaviour` (per-instance, e.g.
+    `sf ctl <name> behaviour …` or the daemon's `POST /api/behaviour`).
+    `sf ctl <name> situation` prints the live affordance move-set.
+  - **Recon (a 2-instance LAN session)** is a Plan (`RECON_PLAN` in
+    `apps/wc3/plans.py`), run by the generic `core/runner.py` via `apps/wc3/run.py
+    recon [host ho join jo]` (default `sf1 11 sf2 12`) — triggered through the
+    daemon (`POST /api/recon`) or by invoking `run.py` directly. It ups both, drives
+    the host to its lobby, navigates the joiner into the host's game (row-select +
+    Join), the host Starts, both load to `in_game`. Sequential so the joiner is in
+    before Start (no race). The joiner lobby has no Start button → detect reads
+    `unknown`, so "joined" is detected as "left the `lan` screen" and the joiner
+    needs zero further input. (The single-instance autopilot is the sibling Plan,
+    `GAME_PLAN`, via `run.py game <name>` / `POST /api/play`.)
+  - `sf ctl <name> record {start <file>|stop}` / `sf ctl <name> replay <file> [--sync]` —
     macros. Recording is a **server-side input tap**: the service appends every
-    input it executes (whatever the source — `sf click`, `drive`, `recon`) to a
-    JSONL macro, one line per action `{dt, phase, cmd, nx, ny | k}` — coords
+    input it executes (whatever the source — `sf ctl click`, a behaviour, a Plan)
+    to a JSONL macro, one line per action `{dt, phase, cmd, nx, ny | k}` — coords
     are NORMALIZED [0,1] (the whole control plane is; the tap stores the nx/ny it
     received STRAIGHT, no divide-by-screen at record), `phase` the screen it was
     performed on, `dt` the inter-step delay. Replay is a **client-side reader**
-    (`sfctl.py`): it passes the stored nx/ny STRAIGHT to `/move|/click|/key` (no
+    (`core/sfctl.py`): it passes the stored nx/ny STRAIGHT to `/move|/click|/key` (no
     client-side denorm) — the service's single denorm seam recovers pixels against
     the live screen, so a macro recorded at one output res replays at another.
     `--sync` waits for each step's recorded `phase` (poll `/phase`) before sending,
@@ -153,20 +193,32 @@ reports relaxed for cv2/i3ipc/Xlib).
     conversion in the system is the `_job_click`/`_job_move` denorm seam.
 - `lib/scripts/` (shell — **pure infra only**, no game logic) — `bootstrap.sh`,
   `launch.sh`, `net.sh`, `prefix.sh`, `instance.sh`, `view.sh`. All control, phase
-  detection, behaviour, and multi-instance orchestration moved OUT of the shell
-  into `lib/service/` (the behaviour flows `drive.py`/`join.sh`/`share.sh`/
-  `recon.sh` are gone — see `behaviour.py`/`orchestrate.py`).
-- `lib/service/` (python control plane — **everything above `instance`**) —
-  `service.py` (the async HTTP service + the `/behaviour` saga), `sfctl.py` (the
-  client = `sf` data-plane + `InstanceClient`), `sway.py` (i3ipc: window/output/res
-  + `load_state` — a thin window/output layer, **not** input), `control.py` (raw
-  I/O: grim capture), `xinput.py` (XTEST input via a persistent
-  `Xlib.display.Display`: move/click/key), `detect.py` (anchor detection),
-  `affordance.py` (pure `read_situation`: frame → the move-set of decision options,
-  page-decoupled), `behaviour.py` (the intent-sequence engine + drive/host/join/
-  share flows + the `Planner` in-game-policy seam), `orchestrate.py` (the
-  cross-instance `recon` driver — a client above the per-instance services),
-  `worker.py` (the single device worker), `assets/anchors/`.
+  detection, behaviour, and multi-instance orchestration live in `lib/service/`.
+- `lib/service/core/` (python control plane, **app-agnostic** — never statically
+  imports `apps/`; the one allowed seam is the lazy `load_coupler` in
+  `core/coupler.py`):
+  - `service.py` — the async HTTP per-instance service + the `/behaviour` saga.
+  - `sfctl.py` — the HTTP client (`sf ctl` data-plane + `InstanceClient`).
+  - `fleet.py` — `FleetClient` (discover instances, fan out reads).
+  - `runner.py` — the generic Plan executor `run_plan` (replaced
+    `play.py` + `orchestrate.py`).
+  - `controller.py` — the daemon brain (fleet + control actions, no HTTP).
+  - `daemon.py` — the thin HTTP server + routes + embedded UI (`sfd`; was
+    `dashboard.py`).
+  - `coupler.py` — binds the engines to a game (the lazy `apps/` seam).
+  - `core/device/` (**the Metal**) — `control.py` (grim capture), `xinput.py`
+    (XTEST input via a persistent `Xlib.display.Display`: move/click/key), `sway.py`
+    (i3ipc: window/output/res + `load_state` — a thin window/output layer, **not**
+    input), `worker.py` (the single device worker).
+  - `core/engine/` (the perception/decision pipeline) — `detect.py` (anchor
+    detection), `perceive.py`, `affordance.py` (pure `read_situation`: frame → the
+    move-set of decision options, page-decoupled), `behaviour.py` (the
+    intent-sequence engine + drive/host/join/share flows + the `Planner`
+    in-game-policy seam).
+- `lib/service/apps/wc3/` (the WC3 **coupler** — game-specific) — `coupler.py`,
+  `intents.py`, `rules.py`, `heroes.py`, `flows.py` (blind targets, normalized on
+  read), `plans.py` (`GAME_PLAN` + `RECON_PLAN` — orchestration as DATA), `run.py`
+  (CLI entry: resolve a named plan + roster, call `core/runner.py`), `assets/anchors/`.
 - Scripts in `lib/scripts/` resolve siblings via `LIB` (own dir), `lib/` via
   `LIBROOT` (for `service/`), and the repo root via `ROOT` (`.venv`,
   `war3-prefix.tar.zst`). `i3ipc` + `python-xlib` are venv deps (added by
@@ -217,7 +269,7 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
     guests hardware Intel GL via its Xwayland; no DRM-master conflict with GNOME.
   - **Input is XTEST to the nested Xwayland — no wlroots-seat pointer needed.**
     WC3 runs as an X11 client (`WINEDLLOVERRIDES=winewayland.drv=d`), so the whole
-    input path stays in X-land: `lib/service/xinput.py` opens a persistent
+    input path stays in X-land: `core/device/xinput.py` opens a persistent
     `Xlib.display.Display(":N")` on the instance's Xwayland and does
     `warp_pointer` (absolute X screen coords — no extent, no reference) + `XTEST
     fake_input` for buttons and keys. Verified end to end (menu AND in-game,
@@ -263,7 +315,7 @@ Stack: **wine 11.11 built from source** at `/opt/wine` (WoW64, no i386 — see
 - **Menu buttons have keyboard hotkeys** (the underlined letter) — often more
   robust than a pixel click. Confirmed: `l` opens Local Area Network, `a`
   triggers Cancel. Prefer hotkeys where one exists (`sf key <name> <c>`).
-- **`sf key` sends named keys + ASCII.** `xinput.py` maps names (F1-F12, Esc,
+- **`sf ctl <name> key` sends named keys + ASCII.** `core/device/xinput.py` maps names (F1-F12, Esc,
   Enter, Tab, arrows; case-insensitive) and single chars to X keysyms (`XK_*`),
   which the X server resolves to keycodes for `XTEST fake_input`. So `sf key sf1
   F11` / `Escape` / `Up` work.
@@ -401,7 +453,7 @@ FORWARD policy may be filtering bridged frames — `net.sh` sets
   (`user.reg`: `"reswidth"=dword:00000280` 640, `"resheight"=dword:000001e0`
   480), not a War3Preferences.txt. The sway output `RES` must match it or WC3
   renders smaller than the output (black margins) / stretched. Anchors are
-  captured at 640×480 (`lib/service/detect.py` `CANON`); change res → recapture
+  captured at 640×480 (`core/engine/detect.py` `CANON`); change res → recapture
   anchors (or rely on the canonical resize, but small-text titles degrade across
   a scale).
 - **Type checking = `pyright --strict` (`pyrightconfig.json`); a PostToolUse hook
