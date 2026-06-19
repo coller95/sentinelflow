@@ -24,6 +24,7 @@
 #   sf drive <name> [goal]     auto-navigate to a goal screen (default in_game)
 #   sf recon [host ho join jo] 2-instance LAN recon: host + join -> both in_game
 #   sf play <name> [plan]      autopilot: run the whole same-every-game flow (default plan 'game')
+#   sf dash [port]             fleet web dashboard: watch + drive all instances (default :9000)
 #   sf join  <name>            join a LAN game hosted by someone else
 #   sf share <name>            in-game: share units with allies (F11 + Accept)
 #   sf send-gold   <name> <row> <clicks>  in-game: send gold to ally row (F11, +100/click, Accept)
@@ -64,6 +65,7 @@ case "$cmd" in
     name="${1:?usage: sf drive <name> [goal]}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour drive "$@" ;;
   recon)                 exec "$PY" "$SERVICE/apps/wc3/orchestrate.py" "$@" ;;
+  dash)                  exec "$PY" "$SERVICE/core/dashboard.py" "$@" ;;
   play)
     name="${1:?usage: sf play <name> [plan]}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/apps/wc3/play.py" "$name" "$@" ;;
