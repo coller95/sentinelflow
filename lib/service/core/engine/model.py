@@ -14,7 +14,7 @@ Pure types: no device, no app import — core/ stays reusable by any app.
 """
 from __future__ import annotations
 
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 
 
 class Slot(TypedDict):
@@ -81,10 +81,15 @@ class Decision(TypedDict):
     """One recommended action read off the twin (the situation->decision layer; the
     app's policy fills it — see apps/wc3/policy.decide). Generic structure so the
     core seam stays app-agnostic; `target` is a NORMALIZED click coord or None."""
-    action: str                        # e.g. "cast" | "select_hero" | "alert" | "wait" | "idle"
+    action: str                        # "cast"|"select_hero"|"retreat"|"alert"|"wait"|"idle"
     ability: str | None                # the ability name when action=="cast"
     reason: str                        # human-legible why (shown at GET /decide)
     target: tuple[float, float] | None  # NORMALIZED activate coord for a cast, else None
+    # The cast AIM coord (where the ability lands), distinct from `target` (the
+    # command-card ICON to click to activate it). Filled by the policy only for a
+    # cast; NotRequired so non-cast Decision literals stay valid + /decide readers
+    # that predate it don't break. The actor's enact reads it via .get().
+    aim_target: NotRequired[tuple[float, float] | None]
 
 
 # ---- cross-frame events (the STATEFUL twin) ---------------------------------

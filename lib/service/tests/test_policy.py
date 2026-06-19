@@ -24,7 +24,7 @@ if _SVC not in sys.path:
 
 from apps.wc3 import policy  # noqa: E402
 from apps.wc3.coupler import WC3Coupler  # noqa: E402
-from core.engine.model import GameState, Selection, Slot  # noqa: E402
+from core.engine.model import GameState, MinimapState, Selection, Slot  # noqa: E402
 
 # The stack_buff slot (col2,row3) and its activate coord, per heroes.ABILITIES.
 STACK_SLOT = (2, 3)
@@ -33,9 +33,12 @@ STACK_TARGET = (0.833, 0.948)
 
 def _state(tag: str = "in_game", *, present: bool = True,
            is_hero: bool | None = True, hp_frac: float | None = 1.0,
-           ready_slots: set[tuple[int, int]] | None = None) -> GameState:
+           ready_slots: set[tuple[int, int]] | None = None,
+           enemy_near_base: bool | None = None) -> GameState:
     """A synthetic GameState twin: every card cell occupied, only `ready_slots`
-    ready (the rest occupied-but-not-ready). selection fields are overridable."""
+    ready (the rest occupied-but-not-ready). selection fields are overridable.
+    `enemy_near_base` not None -> attach a minimap sub-model carrying that threat
+    flag (else minimap is None, as off a non-in_game frame)."""
     ready_slots = ready_slots or set()
     card: list[Slot] = []
     for col in range(1, 5):
@@ -45,8 +48,12 @@ def _state(tag: str = "in_game", *, present: bool = True,
                          "occupied": True, "ready": ready})
     sel: Selection = {"present": present, "is_hero": is_hero, "name": None,
                       "hp_frac": hp_frac, "mana_frac": 1.0}
+    mm: MinimapState | None = None
+    if enemy_near_base is not None:
+        mm = {"enemy_strength": 0.2 if enemy_near_base else 0.0, "own_strength": 0.1,
+              "camera": (0.5, 0.5), "enemy_near_base": enemy_near_base}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None,
-            "minimap": None}
+            "minimap": mm}
 
 
 class TestPolicyDecide(unittest.TestCase):
@@ -68,6 +75,25 @@ class TestPolicyDecide(unittest.TestCase):
         self.assertEqual(len(casts), 1)
         self.assertEqual(casts[0]["ability"], "stack_buff")
         self.assertEqual(casts[0]["target"], STACK_TARGET)
+        # the cast carries a DISTINCT aim_target (where it lands) vs target (icon)
+        self.assertEqual(casts[0].get("aim_target"), (0.461, 0.406))
+        self.assertNotEqual(casts[0].get("aim_target"), casts[0]["target"])
+
+    def test_enemy_near_base_retreats_first(self) -> None:
+        # threat pre-empts a ready cast: retreat leads, cast follows
+        out = policy.decide(_state(ready_slots={STACK_SLOT}, enemy_near_base=True))
+        actions = [d["action"] for d in out]
+        self.assertEqual(actions[0], "retreat")
+        self.assertIn("cast", actions)
+        self.assertLess(actions.index("retreat"), actions.index("cast"))
+
+    def test_no_enemy_no_retreat(self) -> None:
+        out = policy.decide(_state(ready_slots={STACK_SLOT}, enemy_near_base=False))
+        self.assertNotIn("retreat", [d["action"] for d in out])
+
+    def test_retreat_and_low_hp_order(self) -> None:
+        out = policy.decide(_state(hp_frac=0.1, ready_slots=set(), enemy_near_base=True))
+        self.assertEqual([d["action"] for d in out], ["retreat", "alert"])
 
     def test_hero_slot_not_ready_idles(self) -> None:
         out = policy.decide(_state(ready_slots=set()))

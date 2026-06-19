@@ -8,11 +8,13 @@ situation, pick the action. No device, no I/O: GameState in, a list of Decisions
 out — trivially testable + legible (exposed at GET /decide so you can SEE the
 bot's reasoning).
 
-Phase-1 policy (cheap-CV twin: selection + hp/mana + per-slot readiness):
+Policy (cheap-CV twin: selection + hp/mana + per-slot readiness + minimap threat):
   - not in_game            -> wait
   - no hero selected       -> select_hero (so subsequent reads see the card)
-  - hp below LOW_HP        -> an `alert` Decision (no retreat/heal action exists yet)
-  - each registered ability whose CARD SLOT is ready -> a `cast` Decision
+  - enemy near base        -> `retreat` (recentre on base; pre-empts routine casts)
+  - hp below LOW_HP        -> an `alert` Decision (no heal action exists yet)
+  - each registered ability whose CARD SLOT is ready -> a `cast` Decision (carries
+    both `target` = the icon to click and `aim_target` = where the cast lands)
   - nothing to do          -> idle
 
 Abilities are mapped to a card slot by their `activate` coord (apps/wc3/heroes.py
@@ -46,7 +48,20 @@ def _ready(state: GameState, col: int, row: int) -> bool:
 
 
 def decide(state: GameState, hero: str = "frog") -> list[Decision]:
-    """The twin -> the recommended actions (highest-value first). Pure."""
+    """The twin -> the recommended actions (highest-value first). Pure.
+
+    Priority (the list is ordered; consumers act on the first applicable):
+      not in_game           -> wait
+      no hero selected      -> select_hero
+      enemy near base       -> retreat (recentre on base — SNAPSHOT signal, the
+                               minimap's enemy_near_base; pre-empts routine casts)
+      hp below LOW_HP       -> alert (no heal action yet)
+      each ready ability    -> cast (its slot is off cooldown)
+      nothing to do         -> idle
+
+    SNAPSHOT-only (no cross-frame events) so the signature + the /decide payload
+    are unchanged: enemy_near_base already folds the threat read into the current
+    minimap snapshot; hp_frac is a snapshot field."""
     tag = state["tag"]
     if tag != "in_game":
         return [{"action": "wait", "ability": None, "reason": f"not in game (tag={tag})", "target": None}]
@@ -58,10 +73,20 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
                  "target": None}]
 
     out: list[Decision] = []
+
+    # THREAT first (pre-empts routine casts): the minimap's derived enemy_near_base
+    # flag. retreat recentres the camera on the base (the enact maps it to a minimap
+    # click); target=None — the base coord is geometry the app layer computes.
+    mm = state["minimap"]
+    if mm is not None and mm["enemy_near_base"] is True:
+        out.append({"action": "retreat", "ability": None,
+                    "reason": f"enemy near base (strength {mm['enemy_strength']:.0%}) — recentre on base",
+                    "target": None})
+
     hp = sel["hp_frac"]
     if hp is not None and hp < LOW_HP:
         out.append({"action": "alert", "ability": None,
-                    "reason": f"hero hp low ({hp:.0%}) — no retreat/heal action yet", "target": None})
+                    "reason": f"hero hp low ({hp:.0%}) — no heal action yet", "target": None})
 
     for (_h, ability), spec in heroes.ABILITIES.items():
         if heroes.find_ability(hero, ability) != spec:   # belongs to `hero` (alias-resolved)
@@ -69,8 +94,9 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
         col, row = _slot_of(spec["activate"])
         if _ready(state, col, row):
             out.append({"action": "cast", "ability": ability,
-                        "reason": f"{ability} ready (slot {col},{row})", "target": spec["activate"]})
+                        "reason": f"{ability} ready (slot {col},{row})",
+                        "target": spec["activate"], "aim_target": spec["target"]})
 
     if not out:
-        out.append({"action": "idle", "ability": None, "reason": "hero up, nothing off cooldown", "target": None})
+        out.append({"action": "idle", "ability": None, "reason": "hero up, nothing threatening", "target": None})
     return out
