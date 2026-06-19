@@ -68,15 +68,16 @@ _CELL_HALF_H: float = 0.035
 # cell is occupied AND ready (lit, above READY_FLOOR). Env-overridable
 # SF_STOP_CELL="col row".
 #
-# NEEDS-LIVE-VERIFY: the exact cell + the lit threshold (READY_FLOOR) MUST be
-# confirmed on a live in_game hero. WC3 basic-command cells live in the lower
-# command rows; col1/row2 is the best-guess Stop slot but is UNVERIFIED — drive an
-# in_game hero, read the card brightnesses with the hero idle vs moving, and lock
-# the real Stop cell (+ a separating lit floor) before trusting stop_idle.
+# LIVE-VERIFIED (frog, in_game, idle, hero selected): the basic-command row is card
+# row 1 = [Move, STOP, Hold, Attack]; col2/row1 is STOP (tooltip-confirmed). Idle it
+# reads the BRIGHTEST cell on the card (87.2) vs <=25.4 for any occupied-not-ready
+# cell, so a dedicated STOP_LIT_FLOOR=60 separates it cleanly (the generic
+# READY_FLOOR=40 also works, but 60 is a comfortable margin specific to Stop).
+# Env-overridable SF_STOP_CELL="col row" / SF_STOP_LIT_FLOOR.
 def _stop_cell_env() -> tuple[int, int]:
     raw = os.environ.get("SF_STOP_CELL")
     if not raw:
-        return (1, 2)            # best-guess basic-command Stop slot (UNVERIFIED)
+        return (2, 1)            # LIVE-VERIFIED Stop slot (col2,row1; basic-command row)
     p = raw.split()
     if len(p) != 2:
         raise SystemExit("!! SF_STOP_CELL must be 'col row'")
@@ -84,16 +85,18 @@ def _stop_cell_env() -> tuple[int, int]:
 
 
 _STOP_CELL: tuple[int, int] = _stop_cell_env()
+_STOP_LIT_FLOOR: float = float(os.environ.get("SF_STOP_LIT_FLOOR", "60.0"))
 
 
 def _stop_idle(card: list[Slot]) -> bool:
     """Stop-mode (hero idle) from the 12-cell card read: the configured _STOP_CELL
-    is occupied AND ready (lit). The Slot.ready already encodes occupied AND above
-    READY_FLOOR, so a lit Stop cell == idle. Absent cell -> False (can't tell ->
-    not idle). NEEDS-LIVE-VERIFY: confirm the cell + lit floor on a live hero."""
+    (LIVE-VERIFIED col2/row1) reads above _STOP_LIT_FLOOR. The Stop button is the
+    BRIGHTEST card cell when the hero is idle (87 vs <=25 not-ready), so a dedicated
+    floor (60) separates it far more cleanly than the generic READY_FLOOR. Absent
+    cell -> False (can't tell -> not idle)."""
     col, row = _STOP_CELL
     slot = next((s for s in card if s["col"] == col and s["row"] == row), None)
-    return slot is not None and slot["ready"]
+    return slot is not None and slot["brightness"] > _STOP_LIT_FLOOR
 
 # ---- lobby sub-model geometry (CAPTURED LIVE @ 640x480) ----------------------
 # The game-lobby player list is a fixed grid; these NORMALIZED rows + column bands
