@@ -262,7 +262,7 @@ class CastPlanner:
     wait_settle: float
     max_steps: int = 0                  # engine loop cap (read by behaviour.planner_max_steps)
     sensor_regions: dict[str, tuple[float, float, float, float]] = field(default_factory=lambda: {})
-    _selects: int = 0
+    _recenter: int = 0                  # select-key presses done THIS ready-cycle (centre cam)
     _cast: int = 0
 
     def __post_init__(self) -> None:
@@ -276,25 +276,28 @@ class CastPlanner:
         # anything else means the hero/game is gone -> end the maintain loop.
         if s["tag"] not in ("in_game", "unknown", "loading"):
             return None
-        # select + centre the hero: press the select key TWICE (the 2nd press
-        # centres the camera on the hero, per the in-game facts) before casting.
-        if self._selects < 2:
-            return Step(select_hero, via="key", force_key=self.select_key, settle=0.4)
         if self.count > 0 and self._cast >= self.count:     # count<=0 = run forever
             return None
         brightness = s["state"].get("cooldown", 0.0)
-        if brightness > self.ready_threshold:
-            # READY: activate the icon then click the target, back-to-back (chained
-            # so the target-cursor doesn't lapse between the two clicks).
-            return Step(cast_ability, blind=self.activate,
-                        chain=[self.activate, self.target], settle=self.settle)
-        return Step(wait=True, settle=self.wait_settle)   # on cooldown -> re-poll
+        if brightness <= self.ready_threshold:              # ON COOLDOWN -> wait + re-poll
+            self._recenter = 0                              # re-centre fresh next ready-cycle
+            return Step(wait=True, settle=self.wait_settle)
+        # READY: re-centre the camera on the hero RIGHT BEFORE the cast (the hero
+        # moves; the 2nd select-key press centres the camera on its CURRENT spot, so
+        # the fixed screen-centre target lands wherever the hero wandered), THEN cast.
+        if self._recenter < 2:
+            return Step(select_hero, via="key", force_key=self.select_key, settle=0.4)
+        # activate the icon then click the (now-centred-on-hero) target, back-to-back
+        # (chained so the target-cursor doesn't lapse between the two clicks).
+        return Step(cast_ability, blind=self.activate,
+                    chain=[self.activate, self.target], settle=self.settle)
 
     def on_acted(self, step: Step) -> None:
-        if self._selects < 2:
-            self._selects += 1
-        elif step.chain is not None:        # a real cast (not the select/wait)
+        if step.chain is not None:          # a real cast -> count it, re-centre next time
             self._cast += 1
+            self._recenter = 0
+        elif step.force_key is not None:    # a re-centre select press
+            self._recenter += 1
 
 
 def make_cast(spec: str) -> tuple[CastPlanner, str]:
