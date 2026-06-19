@@ -55,6 +55,14 @@ class Coupler(Protocol):
         """A named behaviour -> its (planner, resolved goal, guard_fn)."""
         ...
 
+    def option_state_regions(self) -> dict[str, tuple[float, float, float, float]]:
+        """The app's STATE-detector evidence regions (NORMALIZED [0,1]), sampled
+        by perceive() into Situation["state"] so the unified Option model's
+        state-gated can/cannot options have evidence even with no planner running.
+        {} for an app with no state options. The engine never knows what a region
+        means — only the app does."""
+        ...
+
 
 def load_coupler(name: str = "wc3") -> Coupler:
     """Resolve a Coupler by app name (default "wc3").

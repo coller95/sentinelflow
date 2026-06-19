@@ -221,17 +221,38 @@ def cmd_actions(args: list[str]) -> None:
 
 
 def cmd_situation(args: list[str]) -> None:
-    """The affordance view: the decisions available now, each with its target.
-    --json prints the raw Situation; default prints a readable move-set."""
+    """The unified Option view ("Gibson affordances"): WHAT YOU CAN DO and WHAT YOU
+    CANNOT (and why), partitioned into a CAN block then a CANNOT block. `sf options`
+    is a thin alias for the same GET /situation + formatter. --json prints the raw
+    Situation (incl. options[] with available/reason; affordances[] still present).
+
+    Falls back to s["affordances"] when options is absent/empty (an older service
+    or a state-less menu frame) so output is exactly as today in that case."""
     s = get_json("/situation")
     if "--json" in args:
         print(json.dumps(s))
         return
-    affs = cast("list[JSON]", s.get("affordances", []))
-    print(f"tag: {s['tag']} ({s['score']:.2f})  —  {len(affs)} affordance(s):")
-    for a in affs:
-        tgt = f"key {a['key']}" if a["kind"] == "key" else f"click {a['nx']:.3f} {a['ny']:.3f}"
-        print(f"  {a['intent']:<18} {a['kind']:<6} {tgt}  ({a['score']:.2f})")
+    opts = cast("list[JSON]", s.get("options") or [])
+    if not opts:                       # older service / menu frame -> the affordance view
+        opts = [{**a, "available": True, "reason": ""}
+                for a in cast("list[JSON]", s.get("affordances", []))]
+    can = [o for o in opts if o.get("available")]
+    cannot = [o for o in opts if not o.get("available")]
+    print(f"tag: {s['tag']} ({s['score']:.2f})  —  {len(can)} can, {len(cannot)} cannot:")
+    print("CAN:")
+    for o in can:
+        print(f"  {o['intent']:<18} {o['kind']:<6} {_target(o)}  ({o['score']:.2f})")
+    if cannot:
+        print("CANNOT:")
+        for o in cannot:
+            reason = o.get("reason") or "unavailable"
+            print(f"  {o['intent']:<18} {o['kind']:<6} CANT ({reason})  "
+                  f"{_target(o)}  ({o['score']:.2f})")
+
+
+def _target(o: JSON) -> str:
+    """Render an option's act target: a key send, else a click coord."""
+    return f"key {o['key']}" if o["kind"] == "key" else f"click {o['nx']:.3f} {o['ny']:.3f}"
 
 
 def cmd_behaviour(args: list[str]) -> None:
@@ -365,7 +386,7 @@ def cmd_cast(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|options|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -385,7 +406,7 @@ def main(argv: list[str]) -> None:
         print(post("/res", {"res": rest[0]}))
     elif cmd == "phase":
         cmd_phase(rest)
-    elif cmd == "situation":
+    elif cmd in ("situation", "options"):
         cmd_situation(rest)
     elif cmd == "behaviour":
         cmd_behaviour(rest)

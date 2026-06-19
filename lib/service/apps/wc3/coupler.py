@@ -19,13 +19,20 @@ from __future__ import annotations
 import os
 
 from core import detect
-from core.affordance import Situation, read_situation
+from core.affordance import Situation, read_options
 from core.behaviour import GuardFn, Planner
 from core.detect import Anchors, Found
 from core.sway import WindowMatch
 
 from apps.wc3 import flows
-from apps.wc3.intents import ANCHOR_INTENT, INTENT_HOTKEY, KEY_AFFORDANCES, WAIT_TAGS
+from apps.wc3.intents import (
+    ANCHOR_INTENT,
+    INTENT_HOTKEY,
+    KEY_AFFORDANCES,
+    OPTION_SPECS,
+    WAIT_TAGS,
+    option_state_regions,
+)
 from apps.wc3.rules import CANON, PHASE_RULES, WINDOW
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
@@ -50,14 +57,36 @@ class WC3Coupler:
         self._anchors = detect.load_anchors(_ANCHOR_DIR)
 
     def perceive(self, frame: str, screen: tuple[int, int]) -> Situation:
-        """One frame -> the WC3 Situation: find_anchors, derive_phase, then
-        read_situation with the WC3 perception tables."""
+        """One frame -> the WC3 Situation carrying the UNIFIED Option model:
+        find_anchors, derive_phase, sample the option state-regions off the SAME
+        frame, then read_options with the WC3 perception + option tables. The
+        returned Situation has BOTH the available-only `affordances` (unchanged
+        contract — by_intent reads this) AND the full can+cannot `options`.
+
+        State sampling happens HERE (the coupler owns the WC3 region data) so
+        /situation shows ability can/cannot even with no planner running; on a menu
+        frame the gate_anchor (hud_menubar) is absent so nothing extra is computed
+        beyond the cheap region reads, and no bogus ability option appears."""
         found = detect.find_anchors(frame, self._anchors, canon=CANON)
         tag, score = detect.derive_phase(found, PHASE_RULES)
-        return read_situation(
-            found, screen, tag, score,
+        # Sample the state-option regions only when the in-game HUD is present —
+        # every state option gates on hud_menubar, so on a menu frame there is
+        # nothing to read (RISK 6: empty on menu frames, no extra capture work).
+        state = ({name: detect.region_mean(frame, r)
+                  for name, r in option_state_regions().items()}
+                 if "hud_menubar" in found else {})
+        affs, options = read_options(
+            found, screen, tag, score, state,
             intent_map=ANCHOR_INTENT, hotkeys=INTENT_HOTKEY,
-            key_specs=KEY_AFFORDANCES)
+            key_specs=KEY_AFFORDANCES, option_specs=OPTION_SPECS)
+        return {"tag": tag, "score": round(score, 4), "affordances": affs,
+                "raw": found, "state": state, "options": options}
+
+    def option_state_regions(self) -> dict[str, tuple[float, float, float, float]]:
+        """The coupler-owned state regions /situation samples so the STATE-detector
+        options have evidence with no planner running (the ability cooldown
+        regions). The engine never knows what a region means."""
+        return option_state_regions()
 
     def phase(self, frame: str) -> tuple[str, float, Found]:
         """One frame -> (phase tag, score, anchor dict). The service rebuilds the

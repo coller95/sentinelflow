@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import TypedDict
 
+from core.affordance import OptionSpec
+
 
 class Barracks(TypedDict):
     name: str                       # HUD label (verify/detect the right barracks)
@@ -103,3 +105,38 @@ _HERO_CANON: dict[str, str] = {"frog": "clawed"}
 def find_ability(hero: str, ability: str) -> AbilitySpec | None:
     """Look up an AbilitySpec by (hero, ability), resolving hero aliases."""
     return ABILITIES.get((_HERO_CANON.get(hero, hero), ability))
+
+
+def ability_option_specs() -> list[OptionSpec]:
+    """Derive the STATE-gated OptionSpecs from ABILITIES: each (hero, ability)
+    becomes a state-detector option whose availability is read off
+    Situation["state"][f"cd_<hero>_<ability>"] (the cooldown brightness) vs the
+    ability's ready_threshold — available == OFF cooldown. gate_anchor=hud_menubar
+    so the option only appears in-game (menus never show ability options). The
+    matching cooldown region per state_key is exposed by option_state_regions()
+    (apps/wc3/intents.py) so /situation samples it even with no planner running.
+
+    The state_key namespace (cd_<hero>_<ability>) is DISTINCT from the "cooldown"
+    key CastPlanner uses for its own sensor — so this surface sampling never
+    collides with a running cast planner's region."""
+    specs: list[OptionSpec] = []
+    for (hero, ability), ab in ABILITIES.items():
+        specs.append({
+            "intent": f"cast_{ability}",
+            "detector": "state",
+            "state_key": f"cd_{hero}_{ability}",
+            "threshold": ab["ready_threshold"],
+            "gate_anchor": "hud_menubar",
+            "activate": ab["activate"],
+            "select_key": ab["select_key"],
+            "unavailable_reason": "on cooldown",
+        })
+    return specs
+
+
+def ability_cooldown_regions() -> dict[str, tuple[float, float, float, float]]:
+    """The cooldown brightness region per ability state_key (cd_<hero>_<ability>),
+    so /situation can sample them into Situation["state"] for the state-detector
+    options — independent of any running planner."""
+    return {f"cd_{hero}_{ability}": ab["cooldown_region"]
+            for (hero, ability), ab in ABILITIES.items()}

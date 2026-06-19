@@ -20,7 +20,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from core.affordance import KeySpec
+from core.affordance import KeySpec, OptionSpec
+
+from apps.wc3.heroes import ability_cooldown_regions, ability_option_specs
 
 # Closed DECISION vocabulary: intents are decisions, not screen names. The wait
 # sentinel is NOT an intent (it is behaviour.Step.wait). Menu-transition intents
@@ -57,6 +59,7 @@ IntentId = Literal[
     "gameplay",         # options: Gameplay tab
     "video",            # options: Video tab
     "sound",            # options: Sound tab
+    "cast_stack_buff",  # in-game STATE-gated ability option (available iff off cooldown)
 ]
 
 
@@ -116,6 +119,23 @@ KEY_AFFORDANCES: list[KeySpec] = [
     {"intent": "back", "key": "Escape", "gate_anchor": None,
      "gate_tags": ("lan", "map_select", "lobby")},
 ]
+
+
+# OPTION_SPECS — the app-declared availability rules for the unified Option model
+# (read by core.affordance.read_options). Currently just the in-game ability
+# state-detector specs (derived from heroes.ABILITIES); ANCHOR/KEY decisions keep
+# flowing via the existing tables (ANCHOR_INTENT / KEY_AFFORDANCES) and need NO
+# spec — an OptionSpec exists only to surface a STATE-gated can/cannot (or an
+# anchor NEGATIVE). Adding more is one entry in the data tables.
+OPTION_SPECS: list[OptionSpec] = ability_option_specs()
+
+
+def option_state_regions() -> dict[str, tuple[float, float, float, float]]:
+    """The state regions /situation must sample so the STATE-detector options have
+    their evidence even with NO planner running (a coupler-owned region set,
+    independent of any planner's sensor_regions). Currently the ability cooldown
+    regions (keyed cd_<hero>_<ability>)."""
+    return ability_cooldown_regions()
 
 
 # Transient tags the behaviour engine waits out (no progress, re-read).
