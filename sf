@@ -1,89 +1,56 @@
 #!/usr/bin/env bash
-# sf — SentinelFlow entrypoint. The single exposed command; all implementation
-# lives in lib/. (See CLAUDE.md.)
+# sf — SentinelFlow entrypoint: INSTANCE LIFECYCLE + control-plane launcher.
+#
+# Responsibility split (see CLAUDE.md). `sf` creates and manages instances and
+# launches the control plane; it is NOT the control surface:
+#   sf       = lifecycle (create/up/down/destroy/list; needs root/netns) + launch
+#              the dashboard. Infra, not game-driving.
+#   control  = REST. Each instance's service answers at 10.0.0.<octet>:8080
+#              (/phase /click /key /see /behaviour ...); the fleet dashboard
+#              (sf dash) aggregates + drives many (UI + REST API). Drive games there.
+#   sf ctl <name> <verb> ... = a thin DEBUG client over ONE instance's REST. Debug
+#              only — the blessed control path is the dashboard / REST.
 #
 #   sf bootstrap               one-time host setup (build wine, deps, golden)
 #   sf up <name> <octet>       create + launch an instance (gpu, netns)
 #   sf down <name>             stop an instance (keeps its prefix)
 #   sf destroy <name>          stop + delete its prefix
 #   sf list                    list instances
-#   sf shot  <name> [out.png]  screenshot the instance
-#   sf grid  <name> [x0 y0 x1 y1] [step] [--out f]  shot + labeled native-px grid (locate)
-#   sf hover <name> <nx> <ny> [x0 y0 x1 y1]  move (no click) + settle + grid a region (read tooltip)
-#   sf discover <name> nx1 ny1 [nx2 ny2 ...]  hover each point + grab its tooltip box (read intents)
-#   sf move  <name> <nx> <ny>  move the pointer (NORMALIZED coords, 0..1)
-#   sf click <name> <nx> <ny>  click (NORMALIZED coords, 0..1)
-#   sf key   <name> <k>        press a key
-#   sf phase <name> [--json]   detect the current screen
-#   sf situation <name> [--json] the affordance view (decisions + live targets)
-#   sf options <name> [--json]  the full decision set: what you CAN + CANNOT (and why)
-#   sf see <name> [label]      the SEE harness: discovered Observations (template match; world locate)
-#   sf actions <name> [--watch] list the decisions available on the live page
-#   sf res   <name> <WxH>      set the output mode (size)
-#   sf health <name>           service health (mode/output/res/window)
-#   sf drive <name> [goal]     auto-navigate to a goal screen (default in_game)
-#   sf recon [host ho join jo] 2-instance LAN recon: host + join -> both in_game
-#   sf play <name> [plan]      autopilot: run the whole same-every-game flow (default plan 'game')
-#   sf dash [port]             fleet web dashboard: watch + drive all instances (default :9000)
-#   sf join  <name>            join a LAN game hosted by someone else
-#   sf share <name>            in-game: share units with allies (F11 + Accept)
-#   sf send-gold   <name> <row> <clicks>  in-game: send gold to ally row (F11, +100/click, Accept)
-#   sf send-lumber <name> <row> <clicks>  in-game: send lumber to ally row (F11, +100/click, Accept)
-#   sf pick-hero <name> <hero>  in-game: select typed barracks + pick hero card cell (e.g. frog)
-#   sf cast  <name> <hero> <ability> [count|forever]  cast-when-ready; forever/0 = maintain the cycle
-#   sf record <name> start <file>|stop  record inputs to a macro (JSONL)
-#   sf replay <name> <file> [--sync]    replay a macro (--sync waits per-step phase)
-#   sf view  <name>            live remote view (wayvnc)
-#   sf reload <name>           restart ONLY the control service (game stays up; reloads edited py)
-#   sf ls    <name>            print the instance's session env
-#   sf launch [env…]           low-level single launch (advanced; see lib/scripts/launch.sh)
+#   sf dash [port]             fleet dashboard + control REST API (default :9000)
+#   sf reload <name>           restart ONLY the control service (game stays up)
+#   sf view <name>             live remote view (wayvnc)
+#   sf launch [env…]           low-level single launch (advanced; lib/scripts/launch.sh)
+#   sf ctl <name> <verb> ...   DEBUG client over one instance's REST. Verbs:
+#                              shot|grid|hover|discover|move|click|key|phase|
+#                              situation|options|see|actions|res|health|ls|record|
+#                              replay|behaviour|cast|pick-hero|send-gold|send-lumber
+#                              (e.g. `sf ctl sf1 phase`, `sf ctl sf1 cast frog stack_buff forever`)
 #
-# The data-plane commands (shot/move/click/key/phase/actions/res/health/record/replay)
-# are thin HTTP calls to the per-instance control service (lib/service/service.py,
-# started by launch.sh); lib/service/sfctl.py is the client.
+# Game-driving (drive/join/share/pick-hero/cast) and orchestration (recon, play)
+# are CONTROL: run them via the dashboard (sf dash) REST/UI, or for debugging via
+# `sf ctl <name> <verb>` (per-instance) — they are no longer top-level sf verbs.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="$ROOT/lib"
 PY="$ROOT/.venv/bin/python"
 
-SCRIPTS="$LIB/scripts"      # shell: infra + orchestration
-SERVICE="$LIB/service"      # python: control plane (service + client)
+SCRIPTS="$LIB/scripts"      # shell: infra + lifecycle
+SERVICE="$LIB/service"      # python: control plane (service + clients)
 
 cmd="${1:-}"; shift || true
 case "$cmd" in
   bootstrap)             exec "$SCRIPTS/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
-  shot|grid|hover|discover|move|click|key|phase|situation|options|see|actions|res|health|ls|record|replay)
-    name="${1:?usage: sf $cmd <name> ...}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
+  reload)                exec "$SCRIPTS/reload.sh" "$@" ;;
+  dash)                  exec "$PY" "$SERVICE/core/dashboard.py" "$@" ;;
   view)
     name="${1:?usage: sf view <name>}"; shift
     exec env SF_NAME="$name" "$SCRIPTS/view.sh" "$@" ;;
-  reload)                exec "$SCRIPTS/reload.sh" "$@" ;;
-  drive)
-    name="${1:?usage: sf drive <name> [goal]}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour drive "$@" ;;
-  recon)                 exec "$PY" "$SERVICE/apps/wc3/orchestrate.py" "$@" ;;
-  dash)                  exec "$PY" "$SERVICE/core/dashboard.py" "$@" ;;
-  play)
-    name="${1:?usage: sf play <name> [plan]}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/apps/wc3/play.py" "$name" "$@" ;;
-  join)
-    name="${1:?usage: sf join <name>}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour join "$@" ;;
-  share)
-    name="${1:?usage: sf share <name>}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" behaviour share "$@" ;;
-  send-gold|send-lumber)
-    name="${1:?usage: sf $cmd <name> <row> <clicks>}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
-  pick-hero)
-    name="${1:?usage: sf pick-hero <name> <hero>|<barracks_nx ny col row>}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" pick-hero "$@" ;;
-  cast)
-    name="${1:?usage: sf cast <name> <hero> <ability> [count|forever]}"; shift
-    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" cast "$@" ;;
-  ""|-h|--help|help)     sed -n '5,36p' "$0" | sed 's/^#\s\?//' ;;
-  *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
+  ctl)
+    name="${1:?usage: sf ctl <name> <verb> ... (debug client; verbs: phase|shot|click|key|see|behaviour|cast|pick-hero|...)}"; shift
+    exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$@" ;;
+  ""|-h|--help|help)     sed -n '5,38p' "$0" | sed 's/^#\s\?//' ;;
+  *) echo "sf: unknown command '$cmd'. Lifecycle: up|down|destroy|list|dash|reload|view. \
+Control moved to the dashboard (sf dash) / 'sf ctl <name> <verb>'. Try: sf help" >&2; exit 1 ;;
 esac

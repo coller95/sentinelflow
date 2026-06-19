@@ -25,20 +25,28 @@ essentials and hard-won recipes are below.
   NEVER paste full step logs, JSON dumps, or many frames — your caller is context-bound.
 - **Always tear down** instances you started (`./sf down <name>`), even on failure.
 
-## Driving an instance (all via the `sf` entrypoint)
+## Driving an instance
 
-- `./sf up <name> <octet>` — provision + launch (gpu, netns). Boot takes ~18s; the
-  session state file isn't ready instantly, so retry `./sf phase <name>` a few times
-  before acting. `./sf down <name>` stops it (keeps prefix); `./sf destroy` deletes prefix.
-- `./sf shot <name> [out.png]` — capture a frame. `Read` the PNG to judge it visually.
-- `./sf click <name> <x> <y>` / `./sf key <name> <k>` — input. `k` is a named key
-  (F1-F12, Escape, Enter, Tab, arrows; case-insensitive) OR a single char — all work.
-- `./sf phase <name> [--json]` — detected screen (anchor-based; see below).
-- `./sf actions <name> [--watch]` — the live page's move-set (clickable buttons + coords).
-- `./sf drive <name> [goal]` — phase-driven auto-navigate to a goal (default in_game).
-- `./sf share <name>` — in-game: share units with allies (F11 → tick Share Units → Accept).
-- `./sf record <name> start <file>|stop` / `./sf replay <name> <file> [--sync]` — macros.
+**Responsibility split:** `sf` is LIFECYCLE only (up/down/destroy/list/dash/reload/
+view). All per-instance control/data-plane is the DEBUG client `./sf ctl <name>
+<verb> ...` (thin wrapper over the instance's REST). So `phase`/`shot`/`click`/
+`cast`/etc. are now `./sf ctl <name> phase` and so on.
+
+- `./sf up <name> <octet>` — provision + launch (gpu, netns). Boot ~18s; the session
+  state isn't ready instantly, so retry `./sf ctl <name> phase` a few times before acting.
+  `./sf down <name>` stops it (keeps prefix); `./sf destroy` deletes prefix.
+- `./sf ctl <name> shot [out.png]` — capture a frame. `Read` the PNG to judge it.
+- `./sf ctl <name> click <x> <y>` / `./sf ctl <name> key <k>` — input. `k` is a named
+  key (F1-F12, Escape, Enter, Tab, arrows; case-insensitive) OR a single char.
+- `./sf ctl <name> phase [--json]` — detected screen (anchor-based; see below).
+- `./sf ctl <name> actions [--watch]` — live move-set (clickable buttons + coords).
+- `./sf ctl <name> behaviour drive [goal]` — phase-driven auto-navigate (default in_game).
+- `./sf ctl <name> behaviour share` — in-game: share units (F11 → tick → Accept).
+- `./sf ctl <name> cast <hero> <ability> [count|forever]` / `pick-hero <hero>` — in-game.
+- `./sf ctl <name> record start <file>|stop` / `replay <file> [--sync]` — macros.
 - `./sf view <name>` — wayvnc live view (rarely needed headless).
+- Orchestration is the dashboard's job: `./sf dash` then `POST /api/recon` /
+  `POST /api/play?name=<n>`, or run `lib/service/apps/wc3/{orchestrate,play}.py` directly.
 
 ## Detection (anchor-based)
 
@@ -51,13 +59,13 @@ target (`lib/service/detect.py FRAME --anchor NAME` → `cx cy`).
 **Anchor-recapture recipe** (when res/UI changes break detection): for each anchor,
 scale the old crop ×(newres/oldres) and `matchTemplate` it against a fresh native frame to
 locate it, crop tight from the new frame, `Read` the crop to confirm it's correct/snug,
-write it to `lib/service/assets/anchors/<name>.png`, then `./sf phase` to confirm ≥0.99. Keep
+write it to `lib/service/assets/anchors/<name>.png`, then `./sf ctl <name> phase` to confirm ≥0.99. Keep
 title_* / glyph crops tight — a loose crop (e.g. btn_ok with too much blue) false-matches
 every similar button. Use `.venv/bin/python` (cv2) for crops.
 
 ## Gotchas (each cost real debugging)
 
-- **`sf key` sends named keys AND ASCII** — F1-F12, Escape, Enter, Tab, arrows, and
+- **`sf ctl <name> key` sends named keys AND ASCII** — F1-F12, Escape, Enter, Tab, arrows, and
   single chars all work (XTEST keysyms via `lib/service/xinput.py`), menu AND in-game.
   Prefer a hotkey where one exists (`l` = LAN, `a` = Cancel, `F11` = Alliances). In-game
   `F10`→`e`→`q`→`Esc` and `F11` are keyable — no need to click HUD hotkeys.
@@ -67,7 +75,7 @@ every similar button. Use `.venv/bin/python` (cv2) for crops.
   (warp, settle ~0.2s `CLICK_SETTLE`, then press/release).
 - **Lobby dropdowns auto-close ~1s** — open+select must be one uninterrupted action.
 - **Dark is survival — idle in-game wipes your side in ~1 min.** Act fast; re-confirm
-  phase before each in-game action. Check the final phase promptly after `sf drive`.
+  phase before each in-game action. Check the final phase promptly after a drive.
 - A 1-human game can't start ("must have an opponent") — the Dark map's computer slot
   counts, so a single hosted instance DOES reach in_game; multi-opponent needs a 2nd
   instance (host+join over the netns bridge).

@@ -12,13 +12,18 @@ browser clients and proxies small payloads — threads are simpler than the devi
 service's asyncio loop and naturally concurrent. The per-request fleet fan-out is
 itself concurrent (FleetClient's ThreadPoolExecutor).
 
+This IS the control surface now (with each instance's own REST): per the
+responsibility split, game-driving + orchestration moved off the `sf` CLI to here.
+
 Routes:
-  GET  /                       the dashboard page (embedded HTML+JS, no build step)
-  GET  /api/fleet              {instances:[{name,up,phase,behaviour,...}]} (fan-out)
-  GET  /api/shot?name=N        image/png — that instance's current frame
-  POST /api/play?name=N        run `sf play N` (detached autopilot)
-  POST /api/down?name=N        `sf down N`
-  POST /api/up?name=N&octet=K  `sf up N K` (detached; boot takes ~18s)
+  GET  /                          the dashboard page (embedded HTML+JS, no build step)
+  GET  /api/fleet                 {instances:[{name,up,phase,behaviour,...}]} (fan-out)
+  GET  /api/shot?name=N           image/png — that instance's current frame
+  POST /api/play?name=N           the autopilot (runs play.py, detached)
+  POST /api/behaviour?name=N&b=B&goal=G  trigger one behaviour (join/share/cast/...) on N
+  POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (orchestrate.py)
+  POST /api/up?name=N&octet=K     `sf up N K` (lifecycle, detached; boot ~18s)
+  POST /api/down?name=N           `sf down N` (lifecycle)
 
 Run: `sf dash [port]` (default 9000, binds 0.0.0.0).
 """
@@ -41,6 +46,11 @@ from core.fleet import FleetClient  # noqa: E402
 # repo root holds the `sf` entrypoint (lib/service -> ../.. -> repo root).
 ROOT = os.path.dirname(os.path.dirname(_SVC))
 SF = os.path.join(ROOT, "sf")
+# Orchestration clients are invoked DIRECTLY (they are control, no longer `sf`
+# verbs): the dashboard IS their home now. Lifecycle (up/down) still shells `sf`.
+PY = sys.executable
+PLAY = os.path.join(_SVC, "apps", "wc3", "play.py")
+ORCH = os.path.join(_SVC, "apps", "wc3", "orchestrate.py")
 
 _FLEET = FleetClient()
 
@@ -67,6 +77,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
 <div id=bar>
  up: <input id=upn placeholder=sf3> <input id=upo placeholder=octet size=4>
  <button onclick=up() style=flex:none;padding:4px 10px>boot</button>
+ <button onclick="api('/api/recon')" style=flex:none;padding:4px 10px>recon (sf1+sf2)</button>
  <span id=count></span>
 </div>
 <div id=grid></div>
@@ -96,15 +107,17 @@ tick();setInterval(tick,2500);
 </script></body></html>"""
 
 
-def _run_sf(args: list[str], *, detach: bool) -> None:
-    """Invoke the `sf` entrypoint. `detach` for long-running/slow verbs (play's
-    forever-cast, up's ~18s boot) so the request returns immediately."""
-    if detach:
-        subprocess.Popen([SF, *args], start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
-        subprocess.run([SF, *args], check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+def _spawn(cmd: list[str]) -> None:
+    """Fire-and-forget a long-running/slow command (boot, autopilot, recon) so the
+    HTTP request returns immediately."""
+    subprocess.Popen(cmd, start_new_session=True,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _run_sf(args: list[str]) -> None:
+    """A quick lifecycle `sf` call (up/down), waited (bounded)."""
+    subprocess.run([SF, *args], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -148,20 +161,46 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         u = urlparse(self.path)
         qs = parse_qs(u.query)
+        # fleet-level (no name): recon orchestrates a whole host+join session.
+        if u.path == "/api/recon":
+            host = self._qs1(qs, "host") or "sf1"
+            ho = self._qs1(qs, "ho") or "11"
+            join = self._qs1(qs, "join") or "sf2"
+            jo = self._qs1(qs, "jo") or "12"
+            _spawn([PY, ORCH, host, ho, join, jo])
+            self._json(200, {"ok": True})
+            return
+        # per-instance actions.
         name = self._qs1(qs, "name")
         if not name:
             self._json(400, {"error": "name required"})
             return
         if u.path == "/api/play":
-            _run_sf(["play", name], detach=True)
+            _spawn([PY, PLAY, name])             # the autopilot (control)
+        elif u.path == "/api/behaviour":
+            # generic per-instance behaviour trigger (join/share/cast/pick-hero/
+            # drive) proxied to the instance's REST. ?b=<name>&goal=<goal>.
+            b = self._qs1(qs, "b")
+            if not b:
+                self._json(400, {"error": "b (behaviour) required"})
+                return
+            body: dict[str, Any] = {"name": b}
+            goal = self._qs1(qs, "goal")
+            if goal:
+                body["goal"] = goal
+            try:
+                _FLEET.client(name).post("/behaviour", body, timeout=10)
+            except Exception as e:
+                self._json(502, {"error": str(e)})
+                return
         elif u.path == "/api/down":
-            _run_sf(["down", name], detach=False)
+            _run_sf(["down", name])              # lifecycle -> sf
         elif u.path == "/api/up":
             octet = self._qs1(qs, "octet")
             if not octet:
                 self._json(400, {"error": "octet required"})
                 return
-            _run_sf(["up", name, octet], detach=True)
+            _spawn([SF, "up", name, octet])      # lifecycle (slow boot) -> sf, detached
         else:
             self._json(404, {"error": "no route"})
             return

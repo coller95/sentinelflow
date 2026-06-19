@@ -62,9 +62,9 @@ below) or an AI slot.
 ## Layout
 
 One exposed entrypoint at the repo root; all implementation hidden in `lib/`,
-split by role: `lib/scripts/` (shell: infra + orchestration), `lib/service/`
-(python: the control plane). `lib/tools/` is gone (the C virtual-input tools were
-deleted when input moved to XTEST).
+split by role: `lib/scripts/` (shell: infra + instance LIFECYCLE), `lib/service/`
+(python: the control plane — control + orchestration + the dashboard). `lib/tools/`
+is gone (the C virtual-input tools were deleted when input moved to XTEST).
 
 **Control is a per-instance HTTP service** (`lib/service/service.py`), not
 per-call CLIs. `launch.sh` brings up the infra (sway + wine) then supervises the
@@ -73,10 +73,13 @@ service, which attaches and holds the expensive state open: one persistent
 a persistent `Xlib.display.Display` to the instance's nested Xwayland (held in
 `xinput.py`'s module cache, in-process — XTEST input). It runs inside the netns,
 binds `0.0.0.0:8080` (advertising its eth0 IP `10.0.0.<octet>:8080` in the URL
-file), and writes its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. The `sf` data-plane
-(`shot/move/click/key/phase/actions/res/health/record/replay`) is a thin HTTP client
-(`lib/service/sfctl.py`) that reaches the service over the `br-sf` bridge — fast
-(no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
+file), and writes its URL to `$XDG_RUNTIME_DIR/sf-<name>.url`. This service IS the
+per-instance control REST API (the control surface). The `sf ctl <name> …` debug
+client (`shot/move/click/key/phase/actions/res/health/record/replay/behaviour/…`) is
+a thin HTTP wrapper (`lib/service/core/sfctl.py`) reaching it over the `br-sf` bridge
+— fast (no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
+Captures write to a tmpfs scratch dir (`control.SCRATCH` = `/dev/shm/sentinelflow`,
+RAM), never the disk.
 **Async + single device worker** (`lib/service/service.py` on asyncio,
 `lib/service/worker.py`): the event loop pipelines concurrent HTTP/1.1 clients,
 but EVERY device op (Xlib/i3ipc/cv2/grim + the macro file) runs on ONE
@@ -88,10 +91,26 @@ http.server that head-of-line-stalled concurrent requests. The whole control
 plane is `pyright --strict` clean (`pyrightconfig.json`; only the missing-stub
 reports relaxed for cv2/i3ipc/Xlib).
 
-- `sf` — the only entrypoint. Dispatches: `bootstrap`, `up/down/destroy/list`
-  (instance mgmt), `shot/move/click/key/phase/actions/res/health/drive/view/ls/
-  record/replay <name>` (drive an instance), `recon/join/share` (multi-instance +
-  in-game flows), `launch` (low-level single). `sf help` lists them.
+- **Responsibility split (post-refactor): `sf` = INSTANCE LIFECYCLE + control-plane
+  launcher; the CONTROL SURFACE is REST (the per-instance service + the dashboard).**
+  `sf` dispatches only lifecycle/infra: `bootstrap`, `up/down/destroy/list`, `launch`,
+  `reload`, `view`, and `dash` (launch the fleet dashboard). **Game-driving (drive/
+  join/share/pick-hero/cast) and orchestration (recon, play) are CONTROL — they are
+  NO LONGER top-level `sf` verbs.** Drive games via the dashboard (`sf dash`) UI/REST,
+  or per-instance via the debug client **`sf ctl <name> <verb> …`** (a thin wrapper
+  over one instance's REST: `shot/grid/hover/discover/move/click/key/phase/situation/
+  options/see/actions/res/health/ls/record/replay/behaviour/cast/pick-hero/send-gold/
+  send-lumber`). So every `sf <verb> <name>` example below now reads `sf ctl <name>
+  <verb>` (e.g. `sf ctl sf1 phase`, `sf ctl sf1 cast frog stack_buff forever`); the
+  underlying REST endpoints + engine behaviour are unchanged. `sf help` lists the
+  lifecycle verbs.
+  - **Fleet dashboard** (`sf dash [port]`, default `:9000`, `core/dashboard.py`): the
+    fleet REST API + browser UI above the per-instance services (the client tier with
+    `play.py`/`orchestrate.py`). `core/fleet.py` `FleetClient` discovers live instances
+    (the `sf-*.url` files) and fans out reads CONCURRENTLY. Routes: `GET /api/fleet`
+    (status), `GET /api/shot?name=` (frame), `POST /api/play|behaviour|recon|up|down`.
+    App-agnostic (reads generic endpoints; control via the `sf` entrypoint + the
+    play/orchestrate clients).
   - `sf click <name> NX NY` takes NORMALIZED coords (floats 0..1; nx=px/W,
     ny=py/H against the live screen) and lands in-game too — clicks work at any
     output res because the single denorm seam (`_job_click`/`_job_move` in
