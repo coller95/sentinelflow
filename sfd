@@ -2,7 +2,7 @@
 # sfd — SentinelFlow control DAEMON (the system front door).
 #
 # Run `sfd` to bring the system up: it hosts the control plane — the fleet
-# dashboard + REST API (lib/service/core/dashboard.py) — and from there you
+# dashboard + REST API (lib/service/core/daemon.py) — and from there you
 # create/boot instances, run autopilots (play), orchestrate sessions (recon), and
 # drive games. `sfd` is to `sf` what `dockerd` is to `docker`: the daemon hosts
 # everything; `sf` is the lifecycle/debug CLI it (and you) call underneath.
@@ -15,4 +15,4 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$ROOT/.venv/bin/python"
-exec "$PY" "$ROOT/lib/service/core/dashboard.py" "$@"
+exec "$PY" "$ROOT/lib/service/core/daemon.py" "$@"

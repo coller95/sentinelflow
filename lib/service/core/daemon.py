@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""dashboard.py — the fleet web dashboard: watch + drive many instances at once.
+"""daemon.py — the control daemon's thin HTTP/UI shell (the system front door).
 
-A thin aggregator above the per-instance services (the same client tier as the
-runner), serving a browser UI. It fans out to the live fleet via
-FleetClient (concurrent reads) and proxies each instance's frame, so one page
-shows every game's phase + a live thumbnail. Control actions shell out to the `sf`
-entrypoint (so the dashboard stays app-agnostic — it never imports apps/).
+This is what `sfd` execs. It is a stdlib ThreadingHTTPServer + request handler
+(routes) + an embedded browser page, delegating EVERY action to a module-level
+Controller (core/controller.py — the brain). The page fans out to the live fleet
+so one view shows every game's phase + a live thumbnail; control actions
+(play/recon/behaviour/up/down) call the Controller.
 
 Stdlib ThreadingHTTPServer (no async, no deps): a dashboard serves a handful of
 browser clients and proxies small payloads — threads are simpler than the device
 service's asyncio loop and naturally concurrent. The per-request fleet fan-out is
 itself concurrent (FleetClient's ThreadPoolExecutor).
 
-This IS the control surface now (with each instance's own REST): per the
+This IS the control surface (with each instance's own REST): per the
 responsibility split, game-driving + orchestration moved off the `sf` CLI to here.
 
 Routes:
@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -41,19 +40,9 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # lib/servi
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from core.fleet import FleetClient  # noqa: E402
+from core.controller import Controller  # noqa: E402
 
-# repo root holds the `sf` entrypoint (lib/service -> ../.. -> repo root).
-ROOT = os.path.dirname(os.path.dirname(_SVC))
-SF = os.path.join(ROOT, "sf")
-# Orchestration is invoked DIRECTLY (control, no longer `sf` verbs): the dashboard
-# IS its home now. Both the single-instance autopilot and the cross-instance recon
-# are named PLANS run through one generic runner — spawn the WC3 CLI entry
-# (apps/wc3/run.py <plan> ...). Lifecycle (up/down) still shells `sf`.
-PY = sys.executable
-RUN = os.path.join(_SVC, "apps", "wc3", "run.py")
-
-_FLEET = FleetClient()
+_CTL = Controller()
 
 
 _PAGE = """<!doctype html><html><head><meta charset=utf-8>
@@ -108,19 +97,6 @@ tick();setInterval(tick,2500);
 </script></body></html>"""
 
 
-def _spawn(cmd: list[str]) -> None:
-    """Fire-and-forget a long-running/slow command (boot, autopilot, recon) so the
-    HTTP request returns immediately."""
-    subprocess.Popen(cmd, start_new_session=True,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-
-def _run_sf(args: list[str]) -> None:
-    """A quick lifecycle `sf` call (up/down), waited (bounded)."""
-    subprocess.run([SF, *args], check=False,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
-
-
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass                                                 # quiet
@@ -145,7 +121,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, _PAGE.encode(), "text/html; charset=utf-8")
             return
         if u.path == "/api/fleet":
-            self._json(200, {"instances": _FLEET.status()})
+            self._json(200, {"instances": _CTL.status()})
             return
         if u.path == "/api/shot":
             name = self._qs1(parse_qs(u.query), "name")
@@ -153,7 +129,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": "name required"})
                 return
             try:
-                self._send(200, _FLEET.shot(name), "image/png")
+                self._send(200, _CTL.shot(name), "image/png")
             except Exception as e:
                 self._json(502, {"error": str(e)})
             return
@@ -168,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             ho = self._qs1(qs, "ho") or "11"
             join = self._qs1(qs, "join") or "sf2"
             jo = self._qs1(qs, "jo") or "12"
-            _spawn([PY, RUN, "recon", host, ho, join, jo])
+            _CTL.recon(host, ho, join, jo)
             self._json(200, {"ok": True})
             return
         # per-instance actions.
@@ -177,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {"error": "name required"})
             return
         if u.path == "/api/play":
-            _spawn([PY, RUN, "game", name])      # the autopilot (control)
+            _CTL.play(name)                      # the autopilot (control)
         elif u.path == "/api/behaviour":
             # generic per-instance behaviour trigger (join/share/cast/pick-hero/
             # drive) proxied to the instance's REST. ?b=<name>&goal=<goal>.
@@ -185,23 +161,19 @@ class Handler(BaseHTTPRequestHandler):
             if not b:
                 self._json(400, {"error": "b (behaviour) required"})
                 return
-            body: dict[str, Any] = {"name": b}
-            goal = self._qs1(qs, "goal")
-            if goal:
-                body["goal"] = goal
             try:
-                _FLEET.client(name).post("/behaviour", body, timeout=10)
+                _CTL.behaviour(name, b, self._qs1(qs, "goal"))
             except Exception as e:
                 self._json(502, {"error": str(e)})
                 return
         elif u.path == "/api/down":
-            _run_sf(["down", name])              # lifecycle -> sf
+            _CTL.down(name)                      # lifecycle -> sf
         elif u.path == "/api/up":
             octet = self._qs1(qs, "octet")
             if not octet:
                 self._json(400, {"error": "octet required"})
                 return
-            _spawn([SF, "up", name, octet])      # lifecycle (slow boot) -> sf, detached
+            _CTL.up(name, octet)                 # lifecycle (slow boot) -> sf, detached
         else:
             self._json(404, {"error": "no route"})
             return
@@ -211,7 +183,7 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv: list[str]) -> int:
     port = int(argv[1]) if len(argv) > 1 else int(os.environ.get("DASH_PORT", "9000"))
     server = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    print(f">> [dashboard] fleet dashboard on http://0.0.0.0:{port}", flush=True)
+    print(f">> [daemon] fleet control daemon on http://0.0.0.0:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
