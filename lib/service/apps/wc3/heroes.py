@@ -22,11 +22,15 @@ from core.engine.affordance import OptionSpec
 
 class Barracks(TypedDict):
     name: str                       # HUD label (verify/detect the right barracks)
+    type: str                       # strength|agility|intelligence -> verify anchor
+                                    # barracks_<type> (the two same-type barracks
+                                    # share a HUD name, so the anchor is the TYPE).
     blind: tuple[float, float]      # normalized fallback coord on the fixed grid
 
 
 class HeroSpec(TypedDict):
-    barracks: str                   # a BARRACKS key
+    barracks: NotRequired[str]      # a BARRACKS key — OMITTED = barracks UNKNOWN
+                                    # (pick_hero refuses; upskill still works).
     skills: list[str]               # learn-key priority order (empty = no skill order)
     col: NotRequired[int]           # card cell column (1-based) — OMITTED = cell NOT
                                     # measured live on OUR render yet (pick_hero refuses).
@@ -36,13 +40,19 @@ class HeroSpec(TypedDict):
                                     # Omitted -> no spawn verify (pre-click only).
 
 
-# Barracks type -> its HUD name (for verify/detect) + blind fallback coord on the
-# fixed grid (normalized). Confirmed live: strength -> Muradin/Halahk,
-# intelligence -> Clawed the Mur'gul ("the frog").
+# Barracks key -> its HUD name (for verify/detect), barracks TYPE (-> verify anchor
+# barracks_<type>), + blind coord on the fixed grid (normalized). There are SIX
+# barracks in a 3-col x 2-row layout: two Strength + two Intelligence each share a
+# HUD name (disambiguated only by position), the two Agility differ (Range vs Melee).
+# Coords are LIVE-VERIFIED THIS SESSION at the minimap-reset base reference (camera
+# reset to base via a minimap click, then each barracks clicked + its HUD name read).
 BARRACKS: dict[str, Barracks] = {
-    "strength":     {"name": "High Strength Barracks",      "blind": (0.297, 0.35)},
-    "agility":      {"name": "High Agility Range Barracks",  "blind": (0.484, 0.35)},
-    "intelligence": {"name": "High Intelligence Barracks",   "blind": (0.700, 0.35)},
+    "strength_top":        {"name": "High Strength Barracks",     "type": "strength",     "blind": (0.250, 0.167)},
+    "strength_bottom":     {"name": "High Strength Barracks",     "type": "strength",     "blind": (0.250, 0.375)},
+    "agility_range":       {"name": "High Agility Range Barracks", "type": "agility",      "blind": (0.445, 0.167)},
+    "agility_melee":       {"name": "High Agility Melee Barracks", "type": "agility",      "blind": (0.445, 0.375)},
+    "intelligence_top":    {"name": "High Intelligence Barracks", "type": "intelligence", "blind": (0.641, 0.188)},
+    "intelligence_bottom": {"name": "High Intelligence Barracks", "type": "intelligence", "blind": (0.641, 0.375)},
 }
 
 # Hero key -> ONE unified record: barracks type, learn-key skill order, and (when
@@ -54,17 +64,22 @@ BARRACKS: dict[str, Barracks] = {
 # ARE known (key hotkeys, render-independent) so upskill works for all of them.
 # Verified: clawed = INT col2/row2 = "Clawed, Mur'gul Shadowcaster" (the purple frog).
 HEROES: dict[str, HeroSpec] = {
-    "clawed":   {"barracks": "intelligence", "skills": ["t", "e", "w", "q", "r"],
-                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},
-    "frog":     {"barracks": "intelligence", "skills": ["t", "e", "w", "q", "r"],
-                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},   # alias of clawed
-    "admiral":  {"barracks": "intelligence", "skills": ["t", "e", "r", "w", "q"]},  # cell UNMEASURED
-    "thief":    {"barracks": "intelligence", "skills": ["r", "q", "e", "t", "w"]},  # cell UNMEASURED
-    "lord":     {"barracks": "intelligence", "skills": ["t", "w", "r", "e", "q"]},  # cell UNMEASURED
-    "assassin": {"barracks": "intelligence", "skills": ["t", "r", "e", "w", "q"]},  # cell UNMEASURED
-    "child":    {"barracks": "intelligence", "skills": []},  # card-clicks not keys; cell UNMEASURED
-    "muradin":  {"barracks": "strength",     "skills": [], "col": 2, "row": 2},
-    "halahk":   {"barracks": "strength",     "skills": [], "col": 2, "row": 1},
+    # PICK-READY (barracks key resolved on the new 6-barracks reference + measured cell):
+    "admiral":  {"barracks": "strength_bottom", "skills": ["t", "e", "r", "w", "q"],
+                 "col": 4, "row": 1},   # LIVE-given: strength_bottom col4row1 -> pick-ready
+    "clawed":   {"barracks": "intelligence_bottom", "skills": ["t", "e", "w", "q", "r"],
+                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # PROVISIONAL barracks: top/bottom unconfirmed on new ref
+    "frog":     {"barracks": "intelligence_bottom", "skills": ["t", "e", "w", "q", "r"],
+                 "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # alias of clawed; PROVISIONAL barracks
+    "muradin":  {"barracks": "strength_bottom", "skills": [],
+                 "col": 2, "row": 2},   # PROVISIONAL barracks: top/bottom unconfirmed on new ref
+    "halahk":   {"barracks": "strength_bottom", "skills": [],
+                 "col": 2, "row": 1},   # PROVISIONAL barracks: top/bottom unconfirmed on new ref
+    # barracks UNKNOWN + cell UNMEASURED -> pick_hero refuses; upskill still works.
+    "thief":    {"skills": ["r", "q", "e", "t", "w"]},
+    "lord":     {"skills": ["t", "w", "r", "e", "q"]},
+    "assassin": {"skills": ["t", "r", "e", "w", "q"]},
+    "child":    {"skills": []},  # card-clicks not keys
 }
 
 # Command-card icon centres, NORMALIZED. 4 columns x 3 rows; measured at 640x480
@@ -152,6 +167,21 @@ def has_pick_cell(hero: str) -> bool:
     False = the cell is UNMEASURED on our render -> pick_hero must refuse (no guess)."""
     spec = HEROES.get(_HERO_CANON.get(hero, hero), HEROES.get(hero))
     return spec is not None and "col" in spec and "row" in spec
+
+
+def barracks_of(hero: str) -> Barracks | None:
+    """The resolved hero's Barracks entry (alias-aware), or None if the hero is
+    unknown OR its barracks is not yet resolved on our render."""
+    spec = HEROES.get(_HERO_CANON.get(hero, hero), HEROES.get(hero))
+    if spec is None or "barracks" not in spec:
+        return None
+    return BARRACKS[spec["barracks"]]
+
+
+def is_pick_ready(hero: str) -> bool:
+    """True iff the hero has BOTH a resolved barracks AND a measured card cell ->
+    pick_hero can build it without guessing. False -> pick_hero refuses."""
+    return barracks_of(hero) is not None and has_pick_cell(hero)
 
 
 # --- LANES: minimap push targets ---------------------------------------------

@@ -454,16 +454,16 @@ def make_pick_hero(spec: str) -> tuple[PickHeroPlanner, str]:
         h = heroes.HEROES.get(name)
         if h is None:
             raise ValueError(f"unknown hero {name!r} (known: {sorted(heroes.HEROES)})")
-        if "col" not in h or "row" not in h:
-            ready = sorted(k for k in heroes.HEROES if heroes.has_pick_cell(k))
+        if "barracks" not in h or "col" not in h or "row" not in h:
+            ready = sorted(k for k in heroes.HEROES if heroes.is_pick_ready(k))
             raise ValueError(
-                f"hero {name!r} has no measured command-card cell — its (col,row) must be "
-                f"measured LIVE on our render before pick_hero can click it (do NOT guess a "
-                f"cell). Pick-ready heroes: {ready}.")
-        btype = h["barracks"]
-        return (PickHeroPlanner(heroes.BARRACKS[btype]["blind"],
+                f"hero {name!r} is not pick-ready — its barracks and/or command-card "
+                f"cell (col,row) must be measured LIVE on our render before pick_hero "
+                f"can click it (do NOT guess). Pick-ready heroes: {ready}.")
+        b = heroes.BARRACKS[h["barracks"]]
+        return (PickHeroPlanner(b["blind"],
                                 heroes.card_cell(h["col"], h["row"]),
-                                f"barracks_{btype}", spawn=h.get("spawn_anchor", "")), "")
+                                f"barracks_{b['type']}", spawn=h.get("spawn_anchor", "")), "")
     if len(parts) == 4:
         return (PickHeroPlanner((float(parts[0]), float(parts[1])),
                                 heroes.card_cell(int(parts[2]), int(parts[3])), ""), "")
