@@ -52,6 +52,20 @@ class TestReadState(unittest.TestCase):
     def setUp(self) -> None:
         self.cpl = WC3Coupler()
         self.cpl.load()                                # preload anchors (worker job)
+        # read_state is now PHASE-AWARE: the in-game card extractor runs only when
+        # tag == in_game. These synthetic frames carry no anchors -> tag would be
+        # unknown -> empty card. Force in_game (hud_menubar present) so the
+        # brightness reads run; the frame pixels still drive occupied/ready.
+        self._orig_fa = detect.find_anchors
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            return {"hud_menubar": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                    "nw": 0.05, "nh": 0.05}}
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig_fa
 
     def test_floors_ordered(self) -> None:
         # the placeholder floors must be ordered for ready => occupied to hold.
@@ -93,6 +107,70 @@ class TestReadState(unittest.TestCase):
         st = self.cpl.read_state(path, SCREEN)
         self.assertFalse(st["selection"]["present"])
         self.assertTrue(all(not s["occupied"] for s in st["card"]))
+
+
+class TestPhaseBranch(unittest.TestCase):
+    """read_state is PHASE-AWARE: the in-game card/selection extractors run ONLY
+    on an in_game frame; a lobby frame fills the lobby sub-model (card empty,
+    selection all-empty); any other screen is all-empty. We patch find_anchors so
+    the derived tag is controlled (derive_phase is pure over PHASE_RULES) — the
+    frame's pixels then only matter for the in_game brightness reads."""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _force_phase(self, found: dict[str, object]) -> None:
+        def fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                 canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            return found
+        detect.find_anchors = fake  # type: ignore[assignment]
+
+    def _anchor(self) -> dict[str, float]:
+        return {"score": 0.99, "nx": 0.5, "ny": 0.5, "nw": 0.05, "nh": 0.05}
+
+    def test_in_game_fills_card_lobby_none(self) -> None:
+        # hud_menubar present -> in_game; a lit cell makes the card non-empty.
+        path = _frame_with_bright_cells([(1, 1)])
+        self.addCleanup(os.remove, path)
+        self._force_phase({"hud_menubar": self._anchor()})
+        st = self.cpl.read_state(path, SCREEN)
+        self.assertEqual(st["tag"], "in_game")
+        self.assertEqual(len(st["card"]), 12)
+        self.assertIsNone(st["lobby"])
+        self.assertTrue(st["selection"]["present"])
+
+    def test_lobby_fills_lobby_card_empty(self) -> None:
+        # btn_start_game present -> lobby (host); card empty, selection all-empty.
+        path = _frame_with_bright_cells([])
+        self.addCleanup(os.remove, path)
+        self._force_phase({"btn_start_game": self._anchor()})
+        st = self.cpl.read_state(path, SCREEN)
+        self.assertEqual(st["tag"], "lobby")
+        self.assertEqual(st["card"], [])
+        self.assertFalse(st["selection"]["present"])
+        self.assertIsNone(st["selection"]["is_hero"])
+        self.assertIsNotNone(st["lobby"])
+        lob = st["lobby"]
+        assert lob is not None
+        self.assertTrue(len(lob["slots"]) >= 1)
+        for sl in lob["slots"]:
+            self.assertIn("row", sl)
+            self.assertIn(sl["kind"], ("open", "computer", "player", "empty"))
+
+    def test_menu_all_empty(self) -> None:
+        path = _frame_with_bright_cells([(1, 1)])   # bright cells must be IGNORED
+        self.addCleanup(os.remove, path)
+        self._force_phase({"btn_single_player": self._anchor()})
+        st = self.cpl.read_state(path, SCREEN)
+        self.assertEqual(st["tag"], "main_menu")
+        self.assertEqual(st["card"], [])
+        self.assertIsNone(st["lobby"])
+        self.assertFalse(st["selection"]["present"])
 
 
 class TestColorRatio(unittest.TestCase):

@@ -286,6 +286,17 @@ def cmd_state(args: list[str]) -> None:
     events = cast("list[JSON]", s.get("events", []))
     if events:
         print("events: " + "; ".join(f"{e['kind']}({e['detail']})" for e in events[-5:]))
+    lobby = s.get("lobby")
+    if lobby is not None:
+        lob = cast(JSON, lobby)
+        print(f"map: {lob['map']}")
+        slots = cast("list[JSON]", lob["slots"])
+        print(f"lobby ({len(slots)} slots — row kind race self):")
+        for sl in slots:
+            self_mark = " *self" if sl["is_self"] else ""
+            race = sl["race"] if sl["race"] is not None else "-"
+            print(f"  {int(sl['row'])}  {sl['kind']!s:<8} {race!s:<9}{self_mark}")
+        return
     card = cast("list[JSON]", s["card"])
     by_cell = {(int(c["col"]), int(c["row"])): c for c in card}
     print("card (3 rows x 4 cols — brightness, mark . empty / o occ / R ready):")

@@ -35,11 +35,32 @@ class Selection(TypedDict):
     mana_frac: float | None      # mana bar fraction [0,1] (phase 2 — None for now)
 
 
+class LobbySlot(TypedDict):
+    """One game-lobby player slot (a row in the lobby's player list). Read with
+    cheap CV off a lobby frame. `race`/`kind` are UNKNOWN (None / "empty") until
+    the lobby templates land + the geometry is tuned live."""
+    row: int                     # slot row index (1-based, top->bottom)
+    kind: str                    # "open" | "computer" | "player" | "empty"
+    race: str | None             # "human"|"orc"|"undead"|"nightelf"|"random" or None=unknown
+    is_self: bool                # this slot is THIS instance's own player
+
+
+class LobbyState(TypedDict):
+    """The game-lobby twin for one frame: the player slots + the selected map.
+    Filled only on a lobby screen (host OR joiner); else GameState.lobby is None."""
+    slots: list[LobbySlot]       # the lobby's player-list rows
+    map: str | None              # the selected map name (None=unknown until OCR/template)
+
+
 class GameState(TypedDict):
-    """The visible twin for one frame: phase tag, the selection, the 12 card cells."""
+    """The visible twin for one frame: phase tag, the selection, the 12 card cells,
+    and (on a lobby screen) the lobby sub-model. `lobby` is None off a lobby
+    screen; `card`/`selection` are the in-game fields (empty/all-None off in_game).
+    Superset — /state consumers reading tag/selection/card stay valid."""
     tag: str                 # the derived phase tag (reuses phase detection)
-    selection: Selection     # what (if anything) is selected
-    card: list[Slot]         # the 12 command-card cells (3 rows x 4 cols)
+    selection: Selection     # what (if anything) is selected (all-empty off in_game)
+    card: list[Slot]         # the 12 command-card cells (empty list off in_game)
+    lobby: LobbyState | None  # the lobby sub-model on a lobby screen, else None
 
 
 class Decision(TypedDict):
@@ -86,12 +107,16 @@ def diff_events(prev: GameState | None, cur: GameState) -> list[Event]:
     Rules (small + legible):
       * tag changed              -> phase_change "<prev> -> <cur>"
                                     (+ a "defeat" event if cur.tag == "defeat")
-      * selection present/is_hero/name changed -> selection_changed
-      * hp_frac both known, drop > HP_DROP   -> hp_dropped (under attack)
-                            rise > HP_RISE   -> hp_recovered
-      * mana_frac both known, drop > MANA_DROP -> mana_spent (a cast)
-      * per card slot (matched by col,row): ready True->False  -> ability_used
-                                            ready False->True  -> ability_ready
+      * the IN-GAME-ONLY deltas below fire ONLY when BOTH prev and cur are
+        in-game frames (a non-empty card both sides — the phase-aware twin leaves
+        the card EMPTY off in_game, so a lobby/menu frame yields no spurious
+        selection/hp/mana/ability events):
+          * selection present/is_hero/name changed -> selection_changed
+          * hp_frac both known, drop > HP_DROP   -> hp_dropped (under attack)
+                                rise > HP_RISE   -> hp_recovered
+          * mana_frac both known, drop > MANA_DROP -> mana_spent (a cast)
+          * per card slot (matched by col,row): ready True->False -> ability_used
+                                                ready False->True -> ability_ready
     """
     if prev is None:
         return [{"kind": "phase_change", "detail": f"-> {cur['tag']}"}]
@@ -102,6 +127,12 @@ def diff_events(prev: GameState | None, cur: GameState) -> list[Event]:
                        "detail": f"{prev['tag']} -> {cur['tag']}"})
         if cur["tag"] == "defeat":
             events.append({"kind": "defeat", "detail": "side wiped"})
+
+    # The remaining deltas are IN-GAME-ONLY. The phase-aware twin fills the card
+    # only on an in_game frame, so a non-empty card both sides == both in-game;
+    # gate on it so lobby/menu frames never emit selection/hp/mana/ability noise.
+    if not (prev["card"] and cur["card"]):
+        return events
 
     ps, cs = prev["selection"], cur["selection"]
     if (ps["present"] != cs["present"] or ps["is_hero"] != cs["is_hero"]

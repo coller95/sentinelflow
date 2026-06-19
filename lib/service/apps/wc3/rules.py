@@ -22,10 +22,19 @@ WINDOW: WindowMatch = WindowMatch(window_class="war3.exe", window_name="Warcraft
 # First phase whose listed anchors are ALL present wins. Order matters: put the
 # more specific screen first when anchors overlap (map_select shares buttons
 # with lan, so its unique title is checked first).
+# The lobby anchor common to the HOST and JOINER lobby (the joiner has no Start
+# button, so btn_start_game can't detect it — this is a lobby-frame element on
+# both). PLACEHOLDER name: the capture agent adds assets/anchors/<this>.png. Until
+# that PNG exists the anchor never appears in `found`, so the joiner-lobby rule is
+# inert and detection is unchanged (gate green now). Kept in sync with the
+# coupler's _LOBBY_ANCHOR.
+LOBBY_ANCHOR: str = "lobby_title"
+
 PHASE_RULES: list[tuple[str, list[str]]] = [
     ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first
     ("in_game",    ["hud_menubar"]),     # Quests/Menu/Allies/Chat strip — map-independent
-    ("lobby",      ["btn_start_game"]),
+    ("lobby",      ["btn_start_game"]),  # host lobby (has Start)
+    ("lobby",      [LOBBY_ANCHOR]),      # joiner lobby (no Start) — inert until template lands
     ("map_select", ["title_create_settings"]),
     ("lan",        ["title_lan"]),
     ("main_menu",  ["btn_single_player"]),

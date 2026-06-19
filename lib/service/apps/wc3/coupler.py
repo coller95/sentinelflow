@@ -23,7 +23,14 @@ from core.engine import detect
 from core.engine.affordance import Situation, read_options
 from core.engine.behaviour import GuardFn, Planner
 from core.engine.detect import ACTION_THRESHOLD, Anchors, Found
-from core.engine.model import Decision, GameState, Selection, Slot
+from core.engine.model import (
+    Decision,
+    GameState,
+    LobbySlot,
+    LobbyState,
+    Selection,
+    Slot,
+)
 from core.engine.perceive import Observation, TemplatePerceiver
 
 from apps.wc3 import flows, heroes, policy
@@ -35,7 +42,7 @@ from apps.wc3.intents import (
     WAIT_TAGS,
     option_state_regions,
 )
-from apps.wc3.rules import CANON, PHASE_RULES, WINDOW
+from apps.wc3.rules import CANON, LOBBY_ANCHOR, PHASE_RULES, WINDOW
 
 # Command-card cell brightness floors for the GameState twin (mean grayscale of a
 # cell box). MEASURED LIVE (capture agent, in_game, hero selected): empty row3
@@ -50,6 +57,29 @@ READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "40.0"))
 # brightness read just needs to sit inside one icon, not span its neighbours.
 _CELL_HALF_W: float = 0.025
 _CELL_HALF_H: float = 0.035
+
+# ---- lobby sub-model geometry (TUNE-LIVE) -----------------------------------
+# The game-lobby player list is a fixed grid at 640x480; these NORMALIZED bands
+# locate each slot row + the name/race columns + the map name. PLACEHOLDER values
+# (rough thirds of the panel) — the capture/tuning agent measures the real ones
+# LIVE; nothing here matches a real pixel yet, so _read_lobby returns a plausible
+# but unverified read. Env-overridable so re-tuning needs no code change.
+#
+# Anchor whose presence proves we are on a LOBBY screen (host OR joiner). The
+# joiner lobby has no Start button, so btn_start_game can't gate it — this is a
+# lobby-frame element common to both. PLACEHOLDER name: the capture agent adds
+# the matching assets/anchors/<this>.png; until then it is simply absent from
+# `found` (the rule is inert, detection unchanged — gate stays green now).
+_LOBBY_ANCHOR: str = os.environ.get("SF_LOBBY_ANCHOR", LOBBY_ANCHOR)
+# Number of player-list rows the lobby shows (Dark map slot count). TUNE-LIVE.
+_LOBBY_ROWS: int = int(os.environ.get("SF_LOBBY_ROWS", "4"))
+# Per-row vertical centre band, NORMALIZED. TUNE-LIVE (placeholder = even rows in
+# the upper-left panel). Length should match _LOBBY_ROWS; extra rows are ignored.
+_LOBBY_ROW_Y: tuple[float, ...] = (0.20, 0.32, 0.44, 0.56)
+# Name column + race column X bands (nx0,nx1), and the map-name region. TUNE-LIVE.
+_LOBBY_NAME_X: tuple[float, float] = (0.05, 0.35)     # player-name text column
+_LOBBY_RACE_X: tuple[float, float] = (0.35, 0.55)     # race dropdown column
+_LOBBY_MAP_REGION: tuple[float, float, float, float] = (0.60, 0.08, 0.95, 0.16)
 
 # Anchor that proves a HERO is the current selection (the bottom stats panel's
 # "Intelligence:" stat label — only a hero unit shows the attribute stat block).
@@ -99,6 +129,13 @@ _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 # -> sf see returns []. Distinct from anchors (HUD-fixed) on purpose.
 _SPRITE_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "assets", "sprites")
+
+
+def _empty_selection() -> Selection:
+    """An all-empty Selection (nothing selected; every phase-2 field UNKNOWN). Used
+    on every non-in_game screen so the in-game extractors never run off-game."""
+    return {"present": False, "is_hero": None, "name": None,
+            "hp_frac": None, "mana_frac": None}
 
 
 class WC3Coupler:
@@ -169,27 +206,43 @@ class WC3Coupler:
         return tag, score, found
 
     def read_state(self, frame: str, screen: tuple[int, int]) -> GameState:
-        """One frame -> the GameState twin (phase 1b, cheap CV only).
+        """One frame -> the PHASE-AWARE GameState twin (phase 1b, cheap CV only).
 
         tag reuses the phase derivation (find_anchors + derive_phase, as phase()).
-        card: each command-card cell (col 1..4, row 1..3) becomes a Slot — a small
-        NORMALIZED box around the cell centre (heroes.card_cell), its mean
-        brightness (detect.region_mean) deciding occupied (> EMPTY_FLOOR) and ready
-        (occupied and > READY_FLOOR). selection.present = any cell occupied.
+        The extractors are then GATED on tag so the in-game card/selection readers
+        never run on a non-game screen (a lobby would otherwise yield a garbage
+        card from lobby pixels + spurious ability events):
 
-        Phase-1b fills the formerly-None fields from CHEAP CV:
-          - is_hero: True iff the hero_selected anchor is present (>= ACTION_THRESHOLD)
-            in this frame's found-anchors, else False (the stats panel only shows
-            for a hero unit).
-          - hp_frac/mana_frac: the coloured-glyph density of the portrait HP/mana
-            TEXT boxes (detect.region_color_ratio), rescaled by the measured full
-            baseline -> ~1.0 at full. Only read when a hero IS selected (no hero ->
-            no stat text -> stays None, honest). name stays None (needs OCR/VLM).
+          - tag == "in_game": fill the command card + selection from cheap CV (as
+            before), lobby = None.
+          - tag == "lobby":  read the lobby sub-model (_read_lobby); card = [] and
+            selection all-empty (no in-game extraction).
+          - any other tag (menu/loading/unknown/dialog): card = [], selection
+            all-empty, lobby = None.
+
         `screen` is unused (cheap CV is res-independent via normalized boxes) but
         kept for the read_state contract / phase 2."""
         _ = screen
         found = detect.find_anchors(frame, self._anchors, canon=CANON)
         tag, _score = detect.derive_phase(found, PHASE_RULES)
+
+        if tag == "in_game":
+            card, selection = self._read_in_game(frame, found)
+            return {"tag": tag, "selection": selection, "card": card, "lobby": None}
+        if tag == "lobby":
+            return {"tag": tag, "selection": _empty_selection(), "card": [],
+                    "lobby": self._read_lobby(frame, found)}
+        return {"tag": tag, "selection": _empty_selection(), "card": [], "lobby": None}
+
+    def _read_in_game(self, frame: str, found: Found
+                      ) -> tuple[list[Slot], Selection]:
+        """The IN-GAME extractors (run only when tag == in_game). card: each
+        command-card cell (col 1..4, row 1..3) -> a Slot from a small NORMALIZED
+        box around the cell centre (heroes.card_cell), its mean brightness
+        (detect.region_mean) deciding occupied (> EMPTY_FLOOR) and ready (occupied
+        and > READY_FLOOR). selection.present = any cell occupied. is_hero from the
+        hero_selected anchor; hp/mana from the portrait text only when a hero is
+        selected (else None, honest). name stays None (needs OCR/VLM)."""
         card: list[Slot] = []
         for col in range(1, 5):
             for row in range(1, 4):
@@ -214,7 +267,37 @@ class WC3Coupler:
             "present": any(s["occupied"] for s in card),
             "is_hero": is_hero, "name": None,
             "hp_frac": hp_frac, "mana_frac": mana_frac}
-        return {"tag": tag, "selection": selection, "card": card}
+        return card, selection
+
+    def _read_lobby(self, frame: str, found: Found) -> LobbyState:
+        """One lobby frame -> the LobbyState sub-model (cheap CV, host OR joiner).
+
+        MUST work BEFORE the lobby templates/geometry are tuned live: with no
+        verified geometry we report each row honestly UNKNOWN (kind "empty", race
+        None) rather than faking a read. Once the capture agent has measured the
+        real bands (the _LOBBY_* TUNE-LIVE constants), this fills kind/race/self
+        per row + the map name. The brightness probe below is wired against the
+        placeholder geometry so the plumbing is exercised, but it only flips a row
+        to "player" on a clearly-occupied name band — conservative until tuned.
+        `found` is available for an anchor-gated map/self read once captured."""
+        _ = found
+        slots: list[LobbySlot] = []
+        for i in range(_LOBBY_ROWS):
+            ny = _LOBBY_ROW_Y[i] if i < len(_LOBBY_ROW_Y) else None
+            kind = "empty"
+            if ny is not None:
+                nx0, nx1 = _LOBBY_NAME_X
+                # half-row-height probe band around the row centre (TUNE-LIVE).
+                name_b = detect.region_mean(frame, (nx0, ny - 0.03, nx1, ny + 0.03))
+                # placeholder threshold: a lit name band suggests an occupant. The
+                # real kind (open/computer/player) needs the tuned colour/template
+                # read — until then any occupant reads the generic "player".
+                if name_b > EMPTY_FLOOR:
+                    kind = "player"
+            slots.append({"row": i + 1, "kind": kind, "race": None,
+                          "is_self": False})
+        # map name needs OCR/template -> None until the map region read lands.
+        return {"slots": slots, "map": None}
 
     def decide(self, state: GameState) -> list[Decision]:
         """The twin -> recommended actions (the situation->decision layer). Pure;

@@ -48,7 +48,8 @@ def _card(ready: dict[tuple[int, int], bool] | None = None) -> list[Slot]:
 
 def _state(tag: str = "in_game", sel: Selection | None = None,
            card: list[Slot] | None = None) -> GameState:
-    return {"tag": tag, "selection": sel or _sel(), "card": card if card is not None else _card()}
+    return {"tag": tag, "selection": sel or _sel(),
+            "card": card if card is not None else _card(), "lobby": None}
 
 
 def _kinds(events: list[Event]) -> list[str]:
@@ -126,6 +127,29 @@ class TestDiffEvents(unittest.TestCase):
         ev = diff_events(a, b)
         self.assertEqual(_kinds(ev), ["ability_ready"])
         self.assertIn("2,3", ev[0]["detail"])
+
+    def test_lobby_pair_no_ability_or_selection_events(self) -> None:
+        # PHASE-AWARE: lobby frames carry an EMPTY card -> no in-game deltas. Even
+        # with selection/card differences present, only quiet (no spurious events).
+        a = _state(tag="lobby", sel=_sel(present=False), card=[])
+        b = _state(tag="lobby", sel=_sel(present=True, is_hero=True), card=[])
+        self.assertEqual(diff_events(a, b), [])
+
+    def test_lobby_to_lobby_phase_quiet_otherwise(self) -> None:
+        # same tag, empty cards -> nothing at all.
+        s = _state(tag="lobby", card=[])
+        self.assertEqual(diff_events(s, _state(tag="lobby", card=[])), [])
+
+    def test_in_game_pair_still_emits_ability(self) -> None:
+        # the gate must NOT suppress real in-game deltas (both cards non-empty).
+        a = _state(card=_card({(1, 1): True}))
+        b = _state(card=_card({(1, 1): False}))
+        self.assertEqual(_kinds(diff_events(a, b)), ["ability_used"])
+
+    def test_phase_change_fires_even_into_lobby(self) -> None:
+        # phase_change is NOT gated on the card — a transition to lobby still fires.
+        ev = diff_events(_state(tag="in_game"), _state(tag="lobby", card=[]))
+        self.assertEqual(_kinds(ev), ["phase_change"])
 
     def test_combined_changes(self) -> None:
         a = _state(tag="lobby", sel=_sel(present=False), card=_card({(1, 1): True}))
