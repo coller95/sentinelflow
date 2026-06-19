@@ -30,6 +30,7 @@ Routes:
   GET  /phase[?json|?anchor=N|?actions] detection (preloaded anchors)
   GET  /situation                      the affordance view (Situation JSON)
   GET  /see[?query=LABEL]              the SEE harness: discovered Observations (template match)
+  GET  /state                          the GameState twin (cheap-CV card + selection)
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
   GET  /grid[?x0&y0&x1&y1&step]         image/png: frame upscaled + labeled native-px grid (locate)
@@ -221,6 +222,16 @@ def _job_see(query: str | None) -> tuple[int, JSON]:
     control.shot(f)
     obs = _coupler.see(f, control.screen(), query)
     return 200, {"query": query, "observations": cast(JSON, obs)}
+
+
+def _job_state() -> tuple[int, JSON]:
+    """The GameState twin: capture + the coupler's read_state -> the typed model of
+    the visible game (cheap-CV card cells + selection). Mirrors _job_situation/
+    _job_see (one frame, whole job on the worker thread)."""
+    f = control.scratch(f"{NAME}-state.png")
+    control.shot(f)
+    st = _coupler.read_state(f, control.screen())
+    return 200, cast(JSON, st)
 
 
 def _job_shot(out: str) -> bytes:
@@ -598,6 +609,9 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
         if path == "/see":
             query = qs["query"][0] if "query" in qs else None
             code, payload = await run_device(lambda: _job_see(query))
+            return _json_response(code, payload)
+        if path == "/state":
+            code, payload = await run_device(_job_state)
             return _json_response(code, payload)
         if path == "/behaviour":
             code, payload = await _behaviour_status(qs)

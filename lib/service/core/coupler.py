@@ -28,6 +28,7 @@ from core.device.sway import WindowMatch
 from core.engine.affordance import Situation
 from core.engine.behaviour import GuardFn, Planner
 from core.engine.detect import Found
+from core.engine.model import GameState
 from core.engine.perceive import Observation
 
 
@@ -58,6 +59,12 @@ class Coupler(Protocol):
     def phase(self, frame: str) -> tuple[str, float, Found]:
         """One frame -> (phase tag, score, the underlying anchor dict). The
         service rebuilds the /phase json|anchor|actions payloads from this."""
+        ...
+
+    def read_state(self, frame: str, screen: tuple[int, int]) -> GameState:
+        """One frame -> the GameState twin (a typed model of the visible game,
+        updated from the frame). Cheap-CV fields are filled; what a single frame
+        can't read stays None (honest UNKNOWN)."""
         ...
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:

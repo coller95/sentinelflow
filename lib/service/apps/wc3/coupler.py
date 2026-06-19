@@ -23,9 +23,10 @@ from core.engine import detect
 from core.engine.affordance import Situation, read_options
 from core.engine.behaviour import GuardFn, Planner
 from core.engine.detect import Anchors, Found
+from core.engine.model import GameState, Selection, Slot
 from core.engine.perceive import Observation, TemplatePerceiver
 
-from apps.wc3 import flows
+from apps.wc3 import flows, heroes
 from apps.wc3.intents import (
     ANCHOR_INTENT,
     INTENT_HOTKEY,
@@ -35,6 +36,19 @@ from apps.wc3.intents import (
     option_state_regions,
 )
 from apps.wc3.rules import CANON, PHASE_RULES, WINDOW
+
+# Command-card cell brightness floors for the GameState twin (mean grayscale of a
+# cell box). TUNE LIVE — placeholder rough defaults: an empty cell reads near the
+# dark card background; an occupied icon is brighter; a READY icon is brighter
+# still than one dimmed by cooldown. Env-overridable so the live-capture agent can
+# set the measured values without a code change.
+EMPTY_FLOOR: float = float(os.environ.get("SF_CARD_EMPTY_FLOOR", "30.0"))
+READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "60.0"))
+
+# Half-extent of a card cell box, NORMALIZED, around the cell centre. Rough — the
+# brightness read just needs to sit inside one icon, not span its neighbours.
+_CELL_HALF_W: float = 0.025
+_CELL_HALF_H: float = 0.035
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -113,6 +127,36 @@ class WC3Coupler:
         found = detect.find_anchors(frame, self._anchors, canon=CANON)
         tag, score = detect.derive_phase(found, PHASE_RULES)
         return tag, score, found
+
+    def read_state(self, frame: str, screen: tuple[int, int]) -> GameState:
+        """One frame -> the GameState twin (phase 1a, cheap CV only).
+
+        tag reuses the phase derivation (find_anchors + derive_phase, as phase()).
+        card: each command-card cell (col 1..4, row 1..3) becomes a Slot — a small
+        NORMALIZED box around the cell centre (heroes.card_cell), its mean
+        brightness (detect.region_mean) deciding occupied (> EMPTY_FLOOR) and ready
+        (occupied and > READY_FLOOR). selection.present = any cell occupied; the
+        capture-dependent fields (is_hero/name/hp_frac/mana_frac) stay None until
+        phase 2 — never faked. `screen` is unused here (cheap CV is res-independent
+        via normalized boxes) but kept for the read_state contract / phase 2."""
+        _ = screen
+        found = detect.find_anchors(frame, self._anchors, canon=CANON)
+        tag, _score = detect.derive_phase(found, PHASE_RULES)
+        card: list[Slot] = []
+        for col in range(1, 5):
+            for row in range(1, 4):
+                cx, cy = heroes.card_cell(col, row)
+                box = (cx - _CELL_HALF_W, cy - _CELL_HALF_H,
+                       cx + _CELL_HALF_W, cy + _CELL_HALF_H)
+                b = detect.region_mean(frame, box)
+                occupied = b > EMPTY_FLOOR
+                card.append({"col": col, "row": row, "brightness": b,
+                             "occupied": occupied,
+                             "ready": occupied and b > READY_FLOOR})
+        selection: Selection = {
+            "present": any(s["occupied"] for s in card),
+            "is_hero": None, "name": None, "hp_frac": None, "mana_frac": None}
+        return {"tag": tag, "selection": selection, "card": card}
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         """A named behaviour -> its (planner, resolved goal, guard_fn) — the WC3

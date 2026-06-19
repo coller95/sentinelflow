@@ -267,6 +267,35 @@ def cmd_see(args: list[str]) -> None:
         print(f"  {o['label']:<22} {o['nx']:.3f} {o['ny']:.3f}  ({o['score']:.2f})")
 
 
+def cmd_state(args: list[str]) -> None:
+    """The GameState twin: GET /state, pretty-print the cheap-CV view — the phase
+    tag, a selection line, and the 12 command-card cells as a compact 3x4 grid of
+    brightness with an occupied/ready marker (. empty, o occupied, R ready).
+    --json prints the raw GameState. Usage: sf state <name> [--json]."""
+    s = get_json("/state")
+    if "--json" in args:
+        print(json.dumps(s))
+        return
+    sel = cast(JSON, s["selection"])
+    print(f"tag: {s['tag']}")
+    print(f"sel: {'yes' if sel['present'] else 'no'}  "
+          f"hero={sel['is_hero']} name={sel['name']} "
+          f"hp={sel['hp_frac']} mana={sel['mana_frac']}")
+    card = cast("list[JSON]", s["card"])
+    by_cell = {(int(c["col"]), int(c["row"])): c for c in card}
+    print("card (3 rows x 4 cols — brightness, mark . empty / o occ / R ready):")
+    for row in range(1, 4):
+        cells: list[str] = []
+        for col in range(1, 5):
+            c = by_cell.get((col, row))
+            if c is None:
+                cells.append("    --   ")
+                continue
+            mark = "R" if c["ready"] else ("o" if c["occupied"] else ".")
+            cells.append(f"{float(c['brightness']):6.1f}{mark}")
+        print("  " + " ".join(cells))
+
+
 def _target(o: JSON) -> str:
     """Render an option's act target: a key send, else a click coord."""
     return f"key {o['key']}" if o["kind"] == "key" else f"click {o['nx']:.3f} {o['ny']:.3f}"
@@ -403,7 +432,7 @@ def cmd_cast(args: list[str]) -> None:
 
 def main(argv: list[str]) -> None:
     if len(argv) < 2:
-        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|options|see|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
+        sys.exit("usage: sfctl.py {shot|grid|move|click|key|phase|situation|options|see|state|behaviour|send-gold|send-lumber|actions|res|health|ls|record|replay} ...")
     cmd, rest = argv[1], argv[2:]
     if cmd == "shot":
         cmd_shot(rest)
@@ -427,6 +456,8 @@ def main(argv: list[str]) -> None:
         cmd_situation(rest)
     elif cmd == "see":
         cmd_see(rest)
+    elif cmd == "state":
+        cmd_state(rest)
     elif cmd == "behaviour":
         cmd_behaviour(rest)
     elif cmd in ("send-gold", "send-lumber"):

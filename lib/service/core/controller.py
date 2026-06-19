@@ -61,6 +61,10 @@ class Controller:
         """That instance's current frame as PNG bytes."""
         return self._fleet.shot(name)
 
+    def state(self, name: str) -> JSON:
+        """That instance's GameState twin (proxy its /state via the fleet)."""
+        return self._fleet.client(name).get_json("/state", timeout=10)
+
     def play(self, name: str) -> None:
         """The single-instance autopilot — spawn run.py game (detached)."""
         _spawn([PY, RUN, "game", name])
