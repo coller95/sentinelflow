@@ -271,7 +271,9 @@ def cmd_state(args: list[str]) -> None:
     """The GameState twin: GET /state, pretty-print the cheap-CV view — the phase
     tag, a selection line, and the 12 command-card cells as a compact 3x4 grid of
     brightness with an occupied/ready marker (. empty, o occupied, R ready).
-    --json prints the raw GameState. Usage: sf state <name> [--json]."""
+    Also prints a short "events: ..." line of recent cross-frame events when the
+    maintained twin reports them. --json prints the raw twin (GameState + events).
+    Usage: sf state <name> [--json]."""
     s = get_json("/state")
     if "--json" in args:
         print(json.dumps(s))
@@ -281,6 +283,9 @@ def cmd_state(args: list[str]) -> None:
     print(f"sel: {'yes' if sel['present'] else 'no'}  "
           f"hero={sel['is_hero']} name={sel['name']} "
           f"hp={sel['hp_frac']} mana={sel['mana_frac']}")
+    events = cast("list[JSON]", s.get("events", []))
+    if events:
+        print("events: " + "; ".join(f"{e['kind']}({e['detail']})" for e in events[-5:]))
     card = cast("list[JSON]", s["card"])
     by_cell = {(int(c["col"]), int(c["row"])): c for c in card}
     print("card (3 rows x 4 cols — brightness, mark . empty / o occ / R ready):")

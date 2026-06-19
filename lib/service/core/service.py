@@ -30,7 +30,7 @@ Routes:
   GET  /phase[?json|?anchor=N|?actions] detection (preloaded anchors)
   GET  /situation                      the affordance view (Situation JSON)
   GET  /see[?query=LABEL]              the SEE harness: discovered Observations (template match)
-  GET  /state                          the GameState twin (cheap-CV card + selection)
+  GET  /state[?fresh=1]                the maintained stateful twin (current GameState + recent events); ?fresh forces a fresh read
   GET  /decide                         the twin -> recommended actions (situation->decision)
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
   GET  /shot[?path=...]                 image/png bytes (capture)
@@ -66,6 +66,7 @@ from core.device.sway import Sway, load_state  # noqa: E402
 from core.device.worker import prime, run_device  # noqa: E402
 from core.engine import affordance, behaviour, detect  # noqa: E402
 from core.engine.behaviour import GuardFn, Outcome, Planner  # noqa: E402
+from core.engine.model import Event, GameState, diff_events  # noqa: E402
 
 NAME = os.environ.get("SF_NAME", "sf")
 # The app coupler carries ALL game knowledge (anchors, phase rules, intent
@@ -92,6 +93,18 @@ class Rec(TypedDict):
 # file is touched only from worker jobs (alongside the input it records), so the
 # single worker thread is its sole writer — no lock needed.
 _rec: Rec | None = None      # None when not recording
+
+# ---- the maintained, STATEFUL twin -----------------------------------------
+# A background asyncio task (_twin_loop) keeps a current GameState fresh and
+# derives cross-frame EVENTS (diff_events) the snapshot alone can't express. All
+# three are touched only on the event-loop thread (the loop updates them; the
+# /state and /decide handlers read them) — no lock needed.
+_twin_current: GameState | None = None   # the latest maintained snapshot
+_twin_prev: GameState | None = None      # the previous one (for the diff)
+_twin_events: list[Event] = []           # recent cross-frame events (capped)
+
+TWIN_INTERVAL = float(os.environ.get("TWIN_INTERVAL", "1.5"))   # maintainer tick (s)
+TWIN_EVENTS_CAP = 20                                            # keep the last N events
 
 # Parsed JSON request body / response object.
 JSON = dict[str, Any]
@@ -225,14 +238,20 @@ def _job_see(query: str | None) -> tuple[int, JSON]:
     return 200, {"query": query, "observations": cast(JSON, obs)}
 
 
-def _job_state() -> tuple[int, JSON]:
-    """The GameState twin: capture + the coupler's read_state -> the typed model of
-    the visible game (cheap-CV card cells + selection). Mirrors _job_situation/
-    _job_see (one frame, whole job on the worker thread)."""
+def _job_state_raw() -> GameState:
+    """Capture one frame + read the GameState twin off it (cheap-CV card cells +
+    selection). The shared core of /state and the background maintainer — factored
+    out so both read the model the SAME way (one capture, on the worker thread)."""
     f = control.scratch(f"{NAME}-state.png")
     control.shot(f)
-    st = _coupler.read_state(f, control.screen())
-    return 200, cast(JSON, st)
+    return _coupler.read_state(f, control.screen())
+
+
+def _job_state() -> tuple[int, JSON]:
+    """A FRESH GameState twin (capture + read_state). Mirrors _job_situation/
+    _job_see (one frame, whole job on the worker thread). The maintained twin
+    (GET /state) returns _twin_current; this is the fallback / ?fresh=1 path."""
+    return 200, cast(JSON, _job_state_raw())
 
 
 def _job_decide() -> tuple[int, JSON]:
@@ -374,6 +393,42 @@ def _job_init() -> None:
     # Warm the Xlib Display so it, too, is created on the worker thread (Xlib is
     # thread-affine). control.screen() touches xinput.get() -> opens the Display.
     control.screen()
+
+
+# ---- the twin maintainer (background loop) ----------------------------------
+# Keeps _twin_current fresh and accumulates cross-frame events. The capture+read
+# is just another run_device job (_job_state_raw), so it serializes naturally with
+# clicks/behaviours on the single worker — no extra lock. The loop runs on the
+# event loop; it owns the module twin state (read by /state and /decide).
+
+_twin_task: asyncio.Task[None] | None = None
+
+
+def _twin_payload() -> JSON:
+    """The maintained twin as the GET /state body: the current snapshot's fields
+    spread alongside `events` (a superset of GameState so today's readers don't
+    break). Assumes _twin_current is not None."""
+    assert _twin_current is not None
+    return {**cast(JSON, _twin_current), "events": cast(JSON, list(_twin_events))}
+
+
+async def _twin_loop() -> None:
+    """The background maintainer: every TWIN_INTERVAL, capture+read a fresh
+    GameState (on the worker), derive the cross-frame events vs the previous
+    snapshot, and update the module twin (capped event ring). Wrapped so a single
+    bad tick never kills the loop (it logs and keeps going)."""
+    global _twin_current, _twin_prev, _twin_events
+    while True:
+        await asyncio.sleep(TWIN_INTERVAL)
+        try:
+            st = await run_device(_job_state_raw)
+            ev = diff_events(_twin_prev, st)
+            _twin_prev = st
+            _twin_current = st
+            if ev:
+                _twin_events = (_twin_events + ev)[-TWIN_EVENTS_CAP:]
+        except Exception as e:                      # never let the maintainer die
+            print(f"!! [twin] tick failed: {e}", flush=True)
 
 
 # ---- behaviour supervisor (the async saga) ----------------------------------
@@ -625,9 +680,19 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             code, payload = await run_device(lambda: _job_see(query))
             return _json_response(code, payload)
         if path == "/state":
+            # the MAINTAINED twin (current snapshot + recent events); ?fresh=1
+            # forces a fresh capture+read (debug). Falls back to a fresh read
+            # before the first maintainer tick.
+            if "fresh" not in qs and _twin_current is not None:
+                return _json_response(200, _twin_payload())
             code, payload = await run_device(_job_state)
             return _json_response(code, payload)
         if path == "/decide":
+            # read the maintained twin (fall back to fresh) -> coupler.decide.
+            if _twin_current is not None:
+                st = _twin_current
+                return _json_response(200, {"state": cast(JSON, st),
+                                            "decisions": cast(JSON, _coupler.decide(st))})
             code, payload = await run_device(_job_decide)
             return _json_response(code, payload)
         if path == "/behaviour":
@@ -745,10 +810,15 @@ async def _serve() -> None:
     app = os.environ.get("SF_APP", "wc3")
     print(f">> [service] {NAME} up on {url} (app={app}) -> {url_file}", flush=True)
     server = await asyncio.start_server(_handle, "0.0.0.0", port)
+    global _twin_task
+    _twin_task = asyncio.create_task(_twin_loop())   # the background twin maintainer
     try:
         async with server:
             await server.serve_forever()
     finally:
+        _twin_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _twin_task
         with contextlib.suppress(OSError):
             os.remove(url_file)
 

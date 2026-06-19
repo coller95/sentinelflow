@@ -50,3 +50,86 @@ class Decision(TypedDict):
     ability: str | None                # the ability name when action=="cast"
     reason: str                        # human-legible why (shown at GET /decide)
     target: tuple[float, float] | None  # NORMALIZED activate coord for a cast, else None
+
+
+# ---- cross-frame events (the STATEFUL twin) ---------------------------------
+# A single GameState snapshot can't tell you what CHANGED — only diff_events,
+# fed the previous + current snapshot, can. These tunable floors gate the
+# noisy continuous signals (hp/mana fractions wobble a little frame to frame).
+HP_DROP = 0.05      # hp_frac fall above this -> hp_dropped (implies under attack)
+HP_RISE = 0.05      # hp_frac rise above this -> hp_recovered
+MANA_DROP = 0.05    # mana_frac fall above this -> mana_spent (implies a cast)
+
+
+class Event(TypedDict):
+    """One cross-frame delta the snapshot alone can't express (derived by
+    diff_events from prev->cur). `kind` is a small vocabulary
+    (phase_change/selection_changed/hp_dropped/hp_recovered/mana_spent/
+    ability_used/ability_ready/defeat); `detail` is a human-legible specifics."""
+    kind: str
+    detail: str
+
+
+class Twin(TypedDict):
+    """The maintained, stateful view returned by GET /state: the latest snapshot
+    plus the recent cross-frame events. A superset of GameState (current's fields
+    are spread alongside `events` in the payload) so existing readers don't break."""
+    current: GameState
+    events: list[Event]
+
+
+def diff_events(prev: GameState | None, cur: GameState) -> list[Event]:
+    """PURE cross-frame delta: what CHANGED from `prev` to `cur`, derived only from
+    the existing GameState fields. No device, no app, no I/O. prev=None means the
+    first observation -> a single phase_change to cur.tag (nothing to diff against).
+
+    Rules (small + legible):
+      * tag changed              -> phase_change "<prev> -> <cur>"
+                                    (+ a "defeat" event if cur.tag == "defeat")
+      * selection present/is_hero/name changed -> selection_changed
+      * hp_frac both known, drop > HP_DROP   -> hp_dropped (under attack)
+                            rise > HP_RISE   -> hp_recovered
+      * mana_frac both known, drop > MANA_DROP -> mana_spent (a cast)
+      * per card slot (matched by col,row): ready True->False  -> ability_used
+                                            ready False->True  -> ability_ready
+    """
+    if prev is None:
+        return [{"kind": "phase_change", "detail": f"-> {cur['tag']}"}]
+    events: list[Event] = []
+
+    if prev["tag"] != cur["tag"]:
+        events.append({"kind": "phase_change",
+                       "detail": f"{prev['tag']} -> {cur['tag']}"})
+        if cur["tag"] == "defeat":
+            events.append({"kind": "defeat", "detail": "side wiped"})
+
+    ps, cs = prev["selection"], cur["selection"]
+    if (ps["present"] != cs["present"] or ps["is_hero"] != cs["is_hero"]
+            or ps["name"] != cs["name"]):
+        events.append({"kind": "selection_changed",
+                       "detail": f"present={cs['present']} hero={cs['is_hero']} name={cs['name']}"})
+
+    php, chp = ps["hp_frac"], cs["hp_frac"]
+    if php is not None and chp is not None:
+        if php - chp > HP_DROP:
+            events.append({"kind": "hp_dropped",
+                           "detail": f"{php:.2f} -> {chp:.2f} (under attack)"})
+        elif chp - php > HP_RISE:
+            events.append({"kind": "hp_recovered", "detail": f"{php:.2f} -> {chp:.2f}"})
+
+    pmp, cmp = ps["mana_frac"], cs["mana_frac"]
+    if pmp is not None and cmp is not None and pmp - cmp > MANA_DROP:
+        events.append({"kind": "mana_spent", "detail": f"{pmp:.2f} -> {cmp:.2f} (cast)"})
+
+    prev_slots = {(s["col"], s["row"]): s for s in prev["card"]}
+    for s in cur["card"]:
+        was = prev_slots.get((s["col"], s["row"]))
+        if was is None:
+            continue
+        if was["ready"] and not s["ready"]:
+            events.append({"kind": "ability_used",
+                           "detail": f"slot {s['col']},{s['row']}"})
+        elif not was["ready"] and s["ready"]:
+            events.append({"kind": "ability_ready",
+                           "detail": f"slot {s['col']},{s['row']}"})
+    return events

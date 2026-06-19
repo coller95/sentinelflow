@@ -60,6 +60,8 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
  .meta{padding:0 10px 6px;font-size:11px;color:#7b8494;min-height:14px}
  .twin{padding:0 10px 6px;font-size:11px;color:#9aa6b8;min-height:14px}
  .decide{padding:0 10px 6px;font-size:11px;color:#9be8af;min-height:14px}
+ .event{padding:0 10px 6px;font-size:11px;color:#e8b89b;min-height:0}
+ .event.alert{color:#e89b9b;font-weight:600}
  .btns{display:flex;gap:6px;padding:8px 10px;border-top:1px solid #2a313d}
  button{flex:1;background:#2a313d;color:#cdd3de;border:0;border-radius:5px;padding:6px;cursor:pointer;font-size:12px}
  button:hover{background:#36404f}button.play{background:#1d4d2b;color:#9be8af}button.down{background:#4d1d1d;color:#e89b9b}
@@ -89,6 +91,7 @@ async function tick(){
    <div class=hd><span class=nm>${i.name}</span><span class="ph ${ph}">${ph}</span></div>
    <div class=meta>${beh||(i.up?'idle':(i.error||'down'))}</div>
    <div class=twin id="twin-${i.name}"></div>
+   <div class=event id="event-${i.name}"></div>
    <div class=decide id="decide-${i.name}"></div>
    <div class=btns>
     <button class=play onclick="api('/api/play?name=${i.name}')">play</button>
@@ -98,18 +101,26 @@ async function tick(){
   if(i.up)refreshTwin(i.name);
  }
 }
+const ALERT=new Set(['hp_dropped','defeat']);
 async function refreshTwin(name){
  const el=document.getElementById('twin-'+name);
  const de=document.getElementById('decide-'+name);
+ const ev=document.getElementById('event-'+name);
  try{
-  const d=await(await fetch('/api/decide?name='+name)).json();
-  if(d.error){if(el)el.textContent='';if(de)de.textContent='';return;}
-  const s=d.state||{};
+  const s=await(await fetch('/api/state?name='+name)).json();
+  if(s.error){if(el)el.textContent='';if(de)de.textContent='';if(ev)ev.textContent='';return;}
   const ready=(s.card||[]).filter(c=>c.ready).length;
   if(el)el.textContent=`sel: ${s.selection&&s.selection.present?'yes':'no'} · skills ready: ${ready}/12`;
-  const top=(d.decisions||[])[0];
+  // surface the latest cross-frame event (hp_dropped/defeat highlighted).
+  const last=(s.events||[]).slice(-1)[0];
+  if(ev){
+   ev.textContent=last?('⚠ '+last.kind+(last.detail?' '+last.detail:'')):'';
+   ev.className='event'+(last&&ALERT.has(last.kind)?' alert':'');
+  }
+  const d=await(await fetch('/api/decide?name='+name)).json();
+  const top=!d.error&&(d.decisions||[])[0];
   if(de)de.textContent=top?('→ '+top.action+(top.ability?' '+top.ability:'')):'';
- }catch(e){if(el)el.textContent='';if(de)de.textContent='';}
+ }catch(e){if(el)el.textContent='';if(de)de.textContent='';if(ev)ev.textContent='';}
 }
 tick();setInterval(tick,2500);
 </script></body></html>"""
