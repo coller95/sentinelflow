@@ -85,6 +85,17 @@ class Controller:
             body["goal"] = goal
         self._fleet.client(name).post("/behaviour", body, timeout=10)
 
+    def act(self, name: str, max_steps: int | None = None,
+            settle: float | None = None) -> JSON:
+        """Start the twin actor loop (decide->enact) on that instance — proxy
+        POST /act via the fleet. Returns the 202 job (status polls /behaviour)."""
+        body: JSON = {}
+        if max_steps is not None:
+            body["max_steps"] = max_steps
+        if settle is not None:
+            body["settle"] = settle
+        return self._fleet.client(name).post("/act", body, timeout=10)
+
     def up(self, name: str, octet: str) -> None:
         """Lifecycle: `sf up N K` (slow boot), detached."""
         _spawn([SF, "up", name, octet])

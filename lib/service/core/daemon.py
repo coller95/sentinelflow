@@ -21,6 +21,7 @@ Routes:
   GET  /api/shot?name=N           image/png — that instance's current frame
   POST /api/play?name=N           the autopilot (runs run.py game, detached)
   POST /api/behaviour?name=N&b=B&goal=G  trigger one behaviour (join/share/cast/...) on N
+  POST /api/act?name=N[&max_steps&settle]  start the twin actor loop (decide->enact) on N
   POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (run.py recon)
   POST /api/up?name=N&octet=K     `sf up N K` (lifecycle, detached; boot ~18s)
   POST /api/down?name=N           `sf down N` (lifecycle)
@@ -95,6 +96,7 @@ async function tick(){
    <div class=decide id="decide-${i.name}"></div>
    <div class=btns>
     <button class=play onclick="api('/api/play?name=${i.name}')">play</button>
+    <button class=act onclick="api('/api/act?name=${i.name}')">act</button>
     <button class=down onclick="api('/api/down?name=${i.name}')">down</button>
    </div>`;
   G.appendChild(c);
@@ -215,6 +217,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(502, {"error": str(e)})
                 return
+        elif u.path == "/api/act":
+            # the twin actor loop (decide->enact) on N. ?max_steps=&settle=.
+            try:
+                ms = self._qs1(qs, "max_steps")
+                st = self._qs1(qs, "settle")
+                self._json(200, _CTL.act(name, int(ms) if ms else None,
+                                         float(st) if st else None))
+            except Exception as e:
+                self._json(502, {"error": str(e)})
+            return
         elif u.path == "/api/down":
             _CTL.down(name)                      # lifecycle -> sf
         elif u.path == "/api/up":

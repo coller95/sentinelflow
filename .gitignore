@@ -41,3 +41,4 @@ war3-prefix.tar.*
 .claude/settings.local.json
 .claude/worktrees/
 .claude/scheduled_tasks.lock
+orchestrator_state.json
