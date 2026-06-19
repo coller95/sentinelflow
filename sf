@@ -16,6 +16,7 @@
 #   sf key   <name> <k>        press a key
 #   sf phase <name> [--json]   detect the current screen
 #   sf situation <name> [--json] the affordance view (decisions + live targets)
+#   sf options <name> [--json]  the full decision set: what you CAN + CANNOT (and why)
 #   sf actions <name> [--watch] list the decisions available on the live page
 #   sf res   <name> <WxH>      set the output mode (size)
 #   sf health <name>           service health (mode/output/res/window)
@@ -50,7 +51,7 @@ case "$cmd" in
   bootstrap)             exec "$SCRIPTS/bootstrap.sh" "$@" ;;
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
-  shot|grid|hover|discover|move|click|key|phase|situation|actions|res|health|ls|record|replay)
+  shot|grid|hover|discover|move|click|key|phase|situation|options|actions|res|health|ls|record|replay)
     name="${1:?usage: sf $cmd <name> ...}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$cmd" "$@" ;;
   view)
@@ -76,6 +77,6 @@ case "$cmd" in
   cast)
     name="${1:?usage: sf cast <name> <hero> <ability> [count|forever]}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" cast "$@" ;;
-  ""|-h|--help|help)     sed -n '5,35p' "$0" | sed 's/^#\s\?//' ;;
+  ""|-h|--help|help)     sed -n '5,36p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd' (try: sf help)" >&2; exit 1 ;;
 esac
