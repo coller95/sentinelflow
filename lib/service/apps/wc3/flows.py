@@ -633,67 +633,123 @@ class JoinGuard:
         if step.intent in ("select_row", "join_game"):
             self.inner.on_acted(step)
 
+    def reset(self) -> None:
+        """Clear ALL run state so this guard can be re-armed for a fresh join
+        cycle (the persistent watchdog re-arms after a kick). Resets the bounce /
+        nav counters, the joined/settled/raced latches, the queued bounce, and the
+        inner ScriptPlanner."""
+        self._bounces = 0
+        self._navs = 0
+        self._joined = False
+        self._settled = False
+        self._raced = False
+        self._bounce_q = []
+        self.inner.reset()
+
 
 # ---- the watch-and-join poll loop (sit on LAN, refresh, join when host appears) -
 @dataclass
 class WatchJoinPlanner:
-    """SIT on the LAN screen, poll for the host game, and join when it appears.
+    """PERSISTENT rejoin WATCHDOG: SIT on the LAN screen, poll for the host game,
+    join when it appears — and KEEP watching so that after the host KICKS us back
+    to the lobby/menu we AUTO-REJOIN, terminating only when the host actually STARTS
+    the game (lobby -> loading -> in_game).
 
-    The LAN game list does NOT live-refresh (CLAUDE.md), so each ~10s cycle BOUNCES
-    it (Escape -> main, `l` -> back to LAN) to repopulate, then checks availability
-    via Situation["state"]["lan_game"] (the coupler's race-column-style brightness
-    read of the top game rows; > `floor` == a host game is present). When the host
-    appears we WAIT `prejoin_wait` once (let the list settle) then DELEGATE to the
-    wrapped JoinGuard, which owns the actual select/join/race-set + the lan-bounce
-    retry — we never duplicate any of that here.
+    The LAN game list does NOT live-refresh (CLAUDE.md), so each ~10s POLL cycle
+    BOUNCES it (Escape -> main, `l` -> back to LAN) to repopulate, then checks
+    availability via Situation["state"]["lan_game"] (the coupler's race-column-style
+    brightness read of the top game rows; > `floor` == a host game is present). When
+    the host appears we WAIT `prejoin_wait` once (let the list settle) then DELEGATE
+    to the wrapped JoinGuard, which owns the actual select/join/race-set + the
+    lan-bounce retry — we never duplicate any of that here.
 
-    State machine off s["tag"], in order:
+    Persistent lifecycle (state machine off s["tag"], IN ORDER):
       - a queued refresh step pending           -> emit it
-      - COMMITTED to a join (_joining latch)    -> full delegation to JoinGuard
-      - past lan (joined/lobby/etc.)            -> delegate to JoinGuard (race-set)
-      - main_menu                               -> `l` back to LAN (bounded by max_navs)
-      - lan + host NOT available                -> queue the Esc/`l` refresh bounce
-      - lan + host available, not yet waited    -> the one-time prejoin wait
-      - lan + host available, waited            -> COMMIT: latch + delegate the join
+      - TERMINAL SUCCESS: tag in {in_game, loading} -> None (host Started; STOP).
+        Checked BEFORE any kick handling so a normal Start is never read as a kick.
+      - SUPERVISING (_joined): we already joined and sit in the lobby watching —
+          * lobby                 -> a wait Step (keep watching)
+          * lan / main_menu        -> a KICK: one-shot (persist=False) -> None;
+                                      else re-arm and FALL THROUGH to POLL.
+          * else (transient flicker) -> a wait Step (do NOT re-arm on a flicker).
+      - JOINING (_joining latch): full delegation to JoinGuard until it exhausts;
+          on exhaustion, tag past lan -> JOINED (start supervising); still at
+          lan/main_menu -> gave up -> re-arm + FALL THROUGH to POLL.
+      - POLL (not joining, not joined):
+          * past lan (joined/lobby/etc.)  -> delegate to JoinGuard (race-set)
+          * main_menu                     -> `l` back to LAN (bounded by max_navs)
+          * lan + host NOT available       -> queue the Esc/`l` refresh bounce
+          * lan + host available, not waited -> the one-time prejoin wait
+          * lan + host available, waited   -> COMMIT: latch + delegate the join
 
-    The `_joining` latch (set the moment we first delegate a real join) hands ALL
-    further control to the inner JoinGuard until the run ends. Without it the wrapper
-    would (a) intercept JoinGuard's own Esc->`l` lan-bounce — catching the Escape's
-    transient main_menu and firing its OWN `l`, desyncing the two-step bounce — and
-    (b) let a transient brightness dip on the HIGHLIGHTED select row (the lan_game
-    region overlaps the JOIN_ROW target) drop `avail` and cancel the in-progress
-    join. The latch closes both: poll only BEFORE committing; never re-poll after."""
+    The `_joining` latch hands ALL further control to the inner JoinGuard for the
+    duration of one join attempt: without it the wrapper would (a) intercept
+    JoinGuard's own Esc->`l` lan-bounce — catching the Escape's transient main_menu
+    and firing its OWN `l`, desyncing the two-step bounce — and (b) let a transient
+    brightness dip on the HIGHLIGHTED select row (the lan_game region overlaps the
+    JOIN_ROW target) drop `avail` and cancel the in-progress join.
+
+    `persist` (default True) re-arms after a kick for the persistent watchdog;
+    persist=False keeps the OLD one-shot behaviour (terminate on first kick)."""
     inner: JoinGuard
     floor: float
     refresh_s: float = 8.0
     prejoin_wait: float = 5.0
     max_navs: int = 6
-    # engine loop cap (read by behaviour.planner_max_steps): a poll loop must
-    # OUTLAST the default MAX_STEPS=40 to "sit and wait" for a host that may take
-    # many minutes — 600 steps (~2 per ~10s cycle) covers ~50min. >0 also makes the
-    # run long_running (opts out of stuck-detection; harmless here — the lan<->main
-    # tags alternate, never tripping the same-tag stuck guard).
-    max_steps: int = 600
+    persist: bool = True
+    # engine loop cap (read by behaviour.planner_max_steps): a PERSISTENT watchdog
+    # must OUTLAST the default MAX_STEPS=40 across many kick/rejoin cycles (each
+    # cycle spends several steps) — 5000 steps covers a long session. >0 also makes
+    # the run long_running (opts out of stuck-detection; harmless here — the
+    # lan<->main / lobby tags alternate, never tripping the same-tag stuck guard).
+    max_steps: int = 5000
     _navs: int = 0
     _waited: bool = False
     _joining: bool = False
+    _joined: bool = False
     _refresh_q: list[Step] = field(default_factory=lambda: [])
 
     def next(self, s: Situation) -> Step | None:
+        tag = s["tag"]
         if self._refresh_q:
             return self._refresh_q.pop(0)
-        if self._joining:
-            # committed -> JoinGuard owns nav/bounce/select/join/race-set.
-            return self.inner.next(s)
-        if s["tag"] not in ("lan", "main_menu"):
+        # TERMINAL SUCCESS: the host Started (lobby -> loading -> in_game). STOP
+        # watching. MUST precede kick handling so a normal Start is never a "kick".
+        if tag in ("in_game", "loading"):
+            return None
+        # SUPERVISING: we have joined and sit in the lobby keeping watch.
+        if self._joined:
+            if tag == "lobby":
+                return Step(wait=True, settle=2.0)             # sit + keep watching
+            if tag in ("lan", "main_menu"):
+                if not self.persist:
+                    return None                                # one-shot: done
+                self._rearm()                                  # kicked -> re-poll
+                # FALL THROUGH to POLL below.
+            else:
+                return Step(wait=True, settle=1.0)             # transient flicker -> wait
+        # JOINING: committed -> JoinGuard owns nav/bounce/select/join/race-set.
+        elif self._joining:
+            step = self.inner.next(s)
+            if step is not None:
+                return step
+            # inner exhausted: decide joined-vs-gave-up by tag.
+            if tag not in ("lan", "main_menu"):
+                self._joining = False
+                self._joined = True
+                return Step(wait=True, settle=2.0)             # reached lobby -> supervise
+            self._rearm()                                      # gave up at lan -> re-poll
+            # FALL THROUGH to POLL below.
+        # POLL: not joining, not joined (or just re-armed) — find/commit a join.
+        if tag not in ("lan", "main_menu"):
             # joined / past lan -> JoinGuard finishes (race-set in the joiner lobby).
             return self.inner.next(s)
-        if s["tag"] == "main_menu":
+        if tag == "main_menu":
             if self._navs < self.max_navs:
                 self._navs += 1
                 return Step(force_key="l", settle=2.0)
             return None
-        # s["tag"] == "lan": check host availability via the brightness state read.
+        # tag == "lan": check host availability via the brightness state read.
         avail = s.get("state", {}).get("lan_game", 0.0) > self.floor
         if not avail:
             # no host yet -> bounce the list (Esc->main, `l`->lan); the refresh_s
@@ -709,6 +765,15 @@ class WatchJoinPlanner:
         self._joining = True                                   # COMMIT: latch, then delegate
         return self.inner.next(s)                              # delegate the actual join
 
+    def _rearm(self) -> None:
+        """Fresh POLL cycle + fresh JoinGuard after a kick / a gave-up join."""
+        self._joining = False
+        self._joined = False
+        self._waited = False
+        self._navs = 0
+        self._refresh_q = []
+        self.inner.reset()
+
     def on_acted(self, step: Step) -> None:
         # JoinGuard filters to its own select_row/join_game intents, so our nav /
         # refresh / wait steps are harmless no-ops there.
@@ -716,12 +781,13 @@ class WatchJoinPlanner:
 
 
 def make_watch_join() -> tuple[WatchJoinPlanner, str]:
-    """Build the watch-and-join planner: wrap a fresh JoinGuard (same as the `join`
-    behaviour — JoinGuard(make_join, race=blind fallback)) in a WatchJoinPlanner
-    that polls LAN availability against WATCH_JOIN_FLOOR before delegating the join."""
+    """Build the persistent watch-and-rejoin watchdog: wrap a fresh JoinGuard (same
+    as the `join` behaviour — JoinGuard(make_join, race=blind fallback)) in a
+    WatchJoinPlanner that polls LAN availability against WATCH_JOIN_FLOOR before
+    delegating the join, and re-arms on every kick (persist=True)."""
     pj, _ = make_join()
     inner = JoinGuard(pj, race=_race_select())
-    return WatchJoinPlanner(inner, floor=WATCH_JOIN_FLOOR), ""
+    return WatchJoinPlanner(inner, floor=WATCH_JOIN_FLOOR, persist=True), ""
 
 
 # ---- the named-behaviour planner registry -----------------------------------

@@ -105,5 +105,95 @@ class TestWatchJoinLatch(unittest.TestCase):
         self.assertIn(step.intent, ("select_row", "join_game"))   # still delegating
 
 
+class TestWatchJoinPersistentRearm(unittest.TestCase):
+    """The persistent watchdog: after JOINING it SUPERVISES the lobby, and a kick
+    (back to lan/main_menu) RE-ARMS it to poll + rejoin — terminating only when the
+    host actually Starts the game (in_game/loading)."""
+
+    def _joined(self) -> flows.WatchJoinPlanner:
+        """A planner already in the SUPERVISING (joined) state, reached by driving
+        it through real next()/on_acted() calls exactly as the behaviour engine
+        does (avail -> prejoin wait -> commit -> JoinGuard runs the select/join +
+        race-set then exhausts -> the wrapper flips to supervising) — so NO private
+        field is poked to set up the fixture (keeps pyright --strict clean).
+
+        Detection is purely observable: the JoinGuard emits the one-off `set_race`
+        step on the joiner lobby; the FIRST `next()` after that returns None from
+        the guard, so the wrapper transitions to supervising and emits its lobby
+        wait (settle==2.0). We drive (next -> on_acted) until that supervising wait
+        appears."""
+        p = _watch()
+        avail = _sit("lan", lan_game=FLOOR + 20.0)
+        s1 = p.next(avail)                   # one-time pre-join wait
+        assert s1 is not None
+        p.on_acted(s1)
+        s2 = p.next(avail)                   # COMMIT: latch + delegate (select_row)
+        assert s2 is not None
+        p.on_acted(s2)
+        # latched now: feed joiner-lobby frames; JoinGuard runs select/join + the
+        # one-off race-set then exhausts -> the wrapper flips to supervising and
+        # emits its keep-watching lobby wait (settle 2.0, no intent) == JOINED.
+        lobby = _sit("lobby")
+        seen_race = False
+        for _ in range(40):
+            st = p.next(lobby)
+            assert st is not None, "planner ended before reaching the joined state"
+            if st.intent == "set_race":
+                seen_race = True
+            p.on_acted(st)
+            if seen_race and st.wait and st.settle == 2.0 and st.intent is None:
+                return p
+        self.fail("fixture failed to reach the supervising (joined) state")
+        raise AssertionError  # unreachable; satisfies the type checker
+
+    def test_supervising_lobby_waits(self) -> None:
+        p = self._joined()
+        step = p.next(_sit("lobby"))
+        assert step is not None
+        self.assertTrue(step.wait)           # sit in the lobby, keep watching
+
+    def test_kick_rearms_and_resumes_poll(self) -> None:
+        p = self._joined()
+        # KICK: host kicks us back to lan -> re-arm (no terminal None).
+        kicked = p.next(_sit("lan", lan_game=FLOOR - 10.0))
+        # re-armed + fell through to POLL: below-floor lan -> the Escape refresh.
+        assert kicked is not None
+        self.assertEqual(kicked.force_key, "Escape")
+        # and the next lan frame ABOVE the floor resumes the prejoin wait.
+        p2 = self._joined()
+        first = p2.next(_sit("lan", lan_game=FLOOR - 10.0))   # kick -> re-arm + Escape
+        assert first is not None
+        self.assertEqual(first.force_key, "Escape")
+        second = p2.next(_sit("lan", lan_game=FLOOR - 10.0))  # the queued `l`
+        assert second is not None
+        self.assertEqual(second.force_key, "l")
+        # queue drained; an available host now -> the one-time prejoin wait.
+        waited = p2.next(_sit("lan", lan_game=FLOOR + 20.0))
+        assert waited is not None
+        self.assertTrue(waited.wait)
+        self.assertEqual(waited.settle, p2.prejoin_wait)
+
+    def test_terminal_on_start(self) -> None:
+        for tag in ("in_game", "loading"):
+            p = self._joined()
+            self.assertIsNone(p.next(_sit(tag)))   # host Started -> STOP, no re-arm
+
+    def test_no_rearm_on_flicker(self) -> None:
+        p = self._joined()
+        flick = p.next(_sit("unknown"))
+        assert flick is not None
+        self.assertTrue(flick.wait)          # transient -> wait, NOT a re-arm
+        # still joined: a following lobby frame keeps supervising (a wait), proving
+        # the flicker did not re-arm.
+        again = p.next(_sit("lobby"))
+        assert again is not None
+        self.assertTrue(again.wait)
+
+    def test_one_shot_terminates_on_kick(self) -> None:
+        p = self._joined()
+        p.persist = False
+        self.assertIsNone(p.next(_sit("lan", lan_game=FLOOR + 20.0)))  # old behaviour
+
+
 if __name__ == "__main__":
     unittest.main()
