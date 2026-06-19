@@ -95,11 +95,18 @@ class Selection(TypedDict):
 class LobbySlot(TypedDict):
     """One game-lobby player slot (a row in the lobby's player list). Read with
     cheap CV off a lobby frame. `race`/`kind` are UNKNOWN (None / "empty") until
-    the lobby templates land + the geometry is tuned live."""
+    the lobby templates land + the geometry is tuned live.
+
+    nx/ny are the NORMALIZED click target of THIS row's race-dropdown — the ACT
+    coord for the row (mirroring the 12-cell Slot, which carries its fixed HUD
+    click coord). A behaviour reads them straight off the twin to open this row's
+    race control, never re-deriving a coord that can move."""
     row: int                     # slot row index (1-based, top->bottom)
     kind: str                    # "open" | "computer" | "player" | "empty"
     race: str | None             # "human"|"orc"|"undead"|"nightelf"|"random" or None=unknown
     is_self: bool                # this slot is THIS instance's own player
+    nx: float                    # NORMALIZED click target of this row's race-dropdown
+    ny: float                    # NORMALIZED click target of this row's race-dropdown
 
 
 class LobbyState(TypedDict):
@@ -107,6 +114,27 @@ class LobbyState(TypedDict):
     Filled only on a lobby screen (host OR joiner); else GameState.lobby is None."""
     slots: list[LobbySlot]       # the lobby's player-list rows
     map: str | None              # the selected map name (None=unknown until OCR/template)
+
+
+def resolve_lobby_race(lobby: LobbyState | None,
+                       human_offset: tuple[float, float]
+                       ) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """PURE: given the lobby twin + the Human-entry offset, resolve the race-set
+    click pair for THIS instance's own slot — ((dropdown coord), (Human-entry
+    coord)). The dropdown coord is the self slot's (nx,ny); the Human-entry coord
+    is that plus `human_offset` (the 2nd item in the opened race list).
+
+    None == no self slot to act on (lobby is None, or no slot has is_self True).
+    No device, no app import, no I/O — the caller builds the chained click from the
+    pair (mirrors resolve_cell: a deviceless, testable resolution off the twin)."""
+    if lobby is None:
+        return None
+    slot = next((s for s in lobby["slots"] if s["is_self"]), None)
+    if slot is None:
+        return None
+    drop = (slot["nx"], slot["ny"])
+    human = (slot["nx"] + human_offset[0], slot["ny"] + human_offset[1])
+    return drop, human
 
 
 class MinimapState(TypedDict):

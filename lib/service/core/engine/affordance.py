@@ -34,6 +34,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from core.engine import detect
 from core.engine.detect import Found
+from core.engine.model import LobbyState
 
 
 class Affordance(TypedDict):
@@ -90,6 +91,10 @@ class Situation(TypedDict):
                                    # leaves it absent) stay valid; read_options
                                    # fills it. Available rows == affordances re-typed
                                    # (available=True) PLUS unavailable state Options.
+    lobby: NotRequired[LobbyState | None]   # the lobby twin on a lobby frame. The
+                                   # COUPLER populates it (perceive() reads the frame);
+                                   # read_situation/read_options leave it absent — they
+                                   # are PURE/frameless and have no lobby to read.
 
 
 class OptionSpec(TypedDict):

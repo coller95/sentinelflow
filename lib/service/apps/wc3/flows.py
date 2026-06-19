@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 from core.engine.affordance import Situation, by_intent
 from core.engine.behaviour import GoalPlanner, GuardFn, Planner, ScriptPlanner, Step
+from core.engine.model import resolve_lobby_race
 
 from apps.wc3 import heroes
 from apps.wc3.intents import IntentId
@@ -548,6 +549,8 @@ class JoinGuard:
     race: tuple[tuple[float, float], tuple[float, float]] = ((0.0, 0.0), (0.0, 0.0))
     max_bounces: int = 4
     _bounces: int = 0
+    _navs: int = 0
+    _joined: bool = False
     _settled: bool = False
     _raced: bool = False
     _bounce_q: list[Step] = field(default_factory=lambda: [])
@@ -555,6 +558,14 @@ class JoinGuard:
     def next(self, s: Situation) -> Step | None:
         if self._bounce_q:
             return self._bounce_q.pop(0)
+        # main->lan NAV: a behaviour `join` started from the main menu has no way
+        # into the LAN screen (make_join begins at the game list). Until we have
+        # left lan (joined), if we are sitting on main_menu press `l` to enter LAN.
+        # Bounded by the bounce cap so it can never loop forever; doesn't consume an
+        # inner step / a bounce.
+        if not self._joined and s["tag"] == "main_menu" and self._navs < self.max_bounces:
+            self._navs += 1
+            return Step(force_key="l", settle=2.0)
         step = self.inner.next(s)
         if step is not None:
             return step
@@ -562,6 +573,7 @@ class JoinGuard:
         # lobby: set the race to Human ONCE (open the dropdown then pick Human as a
         # chained click — the list auto-closes ~1s, so no capture between), then done.
         if _left_lan(s):
+            self._joined = True            # in the lobby -> stop the main->lan nav
             # First SETTLE: the join->lobby transition isn't instant; firing the
             # dropdown click on the very first lobby frame was flaky (UI not ready ->
             # open didn't register -> race stayed Random). Wait one beat so the lobby
@@ -589,10 +601,18 @@ class JoinGuard:
         return None
 
     def _race_target(self, s: Situation) -> tuple[tuple[float, float], tuple[float, float]]:
-        """The (dropdown, Human) click coords for the race-set, NORMALIZED. Prefer
-        the DETECTED dropdown (the `set_race` affordance off the live frame = the
-        bot's own editable blue 'Random ▼', wherever its row is) + the Human offset;
-        fall back to the blind row-3 coords when it isn't detected."""
+        """The (dropdown, Human) click coords for the race-set, NORMALIZED.
+
+        Priority:
+          1. the TWIN — resolve_lobby_race off s["lobby"] (the self slot's own
+             race-dropdown coord + the Human offset). Race-independent self
+             detection picks the bot's row, so this is the robust target.
+          2. else the DETECTED `set_race` affordance off the live frame (the bot's
+             editable blue 'Random ▼') + the Human offset.
+          3. else the blind row-3 fallback (self.race)."""
+        twin = resolve_lobby_race(s.get("lobby"), _human_offset())
+        if twin is not None:
+            return twin
         aff = by_intent(s, "set_race")
         if aff is not None:
             drop = (aff["nx"], aff["ny"])

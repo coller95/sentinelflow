@@ -239,8 +239,12 @@ class WC3Coupler:
             found, screen, tag, score, state,
             intent_map=ANCHOR_INTENT, hotkeys=INTENT_HOTKEY,
             key_specs=KEY_AFFORDANCES, option_specs=OPTION_SPECS)
+        # On a lobby frame, carry the lobby twin (per-row act coords + self) into
+        # the Situation so the join flow can drive the race-set off the twin (the
+        # COUPLER populates it — read_situation/read_options are pure + frameless).
+        lobby = self._read_lobby(frame, found) if tag == "lobby" else None
         return {"tag": tag, "score": round(score, 4), "affordances": affs,
-                "raw": found, "state": state, "options": options}
+                "raw": found, "state": state, "options": options, "lobby": lobby}
 
     def see(self, frame: str, screen: tuple[int, int],
             query: str | None) -> list[Observation]:
@@ -399,21 +403,30 @@ class WC3Coupler:
           * else a lit name band -> "player" (an occupant we can't label cheaply)
           * else                 -> "empty"
         Read the RACE off the race-column band (race_human / race_random; else None
-        = unknown — only the races a player has actually picked are visible). The
-        SELF row is the one nearest the lobby_race_dropdown anchor (the bot's blue
-        editable dropdown), found by `found`. Map name stays None (best-effort).
+        = unknown — only the races a player has actually picked are visible). Each
+        slot also carries the NORMALIZED click target of its OWN race-dropdown:
+        nx = midpoint of the race column band, ny = the row's captured Y centre.
+        Map name stays None (best-effort).
 
         All reads are region-scoped (match only inside the row/column band) so the
         same small label in many rows is disambiguated by WHERE it matches.
 
-        SELF is the row carrying the bot's editable race dropdown. The captured
-        lobby_race_dropdown anchor is a stale/weak full-frame match (~0.81, centre
-        straddling two rows), so self is taken from the per-row signal instead: the
-        unique row whose race-column reads "human" (the bot picks Human — the only
-        human-race row; every other occupant is Random), tie-broken by the dropdown
-        anchor's nearest row if no human row is present."""
+        SELF detection is RACE-INDEPENDENT (the editable dropdown is the only one
+        the bot's own row has, and it exists BEFORE the race is ever set), priority:
+          (i)  the row nearest the lobby_race_dropdown anchor (_A_SELF) when that
+               anchor is present at >= detect.THRESHOLD — preferred; works before
+               the race-set, so it breaks the chicken-egg of keying self on race.
+          (ii) else the unique row whose race reads "human" (post-set confirmation /
+               fallback when the dropdown anchor is absent).
+        Exactly ONE slot is marked is_self True (prefer (i)).
+
+        NOTE: lobby_race_dropdown should be RE-CAPTURED tight in a live pass for a
+        strong single-row match (NEEDS-LIVE-VERIFY) — today's crop is a weak
+        full-frame match (~0.81) straddling two rows."""
         slots: list[LobbySlot] = []
-        self_row = -1
+        human_row = -1
+        rx0, rx1 = _LOBBY_RACE_X
+        race_mid = round((rx0 + rx1) / 2.0, 4)
         for i in range(_LOBBY_ROWS):
             ny = _LOBBY_ROW_Y[i]
             y0, y1 = ny - _LOBBY_ROW_HALF_H, ny + _LOBBY_ROW_HALF_H
@@ -426,28 +439,29 @@ class WC3Coupler:
                 kind = "computer"
             elif detect.region_mean(frame, name_band) > EMPTY_FLOOR:
                 kind = "player"
-            rx0, rx1 = _LOBBY_RACE_X
             race_band = (rx0, y0, rx1, y1)
             race: str | None = None
-            is_self = False
             if kind != "open" and kind != "empty":
                 if self._row_has(frame, _A_RACE_HUMAN, race_band):
                     race = "human"
-                    is_self = True              # the bot's editable Human dropdown
+                    if human_row < 0:
+                        human_row = i           # the bot's Human race (post-set)
                 elif self._row_has(frame, _A_RACE_RANDOM, race_band):
                     race = "random"
-            if is_self:
-                self_row = i
             slots.append({"row": i + 1, "kind": kind, "race": race,
-                          "is_self": is_self})
-        # Fallback: no human row found -> nearest row to the dropdown anchor.
-        if self_row < 0:
-            anchor = found.get(_A_SELF)
-            if anchor is not None and anchor["score"] >= detect.THRESHOLD:
-                ay = anchor["ny"]
-                self_row = min(range(_LOBBY_ROWS),
-                               key=lambda i: abs(_LOBBY_ROW_Y[i] - ay))
-                slots[self_row]["is_self"] = True
+                          "is_self": False, "nx": race_mid, "ny": round(ny, 4)})
+        # SELF, RACE-INDEPENDENT priority: (i) the row nearest the editable dropdown
+        # anchor (available BEFORE the race is set) wins; (ii) else the Human row.
+        self_row = -1
+        anchor = found.get(_A_SELF)
+        if anchor is not None and anchor["score"] >= detect.THRESHOLD:
+            ay = anchor["ny"]
+            self_row = min(range(_LOBBY_ROWS),
+                           key=lambda i: abs(_LOBBY_ROW_Y[i] - ay))
+        elif human_row >= 0:
+            self_row = human_row
+        if self_row >= 0:
+            slots[self_row]["is_self"] = True
         # map name needs OCR/template -> None until the map region read lands.
         return {"slots": slots, "map": None}
 
