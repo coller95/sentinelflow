@@ -25,7 +25,7 @@ Routes:
   POST /api/up?name=N&octet=K     `sf up N K` (lifecycle, detached; boot ~18s)
   POST /api/down?name=N           `sf down N` (lifecycle)
 
-Run: `sf dash [port]` (default 9000, binds 0.0.0.0).
+Run: `sfd [port]` — the control daemon / system front door (default 9000, 0.0.0.0).
 """
 from __future__ import annotations
 

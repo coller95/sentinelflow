@@ -61,10 +61,12 @@ below) or an AI slot.
 
 ## Layout
 
-One exposed entrypoint at the repo root; all implementation hidden in `lib/`,
-split by role: `lib/scripts/` (shell: infra + instance LIFECYCLE), `lib/service/`
-(python: the control plane — control + orchestration + the dashboard). `lib/tools/`
-is gone (the C virtual-input tools were deleted when input moved to XTEST).
+Two exposed entrypoints at the repo root — `sfd` (the control DAEMON / system front
+door: run it to host the dashboard + REST and drive everything) and `sf` (the
+lifecycle/debug CLI it calls underneath). All implementation hidden in `lib/`, split
+by role: `lib/scripts/` (shell: infra + instance LIFECYCLE), `lib/service/` (python:
+the control plane — control + orchestration + the dashboard). `lib/tools/` is gone
+(the C virtual-input tools were deleted when input moved to XTEST).
 
 **Control is a per-instance HTTP service** (`lib/service/service.py`), not
 per-call CLIs. `launch.sh` brings up the infra (sway + wine) then supervises the
@@ -96,7 +98,7 @@ reports relaxed for cv2/i3ipc/Xlib).
   `sf` dispatches only lifecycle/infra: `bootstrap`, `up/down/destroy/list`, `launch`,
   `reload`, `view`, and `dash` (launch the fleet dashboard). **Game-driving (drive/
   join/share/pick-hero/cast) and orchestration (recon, play) are CONTROL — they are
-  NO LONGER top-level `sf` verbs.** Drive games via the dashboard (`sf dash`) UI/REST,
+  NO LONGER top-level `sf` verbs.** Drive games via the daemon `sfd` (dashboard) UI/REST,
   or per-instance via the debug client **`sf ctl <name> <verb> …`** (a thin wrapper
   over one instance's REST: `shot/grid/hover/discover/move/click/key/phase/situation/
   options/see/actions/res/health/ls/record/replay/behaviour/cast/pick-hero/send-gold/
@@ -104,9 +106,10 @@ reports relaxed for cv2/i3ipc/Xlib).
   <verb>` (e.g. `sf ctl sf1 phase`, `sf ctl sf1 cast frog stack_buff forever`); the
   underlying REST endpoints + engine behaviour are unchanged. `sf help` lists the
   lifecycle verbs.
-  - **Fleet dashboard** (`sf dash [port]`, default `:9000`, `core/dashboard.py`): the
-    fleet REST API + browser UI above the per-instance services (the client tier with
-    `play.py`/`orchestrate.py`). `core/fleet.py` `FleetClient` discovers live instances
+  - **Control daemon / front door** (`sfd [port]`, default `:9000`, `core/dashboard.py`):
+    run `sfd` to host the system — the fleet REST API + browser UI above the per-instance
+    services (the client tier with `play.py`/`orchestrate.py`). `sfd` is to `sf` what
+    `dockerd` is to `docker`: the daemon hosts everything; `sf` is the lifecycle/debug CLI. `core/fleet.py` `FleetClient` discovers live instances
     (the `sf-*.url` files) and fans out reads CONCURRENTLY. Routes: `GET /api/fleet`
     (status), `GET /api/shot?name=` (frame), `POST /api/play|behaviour|recon|up|down`.
     App-agnostic (reads generic endpoints; control via the `sf` entrypoint + the

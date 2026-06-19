@@ -45,8 +45,9 @@ view). All per-instance control/data-plane is the DEBUG client `./sf ctl <name>
 - `./sf ctl <name> cast <hero> <ability> [count|forever]` / `pick-hero <hero>` — in-game.
 - `./sf ctl <name> record start <file>|stop` / `replay <file> [--sync]` — macros.
 - `./sf view <name>` — wayvnc live view (rarely needed headless).
-- Orchestration is the dashboard's job: `./sf dash` then `POST /api/recon` /
-  `POST /api/play?name=<n>`, or run `lib/service/apps/wc3/{orchestrate,play}.py` directly.
+- Orchestration is the daemon's job: `./sfd` (control daemon/dashboard) then
+  `POST /api/recon` / `POST /api/play?name=<n>`, or run
+  `lib/service/apps/wc3/{orchestrate,play}.py` directly.
 
 ## Detection (anchor-based)
 

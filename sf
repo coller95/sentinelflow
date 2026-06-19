@@ -1,22 +1,24 @@
 #!/usr/bin/env bash
-# sf — SentinelFlow entrypoint: INSTANCE LIFECYCLE + control-plane launcher.
+# sf — SentinelFlow lifecycle/debug CLI (the plumbing). The system front door is
+# `sfd` (the control daemon); run that to host the dashboard and drive everything.
 #
 # Responsibility split (see CLAUDE.md). `sf` creates and manages instances and
 # launches the control plane; it is NOT the control surface:
-#   sf       = lifecycle (create/up/down/destroy/list; needs root/netns) + launch
-#              the dashboard. Infra, not game-driving.
+#   sfd      = the control DAEMON / system front door. Run `sfd` to host the
+#              dashboard + control REST; create/drive everything from there.
+#   sf       = lifecycle CLI (create/up/down/destroy/list; needs root/netns) — the
+#              plumbing the daemon calls. Infra, not game-driving.
 #   control  = REST. Each instance's service answers at 10.0.0.<octet>:8080
-#              (/phase /click /key /see /behaviour ...); the fleet dashboard
-#              (sf dash) aggregates + drives many (UI + REST API). Drive games there.
+#              (/phase /click /key /see /behaviour ...); the dashboard (sfd)
+#              aggregates + drives many (UI + REST API). Drive games there.
 #   sf ctl <name> <verb> ... = a thin DEBUG client over ONE instance's REST. Debug
-#              only — the blessed control path is the dashboard / REST.
+#              only — the blessed control path is the dashboard (sfd) / REST.
 #
 #   sf bootstrap               one-time host setup (build wine, deps, golden)
 #   sf up <name> <octet>       create + launch an instance (gpu, netns)
 #   sf down <name>             stop an instance (keeps its prefix)
 #   sf destroy <name>          stop + delete its prefix
 #   sf list                    list instances
-#   sf dash [port]             fleet dashboard + control REST API (default :9000)
 #   sf reload <name>           restart ONLY the control service (game stays up)
 #   sf view <name>             live remote view (wayvnc)
 #   sf launch [env…]           low-level single launch (advanced; lib/scripts/launch.sh)
@@ -27,8 +29,8 @@
 #                              (e.g. `sf ctl sf1 phase`, `sf ctl sf1 cast frog stack_buff forever`)
 #
 # Game-driving (drive/join/share/pick-hero/cast) and orchestration (recon, play)
-# are CONTROL: run them via the dashboard (sf dash) REST/UI, or for debugging via
-# `sf ctl <name> <verb>` (per-instance) — they are no longer top-level sf verbs.
+# are CONTROL: run them via the daemon `sfd` (dashboard REST/UI), or for debugging
+# via `sf ctl <name> <verb>` (per-instance) — they are not top-level sf verbs.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LIB="$ROOT/lib"
@@ -43,14 +45,13 @@ case "$cmd" in
   up|down|destroy|list)  exec "$SCRIPTS/instance.sh" "$cmd" "$@" ;;
   launch)                exec "$SCRIPTS/launch.sh" "$@" ;;
   reload)                exec "$SCRIPTS/reload.sh" "$@" ;;
-  dash)                  exec "$PY" "$SERVICE/core/dashboard.py" "$@" ;;
   view)
     name="${1:?usage: sf view <name>}"; shift
     exec env SF_NAME="$name" "$SCRIPTS/view.sh" "$@" ;;
   ctl)
     name="${1:?usage: sf ctl <name> <verb> ... (debug client; verbs: phase|shot|click|key|see|behaviour|cast|pick-hero|...)}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$@" ;;
-  ""|-h|--help|help)     sed -n '5,38p' "$0" | sed 's/^#\s\?//' ;;
-  *) echo "sf: unknown command '$cmd'. Lifecycle: up|down|destroy|list|dash|reload|view. \
-Control moved to the dashboard (sf dash) / 'sf ctl <name> <verb>'. Try: sf help" >&2; exit 1 ;;
+  ""|-h|--help|help)     sed -n '2,32p' "$0" | sed 's/^#\s\?//' ;;
+  *) echo "sf: unknown command '$cmd'. Lifecycle: up|down|destroy|list|reload|view. \
+Run the system with 'sfd' (dashboard); per-instance debug via 'sf ctl <name> <verb>'. Try: sf help" >&2; exit 1 ;;
 esac
