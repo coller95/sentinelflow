@@ -53,16 +53,18 @@ class XInput:
         self.root.warp_pointer(int(x), int(y))  # pyright: ignore[reportUnknownMemberType,reportAttributeAccessIssue]
         self.d.sync()
 
-    def click(self, x: int, y: int, settle: float = 0.2, hold: float = 0.09) -> None:
+    def click(self, x: int, y: int, settle: float = 0.2, hold: float = 0.09,
+              button: int = 1) -> None:
         # Warp, let a frame register the hover, press, HOLD, release (WC3 only
         # registers a click on an already-hovered widget; a zero-duration press
-        # can be dropped). All timings overridable by the caller.
+        # can be dropped). All timings overridable by the caller. `button` selects
+        # the X button: 1=left (default), 3=right (an in-game move/attack order).
         self.move(x, y)
         time.sleep(settle)
-        xtest.fake_input(self.d, X.ButtonPress, 1)
+        xtest.fake_input(self.d, X.ButtonPress, button)
         self.d.sync()
         time.sleep(hold)
-        xtest.fake_input(self.d, X.ButtonRelease, 1)
+        xtest.fake_input(self.d, X.ButtonRelease, button)
         self.d.sync()
         self.d.flush()
 

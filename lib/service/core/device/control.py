@@ -80,13 +80,15 @@ def move(x: int, y: int) -> None:
     xinput.get().move(x, y)
 
 
-def click(x: int, y: int) -> None:
+def click(x: int, y: int, button: int = 1) -> None:
     # Human-like: move, settle so a frame registers the hover, press, HOLD,
     # release (WC3 only fires a click on an already-hovered widget). Overridable.
+    # button=1 left (default), 3 right (an in-game move/attack order).
     _check_input_mode()
     xinput.get().click(x, y,
                        settle=float(os.environ.get("CLICK_SETTLE", "0.2")),
-                       hold=float(os.environ.get("CLICK_HOLD", "0.09")))
+                       hold=float(os.environ.get("CLICK_HOLD", "0.09")),
+                       button=button)
 
 
 def key(k: str) -> None:

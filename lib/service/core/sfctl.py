@@ -513,6 +513,8 @@ def main(argv: list[str]) -> None:
         post("/move", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "click":
         post("/click", {"nx": float(rest[0]), "ny": float(rest[1])})
+    elif cmd == "rclick":
+        post("/rclick", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "key":
         post("/key", {"k": rest[0]})
     elif cmd == "res":

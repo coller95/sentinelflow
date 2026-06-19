@@ -76,6 +76,9 @@ class FakeEffector:
     async def click(self, nx: float, ny: float) -> None:
         self.calls.append(("click", (nx, ny)))
 
+    async def rclick(self, nx: float, ny: float) -> None:
+        self.calls.append(("rclick", (nx, ny)))
+
     async def key(self, k: str) -> None:
         self.calls.append(("key", k))
 
@@ -83,7 +86,7 @@ class FakeEffector:
         self.calls.append(("wait", seconds))
 
     def acts(self) -> list[tuple[str, object]]:
-        return [c for c in self.calls if c[0] in ("click", "key")]
+        return [c for c in self.calls if c[0] in ("click", "rclick", "key")]
 
 
 def run(coro: Coroutine[Any, Any, Outcome]) -> Outcome:
@@ -110,11 +113,11 @@ class TestActor(unittest.TestCase):
         self.assertTrue(out["ok"])
         self.assertIn("left in_game", out["reason"])
 
-    def test_retreat_recenters_on_base(self) -> None:
+    def test_retreat_moves_hero_to_base(self) -> None:
         out, eff = _run([_twin(ready=True, enemy_near_base=True), _twin(tag="main_menu")])
-        # threat pre-empts the cast: the ONE act is a minimap recentre click
+        # threat pre-empts the cast: select the hero, then RIGHT-click minimap base
         expect = geometry.recenter_click(MINIMAP_REGION, (0.5, 0.5))
-        self.assertEqual(eff.acts(), [("click", expect)])
+        self.assertEqual(eff.acts(), [("key", "F1"), ("rclick", expect)])
         self.assertTrue(out["ok"])
 
     def test_threat_and_ready_enacts_only_retreat(self) -> None:
@@ -122,7 +125,8 @@ class TestActor(unittest.TestCase):
         # decision (retreat) this cycle, never the whole list -> no cast clicks.
         _out, eff = _run([_twin(ready=True, enemy_near_base=True), _twin(tag="main_menu")])
         expect = geometry.recenter_click(MINIMAP_REGION, (0.5, 0.5))
-        self.assertEqual(eff.acts(), [("click", expect)])
+        self.assertEqual(eff.acts(), [("key", "F1"), ("rclick", expect)])
+        self.assertNotIn(("click", STACK_ACTIVATE), eff.acts())
 
     def test_select_hero_presses_hotkey(self) -> None:
         _out, eff = _run([_twin(present=False, is_hero=None), _twin(tag="main_menu")])

@@ -38,6 +38,7 @@ Routes:
   GET  /brightness?x0&y0&x1&y1          {mean} mean grayscale brightness of a NORMALIZED region (state sensor)
   POST /move    {nx,ny}                 pointer move (NORMALIZED [0,1]; denorm at the seam)
   POST /click   {nx,ny}                 human-like click (NORMALIZED [0,1]; denorm at the seam)
+  POST /rclick  {nx,ny}                 right-click = in-game move/attack order (NORMALIZED [0,1])
   POST /key     {k}                     key (name or char)
   POST /res     {res:"WxH"}             set output mode (utility; not a click fix)
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
@@ -371,6 +372,17 @@ def _job_click(nx: float, ny: float) -> JSON:
     return {"ok": True}
 
 
+def _job_rclick(nx: float, ny: float) -> JSON:
+    """A RIGHT-click at NORMALIZED (nx,ny) — in-game, a move/attack order to that
+    point (e.g. right-click the minimap to send the selected hero there). Same
+    denorm seam as _job_click; button=3."""
+    ph = _rec_capture()
+    px, py = _denorm(nx, ny)
+    control.click(px, py, button=3)
+    _rec_input("rclick", ph, nx=nx, ny=ny)
+    return {"ok": True}
+
+
 def _job_key(k: str) -> JSON:
     ph = _rec_capture()
     control.key(k)
@@ -481,6 +493,9 @@ class ServiceEffector:
     device thread and /phase still answers mid-behaviour."""
     async def click(self, nx: float, ny: float) -> None:
         await run_device(lambda: _job_click(nx, ny))
+
+    async def rclick(self, nx: float, ny: float) -> None:
+        await run_device(lambda: _job_rclick(nx, ny))
 
     async def key(self, k: str) -> None:
         await run_device(lambda: _job_key(k))
@@ -773,6 +788,9 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             if path == "/click":
                 nx, ny = float(b["nx"]), float(b["ny"])
                 return _json_response(200, await run_device(lambda: _job_click(nx, ny)))
+            if path == "/rclick":
+                nx, ny = float(b["nx"]), float(b["ny"])
+                return _json_response(200, await run_device(lambda: _job_rclick(nx, ny)))
             if path == "/key":
                 k = str(b["k"])
                 return _json_response(200, await run_device(lambda: _job_key(k)))

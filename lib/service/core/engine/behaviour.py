@@ -90,6 +90,7 @@ class Sensor(Protocol):
 
 class Effector(Protocol):
     async def click(self, nx: float, ny: float) -> None: ...   # NORMALIZED [0,1]
+    async def rclick(self, nx: float, ny: float) -> None: ...   # right-click = move/attack order
     async def key(self, k: str) -> None: ...
     async def wait(self, seconds: float) -> None: ...
 

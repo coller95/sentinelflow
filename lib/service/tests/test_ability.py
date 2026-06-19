@@ -118,6 +118,9 @@ class _Effector:
     async def click(self, nx: float, ny: float) -> None:
         self.calls.append(("click", (nx, ny)))
 
+    async def rclick(self, nx: float, ny: float) -> None:
+        self.calls.append(("rclick", (nx, ny)))
+
     async def key(self, k: str) -> None:
         self.calls.append(("key", k))
 

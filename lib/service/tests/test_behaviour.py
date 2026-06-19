@@ -121,6 +121,9 @@ class FakeEffector:
         # Effector / _job_click); the engine passes normalized straight through.
         self.calls.append(("click", (nx, ny)))
 
+    async def rclick(self, nx: float, ny: float) -> None:
+        self.calls.append(("rclick", (nx, ny)))
+
     async def key(self, k: str) -> None:
         self.calls.append(("key", k))
 

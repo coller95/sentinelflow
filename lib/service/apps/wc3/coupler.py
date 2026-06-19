@@ -470,10 +470,11 @@ class WC3Coupler:
                          centring trick), then click the icon (target) and the aim
                          (aim_target). Mirrors flows.CastPlanner's per-cast chain.
           select_hero -> press the first-hero hotkey.
-          retreat     -> left-click the minimap at the base point to recentre the
-                         view there (camera-independent, via geometry). NB: moving
-                         the hero needs a RIGHT-click order, not in the Effector yet
-                         — so retreat recentres attention on base, no unit move."""
+          retreat     -> select the hero, then RIGHT-click the minimap at the base
+                         point: a move order sending the hero home (camera-
+                         independent, via geometry). The select makes the order
+                         target the hero; the minimap right-click is the world
+                         move-to-base."""
         action = decision["action"]
         if action == "cast":
             await self._enact_cast(decision, effector)
@@ -481,7 +482,9 @@ class WC3Coupler:
             await effector.key(_SELECT_HERO_KEY)
         elif action == "retreat":
             nx, ny = geometry.recenter_click(_MINIMAP_REGION, policy.RETREAT_BASE)
-            await effector.click(nx, ny)
+            await effector.key(_SELECT_HERO_KEY)   # select the hero so the order targets it
+            await effector.wait(0.3)
+            await effector.rclick(nx, ny)          # right-click minimap base -> move hero home
 
     async def _enact_cast(self, decision: Decision, effector: Effector) -> None:
         """The cast chain: select+centre the hero, activate the icon, click the aim.
