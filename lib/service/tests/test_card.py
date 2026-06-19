@@ -89,6 +89,14 @@ class TestReadStateFillsCoords(unittest.TestCase):
         self.addCleanup(os.remove, path)
         return path
 
+    def _bright_frame(self) -> str:
+        frame = np.full((H, W, 3), 255, dtype=np.uint8)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
     def test_each_cell_coord_and_rich_none(self) -> None:
         st = self.cpl.read_state(self._dark_frame(), SCREEN)
         self.assertEqual(len(st["card"]), 12)
@@ -99,6 +107,16 @@ class TestReadStateFillsCoords(unittest.TestCase):
             self.assertIsNone(s["hotkey"])
             self.assertIsNone(s["tooltip"])
             self.assertIsNone(s["identity"])
+
+    def test_dark_cells_not_occupied(self) -> None:
+        st = self.cpl.read_state(self._dark_frame(), SCREEN)
+        self.assertTrue(all(not s["occupied"] for s in st["card"]))
+
+    def test_bright_cells_occupied_and_ready(self) -> None:
+        # a fully-bright card region reads occupied AND ready (the occupied path);
+        # coords still land on card_cell.
+        st = self.cpl.read_state(self._bright_frame(), SCREEN)
+        self.assertTrue(all(s["occupied"] and s["ready"] for s in st["card"]))
 
 
 class TestResolveCell(unittest.TestCase):
@@ -134,6 +152,13 @@ class TestResolveCell(unittest.TestCase):
         assert act is not None
         self.assertEqual(act["kind"], "click")
         self.assertEqual((act["nx"], act["ny"]), card_cell(1, 1))
+
+    def test_click_ignores_hotkey_when_present(self) -> None:
+        # via=click on a cell that HAS a hotkey still clicks (never presses the key).
+        act = resolve_cell(self._card(), 2, 3, "click")
+        assert act is not None
+        self.assertEqual(act["kind"], "click")
+        self.assertEqual((act["nx"], act["ny"]), card_cell(2, 3))
 
     def test_missing_cell_returns_none(self) -> None:
         self.assertIsNone(resolve_cell(self._card(), 9, 9, "click"))
