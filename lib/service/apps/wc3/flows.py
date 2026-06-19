@@ -34,7 +34,9 @@ WAIT_TAGS = {"loading", "unknown"}     # transient — wait + re-read, no progre
 # the coupler's _LAN_GAME_FLOOR (which owns the brightness read) — defined HERE,
 # NOT imported, because coupler imports flows (importing coupler back would be a
 # circular import). Both layers agree via the shared SF_LAN_GAME_FLOOR env.
-WATCH_JOIN_FLOOR = float(os.environ.get("SF_LAN_GAME_FLOOR", "30.0"))
+# Default 28.0 = LIVE-MEASURED separator (empty list ~21.5 / host present ~41.7);
+# keep in sync with coupler._LAN_GAME_FLOOR.
+WATCH_JOIN_FLOOR = float(os.environ.get("SF_LAN_GAME_FLOOR", "28.0"))
 
 
 def guard(s: Situation) -> Step | None:

@@ -142,14 +142,15 @@ def _color_env(var: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
 
 
 # LAN game-list availability (resolution: the LAN list is NOT anchored, so a host
-# game is detected by region BRIGHTNESS — a present game lights the top list rows).
-# MEASURED LIVE: game present -> region_mean ~42.2; empty-list proxy (rows below the
-# top, no game) ~22.4; floor 30 cleanly separates the two. NEEDS-LIVE-VERIFY: the
-# empty baseline is a ROWS-BELOW proxy (sampled lower in the list with a game still
-# present), NOT a true host-down empty list — confirm it against an actually empty
-# game list once a host-down frame is available.
-_LAN_GAME_REGION = _region_env("SF_LAN_GAME_REGION", (0.04, 0.25, 0.40, 0.32))  # the Games: top rows (host row lives here)
-_LAN_GAME_FLOOR = float(os.environ.get("SF_LAN_GAME_FLOOR", "30.0"))
+# game is detected by region BRIGHTNESS — a present game's FIRST-ROW text lights a
+# tight band just below the "Games:" label). MEASURED LIVE against a TRUE host-down
+# empty list (not a proxy): first host row present -> region_mean ~41.7; genuinely
+# empty list ~21.5; floor 28 separates with ~7 margin each side. The band is tight
+# on the first row ONLY (ny 0.300-0.322) — an earlier wider region (0.04,0.25..0.32)
+# included the bright "Games:" label, so empty read ~34 > floor (false positive); the
+# label is now excluded.
+_LAN_GAME_REGION = _region_env("SF_LAN_GAME_REGION", (0.05, 0.300, 0.42, 0.322))  # the first game-list row's text band
+_LAN_GAME_FLOOR = float(os.environ.get("SF_LAN_GAME_FLOOR", "28.0"))
 
 _HP_REGION = _region_env("SF_HP_REGION", (0.275, 0.9437, 0.3625, 0.9708))
 _MANA_REGION = _region_env("SF_MANA_REGION", (0.275, 0.9792, 0.3625, 0.9958))
