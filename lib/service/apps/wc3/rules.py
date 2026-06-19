@@ -24,11 +24,11 @@ WINDOW: WindowMatch = WindowMatch(window_class="war3.exe", window_name="Warcraft
 # with lan, so its unique title is checked first).
 # The lobby anchor common to the HOST and JOINER lobby (the joiner has no Start
 # button, so btn_start_game can't detect it — this is a lobby-frame element on
-# both). PLACEHOLDER name: the capture agent adds assets/anchors/<this>.png. Until
-# that PNG exists the anchor never appears in `found`, so the joiner-lobby rule is
-# inert and detection is unchanged (gate green now). Kept in sync with the
+# both). CAPTURED: assets/anchors/lobby.png is the "Forces of Light" header text
+# (63x7px), present on host AND joiner lobby, absent on main_menu/in_game/lan
+# (scores ~0.31 on main_menu, well below THRESHOLD=0.70). Kept in sync with the
 # coupler's _LOBBY_ANCHOR.
-LOBBY_ANCHOR: str = "lobby_title"
+LOBBY_ANCHOR: str = "lobby"
 
 PHASE_RULES: list[tuple[str, list[str]]] = [
     ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first

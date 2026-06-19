@@ -165,6 +165,43 @@ def region_color_ratio(frame_path: str, region: tuple[float, float, float, float
     return round(max(0.0, min(1.0, density / base)), 4)
 
 
+def match_in_region(frame_path: str, template: MatLike,
+                    region: tuple[float, float, float, float], *,
+                    canon: tuple[int, int]) -> float:
+    """Best TM_CCOEFF_NORMED score of `template` searched only inside a NORMALIZED
+    [0,1] band (nx0,ny0,nx1,ny1) of the frame.
+
+    A generic, app-agnostic SENSOR for "is THIS small label present in THIS slot
+    band" — e.g. a lobby-row name/race column where the same template can appear in
+    many rows and the row is the discriminator. The frame is resized to the
+    canonical match space the template was captured at (as find_anchors), the
+    normalized band cropped from that canonical frame, then matchTemplate run on
+    the band. Returns 0.0 if the band is smaller than the template or empty.
+
+    Res-independent (canonical resize + normalized band). Raises SystemExit on a
+    frame-load failure (consistent with find_anchors)."""
+    frame = cv2.imread(frame_path)
+    if frame is None:
+        raise SystemExit(f"!! cannot read frame {frame_path}")
+    canon_frame = cv2.resize(frame, canon)
+    cw, ch = canon
+    nx0, ny0, nx1, ny1 = region
+    x0 = max(0, min(cw, round(nx0 * cw)))
+    x1 = max(0, min(cw, round(nx1 * cw)))
+    y0 = max(0, min(ch, round(ny0 * ch)))
+    y1 = max(0, min(ch, round(ny1 * ch)))
+    if x1 <= x0 or y1 <= y0:
+        return 0.0
+    band = canon_frame[y0:y1, x0:x1]
+    th = int(template.shape[0])
+    tw = int(template.shape[1])
+    if band.shape[0] < th or band.shape[1] < tw:
+        return 0.0
+    res = cv2.matchTemplate(band, template, cv2.TM_CCOEFF_NORMED)
+    _, score, _, _ = cv2.minMaxLoc(res)
+    return round(float(score), 4)
+
+
 def derive_phase(found: Found, rules: list[tuple[str, list[str]]]) -> tuple[str, float]:
     """First phase in `rules` whose listed anchors are ALL present wins. `rules`
     is ordered: the more specific screen first when anchors overlap (the app

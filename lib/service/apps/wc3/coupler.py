@@ -58,28 +58,48 @@ READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "40.0"))
 _CELL_HALF_W: float = 0.025
 _CELL_HALF_H: float = 0.035
 
-# ---- lobby sub-model geometry (TUNE-LIVE) -----------------------------------
-# The game-lobby player list is a fixed grid at 640x480; these NORMALIZED bands
-# locate each slot row + the name/race columns + the map name. PLACEHOLDER values
-# (rough thirds of the panel) — the capture/tuning agent measures the real ones
-# LIVE; nothing here matches a real pixel yet, so _read_lobby returns a plausible
-# but unverified read. Env-overridable so re-tuning needs no code change.
+# ---- lobby sub-model geometry (CAPTURED LIVE @ 640x480) ----------------------
+# The game-lobby player list is a fixed grid; these NORMALIZED rows + column bands
+# were MEASURED off a live sf1 lobby frame (capture agent, read-only). Forces of
+# Light header @ y=29px, its slot rows on a uniform 20px pitch (y=45..205px);
+# Forces of Dark header @ y=220px, its first row @ y=235px. The name column is
+# x=0-165px (nx 0-0.258), the race dropdown column x=165-270px (nx 0.258-0.422).
+# Env-overridable so re-tuning needs no code change.
 #
-# Anchor whose presence proves we are on a LOBBY screen (host OR joiner). The
-# joiner lobby has no Start button, so btn_start_game can't gate it — this is a
-# lobby-frame element common to both. PLACEHOLDER name: the capture agent adds
-# the matching assets/anchors/<this>.png; until then it is simply absent from
-# `found` (the rule is inert, detection unchanged — gate stays green now).
+# Anchor whose presence proves we are on a LOBBY screen (host OR joiner): the
+# "Forces of Light" header text (lobby.png), present on both — the joiner lobby
+# has no Start button, so btn_start_game can't gate it.
 _LOBBY_ANCHOR: str = os.environ.get("SF_LOBBY_ANCHOR", LOBBY_ANCHOR)
-# Number of player-list rows the lobby shows (Dark map slot count). TUNE-LIVE.
-_LOBBY_ROWS: int = int(os.environ.get("SF_LOBBY_ROWS", "4"))
-# Per-row vertical centre band, NORMALIZED. TUNE-LIVE (placeholder = even rows in
-# the upper-left panel). Length should match _LOBBY_ROWS; extra rows are ignored.
-_LOBBY_ROW_Y: tuple[float, ...] = (0.20, 0.32, 0.44, 0.56)
-# Name column + race column X bands (nx0,nx1), and the map-name region. TUNE-LIVE.
-_LOBBY_NAME_X: tuple[float, float] = (0.05, 0.35)     # player-name text column
-_LOBBY_RACE_X: tuple[float, float] = (0.35, 0.55)     # race dropdown column
-_LOBBY_MAP_REGION: tuple[float, float, float, float] = (0.60, 0.08, 0.95, 0.16)
+
+
+def _rows_env(var: str, default: tuple[float, ...]) -> tuple[float, ...]:
+    raw = os.environ.get(var)
+    if not raw:
+        return default
+    return tuple(float(x) for x in raw.split(","))
+
+
+# Per-slot-row vertical centres, NORMALIZED (the 20px-pitch Light rows + the
+# visible Dark row). y_px [45,65,84,105,125,145,165,185,205, 235] / 480.
+_LOBBY_ROW_Y: tuple[float, ...] = _rows_env(
+    "SF_LOBBY_ROW_Y",
+    (0.094, 0.135, 0.175, 0.219, 0.260, 0.302, 0.344, 0.385, 0.427, 0.490))
+_LOBBY_ROWS: int = len(_LOBBY_ROW_Y)
+# Half-height of a row probe band, NORMALIZED (~half the 20px pitch).
+_LOBBY_ROW_HALF_H: float = float(os.environ.get("SF_LOBBY_ROW_HALF_H", "0.018"))
+# Name column + race column X bands (nx0,nx1), and the map / game-name regions.
+_LOBBY_NAME_X: tuple[float, float] = (0.0, 0.258)      # player-name text column
+_LOBBY_RACE_X: tuple[float, float] = (0.258, 0.422)    # race dropdown column
+_LOBBY_MAP_REGION: tuple[float, float, float, float] = (0.500, 0.042, 0.852, 0.406)
+# Template-match floor for the per-row lobby label/race reads (region-scoped match,
+# captured at score 1.0 on the source frame — a comfortable floor below that).
+_LOBBY_MATCH: float = float(os.environ.get("SF_LOBBY_MATCH", "0.80"))
+# The per-slot anchors used to classify a row (loaded via the normal anchor path).
+_A_OPEN = "lobby_open"            # "Open" slot label -> kind "open"
+_A_COMPUTER = "lobby_computer"    # "Computer (Normal)" label -> kind "computer"
+_A_RACE_RANDOM = "race_random"    # "Random" race dropdown text
+_A_RACE_HUMAN = "race_human"      # "Human" race dropdown text
+_A_SELF = "lobby_race_dropdown"   # the bot's blue editable dropdown -> is_self row
 
 # Anchor that proves a HERO is the current selection (the bottom stats panel's
 # "Intelligence:" stat label — only a hero unit shows the attribute stat block).
@@ -272,32 +292,73 @@ class WC3Coupler:
     def _read_lobby(self, frame: str, found: Found) -> LobbyState:
         """One lobby frame -> the LobbyState sub-model (cheap CV, host OR joiner).
 
-        MUST work BEFORE the lobby templates/geometry are tuned live: with no
-        verified geometry we report each row honestly UNKNOWN (kind "empty", race
-        None) rather than faking a read. Once the capture agent has measured the
-        real bands (the _LOBBY_* TUNE-LIVE constants), this fills kind/race/self
-        per row + the map name. The brightness probe below is wired against the
-        placeholder geometry so the plumbing is exercised, but it only flips a row
-        to "player" on a clearly-occupied name band — conservative until tuned.
-        `found` is available for an anchor-gated map/self read once captured."""
-        _ = found
+        Per slot row (captured Y centres), classify the slot KIND by region-scoped
+        template-matching the name-column band:
+          * lobby_open present   -> "open"
+          * lobby_computer present-> "computer"
+          * else a lit name band -> "player" (an occupant we can't label cheaply)
+          * else                 -> "empty"
+        Read the RACE off the race-column band (race_human / race_random; else None
+        = unknown — only the races a player has actually picked are visible). The
+        SELF row is the one nearest the lobby_race_dropdown anchor (the bot's blue
+        editable dropdown), found by `found`. Map name stays None (best-effort).
+
+        All reads are region-scoped (match only inside the row/column band) so the
+        same small label in many rows is disambiguated by WHERE it matches.
+
+        SELF is the row carrying the bot's editable race dropdown. The captured
+        lobby_race_dropdown anchor is a stale/weak full-frame match (~0.81, centre
+        straddling two rows), so self is taken from the per-row signal instead: the
+        unique row whose race-column reads "human" (the bot picks Human — the only
+        human-race row; every other occupant is Random), tie-broken by the dropdown
+        anchor's nearest row if no human row is present."""
         slots: list[LobbySlot] = []
+        self_row = -1
         for i in range(_LOBBY_ROWS):
-            ny = _LOBBY_ROW_Y[i] if i < len(_LOBBY_ROW_Y) else None
+            ny = _LOBBY_ROW_Y[i]
+            y0, y1 = ny - _LOBBY_ROW_HALF_H, ny + _LOBBY_ROW_HALF_H
+            nx0, nx1 = _LOBBY_NAME_X
+            name_band = (nx0, y0, nx1, y1)
             kind = "empty"
-            if ny is not None:
-                nx0, nx1 = _LOBBY_NAME_X
-                # half-row-height probe band around the row centre (TUNE-LIVE).
-                name_b = detect.region_mean(frame, (nx0, ny - 0.03, nx1, ny + 0.03))
-                # placeholder threshold: a lit name band suggests an occupant. The
-                # real kind (open/computer/player) needs the tuned colour/template
-                # read — until then any occupant reads the generic "player".
-                if name_b > EMPTY_FLOOR:
-                    kind = "player"
-            slots.append({"row": i + 1, "kind": kind, "race": None,
-                          "is_self": False})
+            if self._row_has(frame, _A_OPEN, name_band):
+                kind = "open"
+            elif self._row_has(frame, _A_COMPUTER, name_band):
+                kind = "computer"
+            elif detect.region_mean(frame, name_band) > EMPTY_FLOOR:
+                kind = "player"
+            rx0, rx1 = _LOBBY_RACE_X
+            race_band = (rx0, y0, rx1, y1)
+            race: str | None = None
+            is_self = False
+            if kind != "open" and kind != "empty":
+                if self._row_has(frame, _A_RACE_HUMAN, race_band):
+                    race = "human"
+                    is_self = True              # the bot's editable Human dropdown
+                elif self._row_has(frame, _A_RACE_RANDOM, race_band):
+                    race = "random"
+            if is_self:
+                self_row = i
+            slots.append({"row": i + 1, "kind": kind, "race": race,
+                          "is_self": is_self})
+        # Fallback: no human row found -> nearest row to the dropdown anchor.
+        if self_row < 0:
+            anchor = found.get(_A_SELF)
+            if anchor is not None and anchor["score"] >= detect.THRESHOLD:
+                ay = anchor["ny"]
+                self_row = min(range(_LOBBY_ROWS),
+                               key=lambda i: abs(_LOBBY_ROW_Y[i] - ay))
+                slots[self_row]["is_self"] = True
         # map name needs OCR/template -> None until the map region read lands.
         return {"slots": slots, "map": None}
+
+    def _row_has(self, frame: str, anchor: str,
+                 band: tuple[float, float, float, float]) -> bool:
+        """True if `anchor`'s template matches inside the NORMALIZED `band` at/above
+        the lobby match floor. Missing template -> False (anchor not loaded yet)."""
+        tmpl = self._anchors.get(anchor)
+        if tmpl is None:
+            return False
+        return detect.match_in_region(frame, tmpl, band, canon=CANON) >= _LOBBY_MATCH
 
     def decide(self, state: GameState) -> list[Decision]:
         """The twin -> recommended actions (the situation->decision layer). Pure;
