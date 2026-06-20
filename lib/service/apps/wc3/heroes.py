@@ -160,6 +160,19 @@ class AbilitySpec(TypedDict):
 # so consolidating drops a redundant 2nd threshold rather than changing policy.
 # targeted=True (an aim click follows); target (0.461,0.406) lands on the hero after
 # F1+F1 centres the camera. hotkey=None (it was activated by clicking the cell).
+# LIVE CALIBRATION (frog, joined a real host game, this session): the learn menu
+# (select hero F1, press `o`) shows the skills with hotkeys + tooltips. Read with a
+# TALLER tip region than the in-game default — SF_TIP_REGION="330 150 640 345" (the
+# learn tooltip's NAME/hotkey sit higher than the command-tooltip box). At LEVEL 1
+# frog exposes 4 skills, all TARGETED on a unit:
+#   Q "Blade of Tides"     — boost a friendly unit's damage (learn cell 1,1)
+#   W "Antibius Growth"    — +all-stats, STACKS infinitely  == this stack_buff entry
+#   E "Guardian Angel"     — heal + armor + AOE slow/damage  (learn cell 3,1)
+#   R "Magical Knot"       — paralyze + DPS an enemy          (learn cell 4,1)
+# T (the user's other spam target) is NOT available at level 1 — a higher-level/
+# ultimate skill; calibrate its cell once a leveled frog has it learned.
+# VERIFIED end to end: learning W placed its spell button at MAIN-card cell (2,3)
+# (== this spec's cell) and `cast frog stack_buff` fired it (ability_used slot 2,3).
 ABILITIES: dict[tuple[str, str], AbilitySpec] = {
     ("clawed", "stack_buff"): {
         "hero": "clawed",

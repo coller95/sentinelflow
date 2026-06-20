@@ -215,7 +215,10 @@ def cmd_discover_card(args: list[str]) -> None:
       sf discover-card <name>
     Saves /tmp/<name>-cardtip-<col><row>.png per cell and prints a manifest line
     `col,row -> file` each. Reuses the hover+grid tooltip machinery (no VLM call —
-    the read is done off-process at calibration time). Tooltip region defaults to the
+    the read is done off-process at calibration time). For the HERO-ABILITIES LEARN
+    menu (select hero, press `o`) the skill tooltips render TALLER than the in-game
+    command box — sweep with SF_TIP_REGION="330 150 640 345" to catch the name+hotkey
+    (the default region clips them). Tooltip region defaults to the
     in-game command-tooltip box (native "398 260 640 342"); SF_TIP_REGION overrides;
     HOVER_SETTLE tunes the dwell (default 0.9s)."""
     region = os.environ.get("SF_TIP_REGION", "398 260 640 342").split()
