@@ -91,6 +91,44 @@ The daemon also holds a **Controller** (`core/controller.py`) — the brain: a
 play/recon spawns, up/down lifecycle). `daemon.py` is the thin HTTP/UI shell that
 delegates to it.
 
+## Design principles (HOW we build — apply to ALL new work)
+
+Three rules, each learned the hard way; they OVERRIDE convenience:
+
+1. **Perceive/derive, don't hardcode.** Targets come from live DETECTION (anchors),
+   the FIXED grid (`heroes.card_cell`), or TOOLTIP-DISCOVERY — never a hand-measured
+   page→coord table. IDENTITY (which ability / which lobby row / which cell) is READ
+   (tooltip text, blue-dominance, brightness), not inferred from position. An
+   unavoidable constant (the fixed 640×480 UI) is env-overridable + tagged
+   `MEASURED-LIVE` / `NEEDS-LIVE-VERIFY`. Vision/tooltip reads happen at CALIBRATION
+   time and are BAKED as derived data — NOT a runtime VLM (`claude -p` at runtime is
+   policy-blocked + fragile; the perceive seam stays a calibration tool).
+2. **Intention as DATA, not control flow.** Orchestration Plans, the in-game ROUTINE
+   (a rule list), and which rules are on/off (a policy ruleset + `SF_ROUTINE_ENABLE`/
+   `SF_ROUTINE_DISABLE`) are DATA the engine executes. Toggling/reordering/tuning is a
+   DATA edit, NEVER code surgery + test churn. A rule is DEFINED once (a registry) and
+   enabled/disabled by policy — never deleted to disable it.
+3. **Digital twin everywhere.** Every decision surface reads structured state into a
+   typed MODEL (`core/engine/model.GameState`: lobby slots, the 12-cell command card,
+   minimap, hp/mana, `gold`/`stop_idle`); decisions act on the MODEL, never on raw
+   pixels or a page→coord table. A NEW surface gets a TWIN — perceived structure +
+   the per-element ACT coord — not blind clicks. UNKNOWN is first-class (`None`):
+   never fake certainty a cheap frame can't give.
+
+**The in-game ROUTINE** (the play brain) layers ABOVE behaviour (walks one flow) +
+actor (reactive each cycle): a prioritized RULE ENGINE over the twin
+(`core/engine/routine.py` app-agnostic + `apps/wc3/routine.py` the WC3 rules).
+`Rule{when(twin,memory), kind: flow|react, once_key}`; `select_rule` picks the FIRST
+fireable each cycle; `run_routine` dispatches (kind `flow` → run a sub-behaviour to
+completion + mark `once_key`; kind `react` → one `policy.decide(twin,hero)`+enact).
+The ruleset is POLICY-AS-DATA (a `name→builder` registry + `DEFAULT_RULESET` +
+`apply_toggles`/`compile_ruleset` + the env toggles). WC3 opening (live-proven):
+share-to-ALL-allies → pick hero → react(retreat/cast) [→ send_gold (dormant: needs a
+gold digit-OCR reader), go_lane (default-OFF: needs live lane calibration)]. Run:
+`sf ctl <name> behaviour routine <hero> [lane]`. Hero abilities are DERIVED (an
+`AbilitySpec` carries only the card `cell`; activate/cooldown/ready come from the
+grid + the generic `cell.ready`; cell/hotkey/targeted are read via `discover-card`).
+
 ## Layout
 
 Two exposed entrypoints at the repo root — `sfd` (the control DAEMON / system front
