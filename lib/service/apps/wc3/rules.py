@@ -33,9 +33,11 @@ LOBBY_ANCHOR: str = "lobby"
 PHASE_RULES: list[tuple[str, list[str]]] = [
     ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first
     ("in_game",    ["hud_menubar"]),     # Quests/Menu/Allies/Chat strip — map-independent
-    ("lobby",      ["btn_start_game"]),  # host lobby (has Start)
-    ("lobby",      [LOBBY_ANCHOR]),      # joiner lobby (no Start) — inert until template lands
-    ("map_select", ["title_create_settings"]),
+    ("lobby",      ["btn_start_game"]),  # host lobby (has Start) — Start only shows on the real lobby
+    ("map_select", ["title_create_settings"]),  # Create-Game-Settings — its unique title; checked
+                                                 # BEFORE the loose lobby header, which weak-matches
+                                                 # this screen (~0.75) and would else mis-read it lobby
+    ("lobby",      [LOBBY_ANCHOR]),      # joiner lobby (no Start) — loose "Forces of Light" header
     ("lan",        ["title_lan"]),
     ("main_menu",  ["btn_single_player"]),
 ]

@@ -28,6 +28,7 @@ if _SVC not in sys.path:
 
 from apps.wc3 import coupler as wc3_coupler  # noqa: E402
 from apps.wc3 import heroes  # noqa: E402
+from apps.wc3 import rules as wc3_rules  # noqa: E402
 from apps.wc3.coupler import EMPTY_FLOOR, READY_FLOOR, WC3Coupler  # noqa: E402
 from core.engine import detect  # noqa: E402
 
@@ -174,6 +175,47 @@ class TestPhaseBranch(unittest.TestCase):
         self.assertEqual(st["card"], [])
         self.assertIsNone(st["lobby"])
         self.assertFalse(st["selection"]["present"])
+
+
+class TestPhaseRulesOrdering(unittest.TestCase):
+    """derive_phase is pure over the ORDERED PHASE_RULES (apps/wc3/rules.py): the
+    FIRST rule whose anchors are all present wins, so order encodes specificity.
+
+    The Create-Game-Settings screen's "Forces of Light" header crop (LOBBY_ANCHOR)
+    weak-matches above THRESHOLD (~0.75), but title_create_settings matches that
+    screen strongly — so the map_select rule MUST be ordered before the loose
+    lobby-header rule, or the settings screen false-reads as `lobby` (P5: host
+    GoalPlanner thinks it reached the lobby and never clicks Create Game)."""
+
+    def _found(self, *names: str) -> dict[str, object]:
+        return {n: {"score": 0.99, "nx": 0.5, "ny": 0.5, "nw": 0.05, "nh": 0.05}
+                for n in names}
+
+    def test_create_settings_with_weak_lobby_header_is_map_select(self) -> None:
+        # both anchors present on the Create-Game-Settings screen -> map_select wins.
+        found = self._found("title_create_settings", wc3_rules.LOBBY_ANCHOR)
+        phase, _ = detect.derive_phase(found, wc3_rules.PHASE_RULES)  # type: ignore[arg-type]
+        self.assertEqual(phase, "map_select")
+
+    def test_host_lobby_start_plus_header_still_lobby(self) -> None:
+        # the real host lobby (Start button + header) is NOT regressed -> lobby.
+        found = self._found("btn_start_game", wc3_rules.LOBBY_ANCHOR)
+        phase, _ = detect.derive_phase(found, wc3_rules.PHASE_RULES)  # type: ignore[arg-type]
+        self.assertEqual(phase, "lobby")
+
+    def test_joiner_lobby_header_only_still_lobby(self) -> None:
+        # the joiner lobby (header only, no Start, no settings title) -> lobby.
+        found = self._found(wc3_rules.LOBBY_ANCHOR)
+        phase, _ = detect.derive_phase(found, wc3_rules.PHASE_RULES)  # type: ignore[arg-type]
+        self.assertEqual(phase, "lobby")
+
+    def test_map_select_before_loose_lobby_in_order(self) -> None:
+        # structural guard: map_select rule precedes the loose lobby-header rule.
+        order = [phase for phase, _need in wc3_rules.PHASE_RULES]
+        loose_lobby = next(i for i, (p, need) in enumerate(wc3_rules.PHASE_RULES)
+                           if p == "lobby" and need == [wc3_rules.LOBBY_ANCHOR])
+        map_sel = order.index("map_select")
+        self.assertLess(map_sel, loose_lobby)
 
 
 class TestColorRatio(unittest.TestCase):
