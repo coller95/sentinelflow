@@ -62,7 +62,7 @@ if [ -n "$NETNS" ] && [ "${SF_IN_NETNS:-0}" != 1 ]; then
   echo ">> re-exec into ns-$NETNS (own network namespace)"
   exec sudo ip netns exec "ns-$NETNS" runuser -u "$(id -un)" -- \
     env SF_IN_NETNS=1 HOME="$HOME" PATH="$PATH" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
-        MODE="$MODE" RES="$RES" SF_NAME="$SF_NAME" SF_APP="${SF_APP:-wc3}" PREFIX="$PREFIX" DRM_NODE="$DRM_NODE" \
+        MODE="$MODE" RES="$RES" SF_NAME="$SF_NAME" SF_APP="${SF_APP:-wc3}" SF_AUTOPLAY="${SF_AUTOPLAY:-}" PREFIX="$PREFIX" DRM_NODE="$DRM_NODE" \
         WINE="$WINE" WINEDLLOVERRIDES="$WINEDLLOVERRIDES" \
         "$LIB/launch.sh"
 fi
@@ -171,6 +171,15 @@ EOF
     for _ in $(seq 1 40); do [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] && break; sleep 0.25; done
     [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] \
       || { echo "!! control service failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.svc.log" >&2; exit 1; }
+    # Autopilot: SF_AUTOPLAY=<plan> self-drives the instance on boot — no daemon
+    # or human trigger. The plan (apps/wc3/plans.py) is phase-gated, so it waits
+    # on the game itself (e.g. "game" = drive->join->share->pick->learn->cast).
+    # Backgrounded; logs to $SF_NAME.play.log. Empty (default) = off.
+    if [ -n "${SF_AUTOPLAY:-}" ]; then
+      echo ">> [gpu] autoplay: run.py $SF_AUTOPLAY $SF_NAME"
+      "$VENV" "$LIBROOT/service/apps/wc3/run.py" "$SF_AUTOPLAY" "$SF_NAME" \
+        >"$STATE_DIR/$SF_NAME.play.log" 2>&1 &
+    fi
   else
     echo ">> [gpu] warn: no venv ($VENV) — skipping control service (sf data-plane needs it)" >&2
   fi

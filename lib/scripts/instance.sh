@@ -34,7 +34,7 @@ up() {
   echo ">> launching $name (mode=$MODE)"
   # Detached supervisor: nohup survives this shell; --netns re-execs into ns-<name>
   # (passwordless ip). Children are cleaned by launch.sh's trap on teardown.
-  PREFIX="$prefix" SF_NAME="$name" MODE="$MODE" \
+  PREFIX="$prefix" SF_NAME="$name" MODE="$MODE" SF_AUTOPLAY="${SF_AUTOPLAY:-}" \
     nohup "$LIB/launch.sh" --netns >"$STATE_DIR/$name.launch.log" 2>&1 &
   disown
   echo ">> $name up — log: $STATE_DIR/$name.launch.log"
