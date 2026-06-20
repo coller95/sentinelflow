@@ -112,29 +112,22 @@ class TestCommonRules(unittest.TestCase):
         twin = _twin(present=True, is_hero=None)
         self.assertEqual(_pick(twin, self.rules, {}), "share")
 
-    def test_stop_idle_reaches_go_lane(self) -> None:
-        # With react EXCLUDED (no hero-present gating it... actually react needs a
-        # hero), gate go_lane: hero up + shared so react is the blocker; to reach
-        # go_lane we must DROP react. We build a rule list without react to prove
-        # the go_lane predicate fires on stop_idle (priority + gating reachability).
-        no_react = [r for r in self.rules if r.name != "react"]
+    def test_go_lane_disabled(self) -> None:
+        # go_lane is DISABLED (it attack-moved the frog out of base on unverified lane
+        # coords). No rule named go_lane, and stop_idle True no longer drives anything.
+        self.assertNotIn("go_lane", [r.name for r in self.rules])
         mem: RoutineMemory = {SHARED: True, PICKED: True}
-        idle = _twin(present=True, is_hero=True, stop_idle=True)
-        self.assertEqual(_pick(idle, no_react, mem), "go_lane")
-        # not idle -> go_lane is NOT reachable (nothing fires once pick/share spent).
-        busy = _twin(present=True, is_hero=True, stop_idle=False)
-        self.assertIsNone(_pick(busy, no_react, mem))
+        idle = _twin(present=True, is_hero=True, stop_idle=True)   # idle, no threat
+        self.assertIsNone(_pick(idle, self.rules, mem))            # nothing fires
 
-    def test_react_priority_threat_preempts_idle_yields(self) -> None:
-        # The corrected priority: react sits ABOVE go_lane, but only FIRES on a real
-        # act. With a THREAT, react pre-empts go_lane (survival first). When IDLE (no
-        # threat) react YIELDS, so go_lane (Stop button lit) becomes reachable — this
-        # is the fix: an always-on react would make go_lane dead by priority.
+    def test_react_fires_on_threat_yields_when_idle(self) -> None:
+        # react fires on a real act (a THREAT -> retreat); when idle (no threat, no
+        # ready cast, gold None) it YIELDS and nothing else is eligible -> None.
         mem: RoutineMemory = {SHARED: True, PICKED: True}
-        idle_threatened = _twin(present=True, is_hero=True, stop_idle=True, threat=True)
-        self.assertEqual(_pick(idle_threatened, self.rules, mem), "react")
-        idle_safe = _twin(present=True, is_hero=True, stop_idle=True)   # no threat
-        self.assertEqual(_pick(idle_safe, self.rules, mem), "go_lane")
+        threatened = _twin(present=True, is_hero=True, threat=True)
+        self.assertEqual(_pick(threatened, self.rules, mem), "react")
+        idle_safe = _twin(present=True, is_hero=True)             # no threat
+        self.assertIsNone(_pick(idle_safe, self.rules, mem))
 
     def test_gold_none_never_sends(self) -> None:
         # gold None (the dormant send_gold rule): send_gold must NEVER be selected.
@@ -188,9 +181,9 @@ class TestRoutineConfigAndResolve(unittest.TestCase):
         # the pick rule carries the resolved hero as its flow goal.
         pick = next(r for r in rules if r.name == "pick")
         self.assertEqual(pick.flow, ("pick_hero", "frog"))
-        # the go_lane rule carries the resolved lane.
-        go = next(r for r in rules if r.name == "go_lane")
-        self.assertEqual(go.flow, ("go_lane", "2"))
+        # cfg carries the lane (for go_lane when re-enabled) even though no rule uses
+        # it now (go_lane is disabled).
+        self.assertEqual(cfg.lane, "2")
 
     def test_routine_rules_unknown_hero_raises(self) -> None:
         with self.assertRaises(ValueError):

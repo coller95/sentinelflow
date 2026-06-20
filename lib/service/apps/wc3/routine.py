@@ -11,16 +11,15 @@ per-node knobs (which hero, the gold reserve, the lane).
 
 PRIORITY = list order (core.engine.routine.select_rule walks it; first fireable
 wins). The order here is deliberate:
-  1. pick      — no hero yet -> get one (idempotent: a spawned hero stops it).
-  2. share     — hero up, not yet shared -> share units (once).
+  1. share     — FIRST every game: share units to allies (once, no hero needed).
+  2. pick      — no hero yet -> pick one (once, gated on the PICKED key).
   3. react     — fires ONLY when policy.decide (for this hero) has a real act this
-                 cycle (a retreat or a ready cast). Sits ABOVE send_gold/go_lane so a
-                 threat/cast pre-empts the chores — but yields to them when idle (so
-                 go_lane/send_gold are actually reachable, not dead by priority).
+                 cycle (a retreat or a ready cast); yields when idle.
   4. send_gold — gold over the reserve -> send it to the host. DORMANT today (gold
-                 stays None until the OCR reader lands; the predicate never fires
-                 on None) — documented below.
-  5. go_lane   — the Stop button is lit (hero idle) -> push a lane to soak XP.
+                 stays None until the OCR reader lands; never fires on None).
+  ( go_lane    — DISABLED: it attack-moved the hero out of base on UNVERIFIED lane
+                 coords. The make_go_lane flow + cfg.lane remain; re-add the RULE
+                 once the lane target is live-calibrated. )
 
 Pure predicates over (GameState, RoutineMemory) so the rule list is testable with
 hand-built twin literals (no device). This module is app data + closures only;
@@ -109,24 +108,22 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
        Does NOT wait for a hero: Share-Units is a PERSISTENT alliance toggle, so
        setting it at game start also shares the hero picked next (and all future
        units). Fires on the first in_game frame.
-    2. pick (once "picked"): fires when NO hero is present in the twin. Idempotent —
-       once the hero spawns (_has_hero True) the predicate is False, so even without
-       the once_key it would stop; the once_key makes it cheap + explicit.
+    2. pick (once "picked"): pick a hero once, gated on the PICKED once_key (NOT a
+       selection check — a starting unit's selection at game start false-positived
+       the old `not _has_hero` and blocked pick; live bug). Retries until pick_hero
+       succeeds, then the once_key stops it.
     3. react (kind "react", NO once_key): fires ONLY when policy.decide(twin, hero)
        returns a real act (cast/retreat/select_hero) this cycle — so it pre-empts the
-       chores on a threat/cast but yields when idle (send_gold/go_lane reachable).
-       Delegates ONE policy cycle via enact_react. NOTE: ability SPAM relies on
-       per-hero AbilitySpecs in heroes.ABILITIES, which TODAY holds only clawed/frog
-       stack_buff — so react covers retreat for every hero but only casts for
-       frog/clawed; other heroes spam nothing until their abilities are captured.
+       chore on a threat/cast but yields when idle. Delegates ONE policy cycle via
+       enact_react. NOTE: ability SPAM relies on per-hero AbilitySpecs in
+       heroes.ABILITIES, which TODAY holds only clawed/frog stack_buff — so react
+       covers retreat for every hero but only casts for frog/clawed.
     4. send_gold (flow, NO once_key): twin.gold is not None AND gold > reserve.
-       DORMANT today — twin.gold stays None until the digit-OCR gold reader lands,
-       and the predicate never fires on None, so this rule cannot select yet. It
-       ACTIVATES automatically once the gold reader fills twin.gold.
-    5. go_lane (flow, NO once_key): twin.stop_idle is True (the Stop button is lit ->
-       the hero is idle) -> push the configured lane to soak XP. NEEDS-LIVE-VERIFY
-       shares the coupler's Stop-cell calibration caveat (stop_idle stays None until
-       confirmed, and None is falsy -> this rule stays dormant until then)."""
+       DORMANT today — twin.gold stays None until the digit-OCR gold reader lands.
+
+    go_lane is DISABLED for now (it attack-moved the hero out of base on unverified
+    lane coords + fired every idle frame). Re-add the rule once the lane is
+    calibrated; cfg.lane + the make_go_lane flow remain."""
     hero = cfg.hero
 
     def when_pick(twin: GameState, m: RoutineMemory) -> bool:
@@ -162,11 +159,10 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
         gold = twin["gold"]
         return gold is not None and gold > cfg.gold_reserve
 
-    def when_go_lane(twin: GameState, _m: RoutineMemory) -> bool:
-        # Stop button lit -> hero idle -> push a lane to soak XP. stop_idle is None
-        # until the Stop-cell calibration lands (None is falsy -> dormant until then).
-        return twin["tag"] == "in_game" and twin["stop_idle"] is True
-
+    # go_lane is DISABLED for now (user): on stop_idle it attack-moved the frog OUT
+    # of base to the lane — but LANE_MINIMAP/LANE_TARGET are unverified, so it went to
+    # a WRONG spot, and it fired every idle frame. Re-add once the lane is calibrated
+    # (the make_go_lane flow + cfg.lane stay; only the routine RULE is omitted).
     return [
         Rule(name="share", kind="flow", when=when_share,
              flow=("share", ""), once_key=SHARED),
@@ -175,8 +171,6 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
         Rule(name="react", kind="react", when=when_react),
         Rule(name="send_gold", kind="flow", when=when_send_gold,
              flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}")),
-        Rule(name="go_lane", kind="flow", when=when_go_lane,
-             flow=("go_lane", cfg.lane)),
     ]
 
 
