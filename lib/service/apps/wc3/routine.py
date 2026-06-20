@@ -129,10 +129,14 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
        confirmed, and None is falsy -> this rule stays dormant until then)."""
     hero = cfg.hero
 
-    def when_pick(twin: GameState, _m: RoutineMemory) -> bool:
-        # No hero present -> pick one. A spawned (auto-selected) hero makes
-        # _has_hero True, so this stops firing (idempotent even without once_key).
-        return twin["tag"] == "in_game" and not _has_hero(twin)
+    def when_pick(twin: GameState, m: RoutineMemory) -> bool:
+        # Pick a hero once, in_game. Gate on the PICKED once_key (set when the
+        # pick_hero flow succeeds), NOT on a live selection: at game start a starting
+        # unit/building is selected (present=True, is_hero=False), and the old
+        # `not _has_hero` (which counts ANY selection) FALSE-POSITIVED -> pick never
+        # fired (live bug). Retries each frame until pick_hero succeeds, then the
+        # once_key stops it.
+        return twin["tag"] == "in_game" and not m.get(PICKED)
 
     def when_share(twin: GameState, m: RoutineMemory) -> bool:
         # FIRST every game: share units, BEFORE the hero is picked. Share-Units is a

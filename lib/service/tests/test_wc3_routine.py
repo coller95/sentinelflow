@@ -31,6 +31,7 @@ if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
 from apps.wc3.routine import (  # noqa: E402
+    PICKED,
     SHARED,
     config_for,
     make_common_rules,
@@ -95,14 +96,14 @@ class TestCommonRules(unittest.TestCase):
         # hero up + shared + a THREAT (enemy near base -> policy.decide=retreat) ->
         # pick False, share spent, react has a real act -> react is chosen.
         twin = _twin(present=True, is_hero=True, threat=True)
-        mem: RoutineMemory = {SHARED: True}
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
         self.assertEqual(_pick(twin, self.rules, mem), "react")
 
     def test_hero_present_shared_idle_no_react(self) -> None:
         # hero up + shared but IDLE (no threat, no ready ability) -> react YIELDS
         # (policy.decide has no act) -> with nothing else eligible, None fires.
         twin = _twin(present=True, is_hero=True)        # no threat, gold None, stop None
-        mem: RoutineMemory = {SHARED: True}
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
         self.assertIsNone(_pick(twin, self.rules, mem))
 
     def test_present_via_spawned_hero_only(self) -> None:
@@ -117,7 +118,7 @@ class TestCommonRules(unittest.TestCase):
         # go_lane we must DROP react. We build a rule list without react to prove
         # the go_lane predicate fires on stop_idle (priority + gating reachability).
         no_react = [r for r in self.rules if r.name != "react"]
-        mem: RoutineMemory = {SHARED: True}
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
         idle = _twin(present=True, is_hero=True, stop_idle=True)
         self.assertEqual(_pick(idle, no_react, mem), "go_lane")
         # not idle -> go_lane is NOT reachable (nothing fires once pick/share spent).
@@ -129,7 +130,7 @@ class TestCommonRules(unittest.TestCase):
         # act. With a THREAT, react pre-empts go_lane (survival first). When IDLE (no
         # threat) react YIELDS, so go_lane (Stop button lit) becomes reachable — this
         # is the fix: an always-on react would make go_lane dead by priority.
-        mem: RoutineMemory = {SHARED: True}
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
         idle_threatened = _twin(present=True, is_hero=True, stop_idle=True, threat=True)
         self.assertEqual(_pick(idle_threatened, self.rules, mem), "react")
         idle_safe = _twin(present=True, is_hero=True, stop_idle=True)   # no threat
@@ -140,7 +141,7 @@ class TestCommonRules(unittest.TestCase):
         # Drop react so send_gold would be the next eligible IF its predicate fired;
         # it still must not, because gold is None.
         no_react = [r for r in self.rules if r.name != "react"]
-        mem: RoutineMemory = {SHARED: True}
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
         twin = _twin(present=True, is_hero=True, gold=None, stop_idle=False)
         self.assertIsNone(_pick(twin, no_react, mem))
 
@@ -149,7 +150,7 @@ class TestCommonRules(unittest.TestCase):
         # (proving the rule activates once the OCR reader fills twin.gold). react
         # dropped so send_gold is the top eligible.
         no_react = [r for r in self.rules if r.name != "react"]
-        mem: RoutineMemory = {SHARED: True}
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
         over = _twin(present=True, is_hero=True,
                      gold=self.cfg.gold_reserve + 100, stop_idle=False)
         self.assertEqual(_pick(over, no_react, mem), "send_gold")
