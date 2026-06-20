@@ -23,12 +23,15 @@ first fireable wins). The default order:
   1. share     — FIRST every game: share units to allies (once, no hero needed).
   2. pick      — no hero yet -> pick one (once; STOPPED by the PICKED key OR a hero
                  already on the field, twin.hero_present — which when_pick latches).
-  3. upskill   — hero present -> spend skill points on a LONG fallback cooldown
-                 (cfg.upskill_cooldown, 120s); pressing a maxed/locked skill is a
-                 harmless WC3 no-op. twin.skill_point is ADVISORY ONLY (never a skip
-                 gate): live-verified the point read is UNRELIABLE at 640x480 (the ~4px
-                 badge), so trusting a False to skip would permanently stop learning.
-                 make_upskill front-loads the 2nd skill ("w") then follows the stated
+  3. upskill   — hero present AND a skill point waiting (twin.skill_point True) ->
+                 spend it; the engine's cooldown (cfg.upskill_cooldown, 120s) paces
+                 re-fires. twin.skill_point is the GATE (NOT advisory): it reads the
+                 GOLD point-count BADGE on the learn button via region_color_ratio (a
+                 saturated-colour read that separates point-from-no-point where the old
+                 learn-cell BRIGHTNESS probe — a PERMANENT red cross — could not). No
+                 point -> False -> the panel does NOT open (no spurious learn-o); the
+                 floor is NEEDS-LIVE-VERIFY/env-tunable (SF_SKILL_POINT_FLOOR). The
+                 upskill flow front-loads the 2nd skill ("w") then follows the stated
                  order; pressing a maxed/locked skill is a harmless WC3 no-op (so no
                  rank tracking). Runs AFTER pick, BEFORE react so the ability is trained
                  before react tries to cast it.
@@ -91,14 +94,14 @@ class RoutineConfig:
                         fat stockpile empties in one pass; default 20 (= up to +2000
                         queued, capped to what you hold).
       gold_cooldown   — seconds between send_gold drains. Keeps gold ~0 without F11 spam.
-      upskill_cooldown— the FALLBACK upskill window (NOT a blind every-N-seconds spam).
-                        upskill now fires on the PERCEIVED skill-point twin signal
-                        (when_upskill): a confident point -> fire, a confident NO point
-                        -> SKIP (no page-open). This cooldown ONLY paces the two firing
-                        cases through the engine cooldown gate, AND is the safety
-                        fallback when the point read is UNKNOWN (None) — so a
-                        miscalibrated detector can never permanently stop learning. Long
-                        (120s) on purpose: it is no longer the open-the-page interval.
+      upskill_cooldown— the upskill re-fire pacing window (NOT a blind every-N-seconds
+                        spam). upskill fires on the PERCEIVED skill-point twin GATE
+                        (when_upskill): a point (twin.skill_point True) -> fire, NO point
+                        (False) OR unknown (None) -> SKIP (no page-open). This cooldown
+                        ONLY paces re-fires while a point keeps reading True (e.g. the
+                        detector lags a frame after a spend) through the engine cooldown
+                        gate. Long (120s) on purpose: with the gate it is rarely the
+                        limiter (a spent point clears the badge -> False -> stops first).
       lane            — the lane id (1-4) go_lane pushes when the hero is idle.
     """
     hero: str
@@ -175,15 +178,13 @@ def _env_set(name: str) -> frozenset[str]:
 
 
 def _has_hero(twin: GameState) -> bool:
-    """A hero is OWNED, read ONLY from the perceived twin.hero_present (the PERSISTENT
-    left-edge hero-list ICON — camera/selection-independent). True == a real owned
-    hero exists; False/None (no icon, or an UNKNOWN read off in_game) == treat as no
-    hero. We do NOT consult `selection` here: selection.present/is_hero FALSE-POSITIVES
-    on a starting unit/building at game start (a unit is auto-selected with present=True
-    even before any hero exists), which made react/upskill/send_gold fire on a random
-    slot with no hero. hero_present reads the OWNED-hero icon specifically, so it never
-    lights for a non-hero unit — the reliable gate (P9)."""
-    return twin["hero_present"] is True
+    """A hero is present: the selection reads is_hero True, OR something is present
+    (the pick flow auto-selects the spawned hero, so `present` flips True). The
+    perceived hero_present icon is NOT used here: it proved unreliable live (the empty
+    left edge shows TERRAIN, so a brightness floor false-positives) — kept as a dormant
+    twin field pending a better signal."""
+    sel = twin["selection"]
+    return sel["is_hero"] is True or sel["present"]
 
 
 def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
@@ -215,17 +216,20 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
        PICKED needs the hero SELECTED so it vanishes once the hero moves/deselects →
        hero_present is the reliable, camera/selection-independent stop (P9). Retries
        until pick_hero succeeds or a hero is detected, then the once_key stops it.
-    3. upskill (flow, NO once_key — twin-GATED + fallback COOLDOWN): once a hero is
-       present AND a skill point is (likely) available, spend it (the `upskill` flow
-       front-loads the 2nd skill "w" then presses the hero's learn-key order; pressing
-       a maxed/locked skill is a harmless WC3 no-op, so no rank tracking). The gate
-       reads the PERCEIVED twin.skill_point three-way: confident True -> fire; confident
-       False -> SKIP (no page-open — this is what kills the old blind 25s spam that
-       stranded the hero in the learn page with nothing to learn); UNKNOWN None -> fire
-       on the LONG fallback window only (cfg.upskill_cooldown, 120s) so a miscalibrated
-       detector can NEVER permanently stop learning. The two fire cases still pass
-       through the engine's cooldown gate, so each fires at most once per fallback
-       window. Ordered AFTER pick and BEFORE react so the ability is LEARNED before
+    3. upskill (flow, NO once_key — twin-GATED + pacing COOLDOWN): once a hero is
+       present AND a skill point is waiting, spend it (the `upskill` flow front-loads
+       the 2nd skill "w" then presses the hero's learn-key order; pressing a maxed/locked
+       skill is a harmless WC3 no-op, so no rank tracking). The GATE reads the PERCEIVED
+       twin.skill_point (the GOLD point-count BADGE via region_color_ratio — a saturated-
+       colour read that beats the old learn-cell BRIGHTNESS probe on a PERMANENT red
+       cross): True -> fire; False (no point) OR None (off in_game / ambiguous) -> SKIP,
+       no page-open — this is what kills the spurious learn-o that opened every cooldown
+       with nothing to spend. The fire case still passes through the engine's cooldown
+       gate (cfg.upskill_cooldown, 120s), so it re-fires at most once per window while a
+       point keeps reading True. The floor is NEEDS-LIVE-VERIFY/env-tunable
+       (SF_SKILL_POINT_FLOOR, verified at hero level 3); a wrong floor that reads False
+       just means no-learn-until-tuned (the user's priority is NO spurious learn-o), NOT
+       a crash. Ordered AFTER pick and BEFORE react so the ability is LEARNED before
        react tries to cast it — an untrained ability never reads ready.
     4. send_gold (flow, NO once_key — COOLDOWN-fired): drain gold to the host each
        cooldown window with NO gold-read gate (gold stays None forever; the WC3 trade
@@ -245,54 +249,62 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
     hero = cfg.hero
 
     def when_pick(twin: GameState, m: RoutineMemory) -> bool:
-        # Pick a hero once, in_game. STOP when EITHER:
-        #   * the PICKED once_key is set (a pick_hero flow succeeded), OR
-        #   * the twin already reads a hero on the field (hero_present True).
-        #
-        # Why BOTH (P9, live 2026-06-20): gating on PICKED ALONE re-picked forever
-        # when a hero was already owned but memory started fresh (PICKED=False). The
-        # pick_hero flow only sets PICKED when its POST-click SPAWN-NAME anchor
-        # ('hero_clawed') is seen — and that anchor shows ONLY while the hero is
-        # SELECTED with its name panel visible. Once the hero deselects / walks off /
-        # the camera moves, the anchor is gone, the flow can't confirm, PICKED is
-        # never set, and pick re-fires every cycle (re-clicking the barracks). So we
-        # ALSO stop on the PERSISTENT, camera/selection-independent hero_present icon:
-        # a hero already on the field means there is nothing to pick. We additionally
-        # LATCH it — set the PICKED once_key when hero_present reads True — so the stop
-        # is durable across cycles even if the icon read momentarily flickers.
-        #
-        # hero_present (NOT selection) is the ONLY presence signal here: selection
-        # FALSE-POSITIVES on a starting unit at game start (that exact bug is WHY pick
-        # used to gate on PICKED), whereas hero_present reads the OWNED-hero icon.
+        # Pick a hero once, in_game. STOP when EITHER the PICKED once_key is set OR a
+        # hero is already OWNED (twin.hero_present True — the HP+mana bar-pair signal,
+        # now reliable + terrain-proof). The bar-pair read is False before any pick
+        # (no hero -> no bars -> terrain) and True after (bars appear), so it never
+        # false-stops pick at game start, and it DOES stop a re-pick when a hero
+        # already exists with FRESH memory (PICKED=False) — e.g. after an `sf reload`
+        # mid-game, or a hero picked outside this routine. The old re-pick loop came
+        # from pick_hero's spawn-name anchor (which sets PICKED) being gone once the
+        # hero deselects/moves; hero_present is camera/selection-independent. We LATCH
+        # PICKED when hero_present reads True so the stop is durable even if the green
+        # HP bar shifts colour in combat (the bar-pair then reads False).
         if twin["tag"] != "in_game":
             return False
         if m.get(PICKED):
             return False
         if twin["hero_present"] is True:
-            m[PICKED] = True          # latch: durable stop even if the icon flickers
+            m[PICKED] = True          # latch: durable stop (combat shifts the HP bar)
             return False
         return True
 
     def when_share(twin: GameState, m: RoutineMemory) -> bool:
-        # FIRST every game: share units, BEFORE the hero is picked. Share-Units is a
-        # persistent alliance toggle, so it also covers the hero (picked next) + all
-        # future units. No hero requirement — fires on the first in_game frame.
-        return twin["tag"] == "in_game" and not m.get(SHARED)
+        # FIRST every game: share units BEFORE the hero is picked (Share-Units is a
+        # persistent alliance toggle, so sharing once also covers the hero picked next
+        # + all future units). At a FRESH start there is no hero yet on the first
+        # in_game frame, so share fires normally.
+        #
+        # But if a hero is ALREADY owned (twin.hero_present True) we are RESUMING an
+        # in-progress game (e.g. after an sf reload with fresh memory) — units were
+        # already shared, so SKIP + latch SHARED (no needless F11 round-trip mid-game).
+        # Same reliable bar-pair signal that gates pick.
+        if twin["tag"] != "in_game":
+            return False
+        if m.get(SHARED):
+            return False
+        if twin["hero_present"] is True:
+            m[SHARED] = True          # mid-game resume: already shared -> latch + skip
+            return False
+        return True
 
     def when_upskill(twin: GameState, _m: RoutineMemory) -> bool:
-        # Fire upskill when in_game with a hero — the engine's LONG fallback cooldown
-        # (cfg.upskill_cooldown, 120s) paces it, so the learn page opens at most once
-        # per window (NOT the old blind 25s spam that stranded the hero), and pressing
-        # a locked/maxed skill is a harmless WC3 no-op.
-        #
-        # twin.skill_point is ADVISORY ONLY, NOT a skip gate. LIVE-VERIFIED 2026-06-20:
-        # skill-point detection is UNRELIABLE at 640x480 — the learn (+) button is a
-        # PERMANENT red cross (brightness can't separate states), and the only real
-        # signal is the ~4px point-count BADGE in the corner, too small to read
-        # robustly. The detector reads False even WITH a point, so trusting it to SKIP
-        # would PERMANENTLY stop the hero learning. Hence we never skip on it; it stays
-        # a perceived twin field for a future higher-res/better-signal detector.
-        return twin["tag"] == "in_game" and _has_hero(twin)
+        # Fire upskill ONLY when in_game with a hero AND a skill point is waiting
+        # (twin.skill_point True). twin.skill_point is now the GATE, NOT advisory: it
+        # reads the GOLD point-count BADGE on the learn ("+") button via
+        # region_color_ratio (gold G~150 vs the permanent red cross G~8 — a structured
+        # SATURATED-COLOUR read, terrain/permanence-proof, unlike the old learn-cell
+        # BRIGHTNESS probe that could not separate point-from-no-point). So no point ->
+        # skill_point ~0.0 -> False -> upskill does NOT open the learn panel (this kills
+        # the spurious learn-o the user saw firing every cooldown with nothing to spend);
+        # a point -> True -> fire (the engine's cooldown_secs paces re-fires; once the
+        # point is spent the badge clears -> False -> stops). The floor is
+        # NEEDS-LIVE-VERIFY / env-tunable (SF_SKILL_POINT_FLOOR), verified at hero level
+        # 3; a wrong floor that reads False just means no-learn-until-tuned (the user's
+        # priority is NO spurious learn-o), NOT a crash. None (off in_game / ambiguous)
+        # is falsy here -> does not fire.
+        return (twin["tag"] == "in_game" and _has_hero(twin)
+                and twin["skill_point"] is True)
 
     def when_react(twin: GameState, _m: RoutineMemory) -> bool:
         # React fires ONLY when policy.decide (for THIS hero) has a real act this

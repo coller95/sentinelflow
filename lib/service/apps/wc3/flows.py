@@ -267,15 +267,16 @@ def make_upskill(hero: str) -> tuple[ScriptPlanner, str]:
     steps = [Step(select_hero, via="key", force_key="F1", settle=0.4),
              Step(open_skills, force_key=heroes.OPEN_SKILLS_KEY, settle=0.4)]
     steps += [Step(learn_key, force_key=k, settle=0.2) for k in keys]
-    # ALWAYS close with Esc — UNCONDITIONALLY the LAST step, never gated on a key being
-    # learnable. A maxed/locked skill press is a harmless WC3 no-op and the Esc still
-    # fires after, so a completed pass NEVER leaves the learn page open (the hero is
-    # never stranded). A partial/failed run is also safe: a silently-failed open_skills
-    # makes the trailing skill-key presses harmless no-ops and the final Esc a harmless
-    # no-op on the plain HUD — so no panel is left open either way. The real cure for
-    # the stranded-hero symptom is the routine's when_upskill gate (don't OPEN without
-    # a point), not this close step, which was already sound.
-    steps.append(Step(close_menu, force_key="Escape", settle=0.3))
+    # ALWAYS RESET THE PANEL — close with TWO Escs, unconditionally the LAST steps,
+    # never gated on a key being learnable. The "learn skills" mode (the red-+ at card
+    # cell 4,2) is a NESTED sub-panel: a SINGLE Esc was observed live (2026-06-20) to
+    # NOT reliably return to the plain HUD — the hero got STRANDED in the learn panel.
+    # Two Escs back out of the learn sub-panel AND any residual mode/selection; a
+    # redundant Esc on the plain in-game HUD is a harmless no-op (Esc is NOT the game
+    # menu — that is F10). Each Esc gets its own settle so the close actually registers.
+    # So EVERY upskill pass ends on the plain HUD whether or not a point was spent.
+    steps.append(Step(close_menu, force_key="Escape", settle=0.4))
+    steps.append(Step(close_menu, force_key="Escape", settle=0.4))
     return (ScriptPlanner(steps, goal_tag=None), "")
 
 

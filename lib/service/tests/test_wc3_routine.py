@@ -13,7 +13,11 @@ gating produce the right behaviour:
                                        selection — which false-positives on a unit).
   * hero present + not shared       -> share.
   * hero present + shared           -> react (pick spent by hero_present, share by mem).
-  * upskill / send_gold             -> COOLDOWN-fired (no once_key, no gold-read gate):
+  * upskill                         -> GATED on twin.skill_point: fires only when a
+                                       point waits (True), SKIPS on no-point (False) /
+                                       unknown (None); the engine cooldown then paces
+                                       re-fires while it keeps reading True.
+  * send_gold                       -> COOLDOWN-fired (no once_key, no gold-read gate):
                                        fire -> suppressed within the window -> re-fire
                                        past it (driven by an injected fake clock).
 
@@ -110,10 +114,16 @@ class TestCommonRules(unittest.TestCase):
         twin = _twin(present=False, is_hero=None)
         self.assertEqual(_pick(twin, self.rules, {SHARED: True}), "pick")
 
-    def test_hero_present_not_shared_still_shares(self) -> None:
-        # hero up but not yet shared -> share (it never required a hero).
+    def test_share_skips_on_hero_present_resume(self) -> None:
+        # RESUME (a hero already OWNED, hero_present True) -> share SKIPS + latches
+        # SHARED (units were already shared; no needless mid-game F11). pick also skips
+        # (same signal) -> nothing fires. At a FRESH start (no hero) share fires first
+        # instead — see test_share_first_before_pick.
         twin = _twin(present=True, is_hero=True, hero_present=True)
-        self.assertEqual(_pick(twin, self.rules, {}), "share")
+        lean = [r for r in self.rules if r.name in ("share", "pick")]
+        mem: RoutineMemory = {}
+        self.assertIsNone(_pick(twin, lean, mem))   # share + pick both skip (hero owned)
+        self.assertTrue(mem.get(SHARED))            # ...and share latched
 
     def test_hero_present_shared_upskilled_reacts_on_threat(self) -> None:
         # hero up + shared + upskill & send_gold cooling down + a THREAT (enemy near
@@ -134,33 +144,24 @@ class TestCommonRules(unittest.TestCase):
                               _cd("upskill"): 0.0, _cd("send_gold"): 0.0}
         self.assertIsNone(_pick(twin, self.rules, mem))
 
-    def test_hero_present_icon_stops_pick(self) -> None:
-        # P9: a hero already on the field (twin.hero_present True) STOPS pick even with
-        # FRESH memory (PICKED False) — the bug where pick re-fired forever because the
-        # spawn-name anchor (which sets PICKED) is gone once the hero deselects/moves.
-        # We gate on the persistent owned-hero icon, NOT selection. share is spent so
-        # pick is the rule under test; nothing else fires -> None (pick skipped).
+    def test_pick_stops_on_hero_present_and_latches(self) -> None:
+        # a hero already OWNED (twin.hero_present True — the reliable HP+mana bar-pair)
+        # STOPS pick even with FRESH memory (PICKED unset) — e.g. after an sf reload
+        # mid-game. And it LATCHES PICKED so the stop is durable if the green HP bar
+        # later shifts colour in combat (bar-pair reads False). share spent so pick is
+        # the rule under test.
         twin = _twin(present=True, is_hero=True, hero_present=True)
-        lean = [r for r in self.rules if r.name not in ("react", "upskill", "send_gold")]
-        # SHARED set, PICKED NOT set: pick must still skip on hero_present alone.
-        self.assertIsNone(_pick(twin, lean, {SHARED: True}))
-
-    def test_hero_present_icon_latches_picked(self) -> None:
-        # when_pick LATCHES the PICKED once_key when hero_present reads True, so the
-        # stop is durable across cycles even if the icon read later flickers to False.
-        twin = _twin(present=True, is_hero=True, hero_present=True)
-        mem: RoutineMemory = {SHARED: True}
-        # lean to share+pick so the latch is observed without upskill/react firing next.
         lean = [r for r in self.rules if r.name in ("share", "pick")]
-        self.assertIsNone(_pick(twin, lean, mem))   # pick skipped (hero present)
-        self.assertTrue(mem.get(PICKED))            # ...and latched into memory
+        mem: RoutineMemory = {SHARED: True}
+        self.assertIsNone(_pick(twin, lean, mem))   # pick skipped (hero owned)
+        self.assertTrue(mem.get(PICKED))            # ...and latched
 
-    def test_pick_fires_when_no_hero_present_and_not_picked(self) -> None:
-        # the converse: hero_present NOT True (None/False) AND PICKED unset -> pick
-        # FIRES. selection present (a starting unit) must NOT count as a hero here —
-        # that exact false-positive is why we gate on hero_present, not selection.
-        twin = _twin(present=True, is_hero=True, hero_present=None)  # selection up, no hero icon
-        self.assertEqual(_pick(twin, self.rules, {SHARED: True}), "pick")
+    def test_pick_fires_when_no_hero_present(self) -> None:
+        # before any pick there is no hero -> no bars -> hero_present False/None (and
+        # PICKED unset) -> pick FIRES. The bar-pair never false-stops pick at start.
+        for hp in (False, None):
+            twin = _twin(present=True, is_hero=True, hero_present=hp)
+            self.assertEqual(_pick(twin, self.rules, {SHARED: True}), "pick")
 
     def test_go_lane_defined_but_default_off(self) -> None:
         # go_lane is DEFINED in the registry but DEFAULT-OFF in the policy (unverified
@@ -182,22 +183,23 @@ class TestCommonRules(unittest.TestCase):
         self.assertEqual([r.name for r in self.rules],
                          ["share", "pick", "upskill", "send_gold", "react"])
 
-    def test_upskill_fires_on_cooldown(self) -> None:
-        # upskill is COOLDOWN-fired (no once_key): selected on the FIRST in_game+hero
-        # cycle (no stamp -> eligible), SUPPRESSED within cfg.upskill_cooldown, fires
-        # AGAIN once the clock advances past the window. Drop send_gold (the other
-        # cooldown chore, lower priority) so a suppressed upskill leaves NOTHING — proving
-        # the suppression, not a fall-through.
+    def test_upskill_gated_on_skill_point_then_cooldown_paces(self) -> None:
+        # upskill is GATED on twin.skill_point: with a point waiting (True) it is
+        # selected on the FIRST in_game+hero cycle (no stamp -> eligible), SUPPRESSED
+        # within cfg.upskill_cooldown (the engine cooldown paces re-fires while a point
+        # keeps reading True), fires AGAIN once the clock advances past the window. Drop
+        # send_gold (the other cooldown chore, lower priority) so a suppressed upskill
+        # leaves NOTHING — proving the suppression, not a fall-through.
         rules = [r for r in self.rules if r.name not in ("react", "send_gold")]
-        twin = _twin(present=True, is_hero=True, hero_present=True)   # idle, no threat
+        twin = _twin(present=True, is_hero=True, hero_present=True, skill_point=True)
         mem: RoutineMemory = {SHARED: True, PICKED: True}
-        # first cycle (no cooldown stamp) -> upskill fires.
+        # first cycle (no cooldown stamp) -> upskill fires (a point waits).
         self.assertEqual(_pick(twin, rules, mem, now=0.0), "upskill")
         # simulate a successful fire stamping the window at t=0.
         mem[_cd("upskill")] = 0.0
         # within the window -> suppressed -> nothing eligible.
         self.assertIsNone(_pick(twin, rules, mem, now=self.cfg.upskill_cooldown - 1))
-        # past the window -> fires again (the next level-up's point gets spent).
+        # past the window (point still reading True) -> fires again.
         self.assertEqual(_pick(twin, rules, mem, now=self.cfg.upskill_cooldown + 1),
                          "upskill")
         # the upskill rule trains the configured hero (frog) via the upskill flow,
@@ -208,46 +210,38 @@ class TestCommonRules(unittest.TestCase):
         self.assertEqual(up.cooldown_secs, self.cfg.upskill_cooldown)
 
     def test_upskill_fires_when_skill_point_true(self) -> None:
-        # a CONFIDENT point waiting (twin.skill_point True) -> upskill fires (even with
-        # no cooldown stamp, the first window is eligible). Drop the other cooldown
-        # chore (send_gold) + react so upskill is unambiguously the chosen rule.
+        # a point waiting (twin.skill_point True) -> upskill fires (even with no cooldown
+        # stamp, the first window is eligible). Drop the other cooldown chore (send_gold)
+        # + react so upskill is unambiguously the chosen rule.
         rules = [r for r in self.rules if r.name not in ("react", "send_gold")]
         twin = _twin(present=True, is_hero=True, hero_present=True, skill_point=True)
         mem: RoutineMemory = {SHARED: True, PICKED: True}
         self.assertEqual(_pick(twin, rules, mem, now=0.0), "upskill")
 
-    def test_upskill_skill_point_is_advisory_not_a_skip_gate(self) -> None:
-        # twin.skill_point is ADVISORY ONLY — it does NOT skip upskill. LIVE-VERIFIED
-        # 2026-06-20: skill-point detection is unreliable at 640x480 (permanent red
-        # learn button; ~4px point badge), reading False even WITH a point — so a False
-        # must NEVER suppress learning. upskill fires on the 120s fallback cooldown
-        # regardless of skill_point (the cooldown caps page-opens; no 25s spam).
+    def test_upskill_skips_when_no_skill_point(self) -> None:
+        # twin.skill_point is now the GATE (the GOLD point-count BADGE read), NOT
+        # advisory. NO point (False) -> upskill SKIPS (no learn-page open) — this kills
+        # the spurious learn-o the user saw firing every cooldown with nothing to spend.
+        # Drop send_gold + react so a fired upskill would be unambiguous; nothing fires.
         rules = [r for r in self.rules if r.name not in ("react", "send_gold")]
         twin = _twin(present=True, is_hero=True, hero_present=True, skill_point=False)
         mem: RoutineMemory = {SHARED: True, PICKED: True}
-        self.assertEqual(_pick(twin, rules, mem, now=0.0), "upskill")  # False does NOT skip
+        self.assertIsNone(_pick(twin, rules, mem, now=0.0))   # False -> no fire
 
-    def test_upskill_unknown_skill_point_fires_on_fallback(self) -> None:
-        # an UNKNOWN read (twin.skill_point None) -> the SAFETY fallback: upskill fires,
-        # but only on the LONG fallback cooldown (cfg.upskill_cooldown, 120s). So a
-        # miscalibrated/ambiguous detector can NEVER permanently stop learning. Fires on
-        # the first (unstamped) cycle, suppressed within the window, fires again past it.
+    def test_upskill_skips_when_skill_point_unknown(self) -> None:
+        # an UNKNOWN read (twin.skill_point None — off in_game / ambiguous) is falsy at
+        # the gate -> upskill SKIPS (no page-open). A wrong/ambiguous read errs toward
+        # NO learn-o (the user's stated priority), never a spurious panel.
         rules = [r for r in self.rules if r.name not in ("react", "send_gold")]
         twin = _twin(present=True, is_hero=True, hero_present=True, skill_point=None)
         mem: RoutineMemory = {SHARED: True, PICKED: True}
-        self.assertEqual(_pick(twin, rules, mem, now=0.0), "upskill")
-        mem[_cd("upskill")] = 0.0                       # a successful fire stamps t=0
-        self.assertIsNone(_pick(twin, rules, mem, now=self.cfg.upskill_cooldown - 1))
-        self.assertEqual(_pick(twin, rules, mem, now=self.cfg.upskill_cooldown + 1),
-                         "upskill")
+        self.assertIsNone(_pick(twin, rules, mem, now=0.0))   # None -> no fire
 
     def test_upskill_needs_a_hero(self) -> None:
-        # no hero present -> upskill does NOT fire even if pick/share are spent and the
-        # cooldown is elapsed (the upskill flow selects + trains a hero, so one must
-        # exist first — the predicate gates on _has_hero = twin.hero_present). A
-        # STARTING UNIT being selected (present=True) but NO hero icon (hero_present
-        # None) must NOT count — the selection false-positive that _has_hero now ignores.
-        no_hero = _twin(present=True, is_hero=True, hero_present=None)
+        # no hero present -> upskill does NOT fire even with a point waiting and the
+        # cooldown elapsed (the upskill flow selects + trains a hero, so one must exist
+        # first — the predicate gates on _has_hero too).
+        no_hero = _twin(present=False, is_hero=None, skill_point=True)
         self.assertIsNone(_pick(no_hero, self.rules, {SHARED: True, PICKED: True}))
 
     def test_env_enable_adds_go_lane(self) -> None:

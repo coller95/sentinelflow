@@ -159,7 +159,7 @@ class TestUpskill(unittest.TestCase):
         # stated order, close. The "w" is prepended (its point is spent first each pass
         # until stack_buff maxes; pressing a maxed skill is a harmless WC3 no-op).
         self.assertEqual(keys,
-                         ["F1", "o", "w", "t", "e", "w", "q", "r", "Escape"])
+                         ["F1", "o", "w", "t", "e", "w", "q", "r", "Escape", "Escape"])
         # the press order STARTS with the 2nd-skill hotkey, then the stated order.
         self.assertEqual(keys[2], heroes.SECOND_SKILL_KEY)
         self.assertEqual(keys[3:8], heroes.skill_order("frog"))
@@ -173,7 +173,7 @@ class TestUpskill(unittest.TestCase):
             keys = [s.force_key for s in planner.steps]
             self.assertEqual(
                 keys,
-                ["F1", heroes.OPEN_SKILLS_KEY, heroes.SECOND_SKILL_KEY, *order, "Escape"],
+                ["F1", heroes.OPEN_SKILLS_KEY, heroes.SECOND_SKILL_KEY, *order, "Escape", "Escape"],
                 f"upskill sequence wrong for {hero}")
 
     def test_upskill_frog_aliases_clawed(self) -> None:
@@ -265,7 +265,7 @@ class TestMakePlanner(unittest.TestCase):
         assert isinstance(p, ScriptPlanner)
         self.assertIs(guard, flows.guard_in_game)
         self.assertEqual([s.force_key for s in p.steps],
-                         ["F1", "o", "w", "t", "e", "w", "q", "r", "Escape"])
+                         ["F1", "o", "w", "t", "e", "w", "q", "r", "Escape", "Escape"])
 
     def test_go_lane_and_lane_route_to_go_lane_planner(self) -> None:
         for name in ("go_lane", "lane"):

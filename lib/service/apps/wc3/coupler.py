@@ -119,41 +119,33 @@ def _learn_cell_env() -> tuple[int, int]:
 
 
 _LEARN_CELL: tuple[int, int] = _learn_cell_env()
-# NEEDS-LIVE-VERIFY (PROVISIONAL GUESS — the operator captured only the NO-point
-# state of cell (4,2); a WITH-point/glowing frame is NOT yet in hand). The (+) glow
-# lights the cell brighter than its idle state, so a brightness BAND classifies:
-#   brightness > _LEARN_GLOW_HI -> True  (clearly lit -> a point is waiting)
-#   brightness < _LEARN_GLOW_LO -> False (clearly dim -> no point)
-#   in between                  -> None  (AMBIGUOUS -> honest UNKNOWN, not a guess)
-# A hi/lo band (not one threshold) keeps UNKNOWN first-class so neither false-mode
-# (spam every cycle / never learn) is permanent — the gate carries a fallback. The
-# calibration reference: the existing lit-cell floors READY_FLOOR=40 / STOP_LIT_FLOOR=60
-# (a clearly-lit cell reads 60-87). The band brackets that; TUNE both against ONE
-# captured glowing frame. Set _LEARN_GLOW_LO == _LEARN_GLOW_HI for a single threshold.
-_LEARN_GLOW_HI: float = float(os.environ.get("SF_LEARN_GLOW_HI", "70.0"))
-_LEARN_GLOW_LO: float = float(os.environ.get("SF_LEARN_GLOW_LO", "50.0"))
+# skill_point probe — the GOLD point-count BADGE on the learn ("+") button. When a
+# point waits, a small GOLD "N" tag sits in the button's bottom-right corner; with
+# NO point that corner is the PERMANENT RED cross arm (no gold). The cross has G~8,
+# gold has G~150, so detect.region_color_ratio for gold cleanly separates them — the
+# SAME structured-colour trick that made hero_present reliable, where a brightness
+# read FAILED (the cross is always lit, so brightness can't tell point from no-point;
+# that was the unreliable old probe). LIVE-MEASURED 2026-06-20: no-point gold frac
+# ~0.0. NEEDS-LIVE-VERIFY: the with-point floor wants ONE captured level-up frame
+# (the gold tag) to confirm the separation; _SKILL_POINT_FLOOR is conservative until
+# then, and env-overridable (SF_SKILL_POINT_FLOOR) for a no-code re-tune.
+_LEARN_BADGE: tuple[float, float, float, float] = (
+    614 / 640, 421 / 480, 625 / 640, 431 / 480)               # learn-button corner
+_LEARN_GOLD_BGR: tuple[int, int, int] = (0, 150, 200)         # gold tag (B,G,R)
+_SKILL_POINT_TOL: int = int(os.environ.get("SF_SKILL_POINT_TOL", "60"))
+_SKILL_POINT_FLOOR: float = float(os.environ.get("SF_SKILL_POINT_FLOOR", "0.10"))
 
 
-def _skill_point(card: list[Slot]) -> bool | None:
-    """A hero skill point is unspent/available, from the 12-cell card read: the
-    learn ("+") cell (heroes.LEARN_BUTTON == _LEARN_CELL) GLOWS bright gold when a
-    point is waiting. Derived off the SAME card brightness _read_in_game samples —
-    no new capture. Returns the honest BAND classification (NEEDS-LIVE-VERIFY):
-      brightness > _LEARN_GLOW_HI -> True   (clearly lit)
-      brightness < _LEARN_GLOW_LO -> False  (clearly dim)
-      else / absent cell          -> None   (AMBIGUOUS or unread -> honest UNKNOWN).
-    The ambiguous-band None feeds the routine gate's safety fallback (so an
-    uncalibrated floor never permanently spams OR starves the learn flow)."""
-    col, row = _LEARN_CELL
-    slot = next((s for s in card if s["col"] == col and s["row"] == row), None)
-    if slot is None:
-        return None
-    b = slot["brightness"]
-    if b > _LEARN_GLOW_HI:
-        return True
-    if b < _LEARN_GLOW_LO:
-        return False
-    return None
+def _skill_point(frame: str) -> bool | None:
+    """A hero skill point is unspent/available — from the GOLD point-count BADGE in
+    the learn ("+") button's corner (see the const block above). The matched-gold
+    FRACTION (detect.region_color_ratio) over _SKILL_POINT_FLOOR -> a point waits
+    (True), else False — the structured-colour read that separates the gold tag from
+    the permanent red cross where brightness could not. (UNKNOWN/None is supplied by
+    the caller off in_game; in-game this is a confident True/False.)"""
+    frac = detect.region_color_ratio(frame, _LEARN_BADGE, _LEARN_GOLD_BGR,
+                                     tol=_SKILL_POINT_TOL)
+    return frac > _SKILL_POINT_FLOOR
 
 # ---- lobby sub-model geometry (CAPTURED LIVE @ 640x480) ----------------------
 # The game-lobby player list is a fixed grid; these NORMALIZED rows + column bands
@@ -308,37 +300,38 @@ _HERO_PORTRAIT = _coord_env("SF_HERO_PORTRAIT", (0.284, 0.900))
 # owned-hero presence probe.
 _HERO_ICON = _coord_env("SF_HERO_ICON", (0.017, 0.069))
 
-# hero_present probe (MEASURED-LIVE coord above / NEEDS-LIVE-VERIFY floor): the mean
-# brightness of a small box around the left-edge hero icon, read with the SAME
-# region-mean machinery the command-card cells use. A real owned-hero portrait is a
-# LARGE, high-contrast image -> the box reads BRIGHT; an empty left edge (no hero) is
-# dark HUD. So brightness > _HERO_ICON_FLOOR -> True (a hero is owned), else False.
-# Half-extents reuse the card-cell box size (a comparable icon footprint); the floor
-# starts at the empty-card floor (EMPTY_FLOOR=25 — clearly above bare HUD, below a
-# lit portrait) and is env-overridable for a live re-tune. NEEDS-LIVE-VERIFY: the
-# exact floor wants one captured owned-hero frame vs a no-hero frame to confirm the
-# separation; until then EMPTY_FLOOR is the honest conservative default.
-_HERO_ICON_HALF_W: float = float(os.environ.get("SF_HERO_ICON_HALF_W",
-                                                str(heroes.CELL_HALF_W)))
-_HERO_ICON_HALF_H: float = float(os.environ.get("SF_HERO_ICON_HALF_H",
-                                                str(heroes.CELL_HALF_H)))
-_HERO_ICON_FLOOR: float = float(os.environ.get("SF_HERO_ICON_FLOOR",
-                                               str(EMPTY_FLOOR)))
+# hero_present probe — the HP(green)+mana(blue) BAR PAIR under the left-edge hero
+# icon (MEASURED-LIVE @640x480, env-overridable). Each OWNED hero shows a thin
+# PURE-GREEN HP bar directly above a PURE-BLUE mana bar at a fixed HUD spot. The
+# terrain behind an EMPTY left edge is MUDDY (no saturated channel — grass reads
+# ~(18,43,4)) so it matches NEITHER pure-colour bar. We read each bar row's
+# matched-colour FRACTION (detect.region_color_ratio) and require BOTH over their
+# floors. This is terrain-PROOF + fast (two thin rows) and beats the old brightness
+# probe (terrain false-positived True) and selection.is_hero (a starting unit
+# false-positives). LIVE-MEASURED 2026-06-20: a hero reads green~0.5 / blue~0.86;
+# empty terrain ~0 / ~0. NOTE: the green HP bar shifts colour as HP drops, so this
+# signal gates the ONE-TIME pick latch (read at spawn/full HP), NEVER a per-cycle
+# combat rule.
+_HP_BAR: tuple[float, float, float, float] = _region_env(
+    "SF_HP_BAR", (6 / 640, 52 / 480, 28 / 640, 56 / 480))      # green HP bar row
+_MANA_BAR: tuple[float, float, float, float] = _region_env(
+    "SF_MANA_BAR", (6 / 640, 56 / 480, 28 / 640, 59 / 480))    # blue mana bar row
+_HP_GREEN_BGR: tuple[int, int, int] = (0, 150, 0)              # pure green (B,G,R)
+_MANA_BLUE_BGR: tuple[int, int, int] = (200, 30, 30)          # pure blue (B,G,R)
+_HERO_BAR_TOL: int = int(os.environ.get("SF_HERO_BAR_TOL", "70"))
+_HERO_BAR_GREEN_FLOOR: float = float(os.environ.get("SF_HERO_BAR_GREEN_FLOOR", "0.25"))
+_HERO_BAR_BLUE_FLOOR: float = float(os.environ.get("SF_HERO_BAR_BLUE_FLOOR", "0.4"))
 
 
 def _hero_present(frame: str) -> bool | None:
-    """Whether we OWN a hero, from the PERSISTENT left-edge hero-list ICON (camera-
-    and selection-independent — unlike selection.is_hero, which false-positives on a
-    starting unit/building at game start). Read the mean brightness of a small box
-    around _HERO_ICON with the SAME detect.region_mean the card cells use: a real
-    owned-hero portrait is bright (> _HERO_ICON_FLOOR -> True); a dark/empty left edge
-    -> False. (UNKNOWN/None is supplied by the caller off in_game — region_mean here
-    always yields a brightness on a readable frame, so in-game this is a confident
-    True/False; the honest None lives in read_state's off-in_game branches.)"""
-    cx, cy = _HERO_ICON
-    box = (cx - _HERO_ICON_HALF_W, cy - _HERO_ICON_HALF_H,
-           cx + _HERO_ICON_HALF_W, cy + _HERO_ICON_HALF_H)
-    return detect.region_mean(frame, box) > _HERO_ICON_FLOOR
+    """Whether we OWN a hero — from the HP(green)+mana(blue) BAR PAIR under the
+    left-edge hero icon (camera/selection-independent + terrain-proof; see the const
+    block above). Both bars' matched-colour fractions over their floors -> True, else
+    False. (UNKNOWN/None is supplied by the caller off in_game; in-game this is a
+    confident True/False.)"""
+    green = detect.region_color_ratio(frame, _HP_BAR, _HP_GREEN_BGR, tol=_HERO_BAR_TOL)
+    blue = detect.region_color_ratio(frame, _MANA_BAR, _MANA_BLUE_BGR, tol=_HERO_BAR_TOL)
+    return green > _HERO_BAR_GREEN_FLOOR and blue > _HERO_BAR_BLUE_FLOOR
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -471,7 +464,7 @@ class WC3Coupler:
             return {"tag": tag, "selection": selection, "card": card,
                     "lobby": None, "minimap": self._read_minimap(frame),
                     "gold": None, "stop_idle": _stop_idle(card),
-                    "skill_point": _skill_point(card),
+                    "skill_point": _skill_point(frame),
                     "hero_present": _hero_present(frame)}
         if tag == "lobby" or self._on_lobby(found):
             # lobby SCREEN: host `lobby` tag (btn_start_game) OR the lobby anchor

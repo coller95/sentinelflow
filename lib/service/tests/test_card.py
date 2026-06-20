@@ -219,11 +219,14 @@ class TestStopIdle(unittest.TestCase):
 
 
 class TestSkillPoint(unittest.TestCase):
-    """(e) read_state derives skill_point from the learn ("+") cell (4,2) GLOW.
-    A fully-bright card -> the learn cell reads above the hi floor -> skill_point
-    True; a dark card -> below the lo floor -> False; off in_game -> None. The
-    glow band (_LEARN_GLOW_HI/_LO) is NEEDS-LIVE-VERIFY, but the DERIVATION wiring
-    + the honest hi/lo/AMBIGUOUS->None classification is what this locks."""
+    """(e) read_state derives skill_point from the GOLD point-count BADGE in the learn
+    ("+") button's corner (_LEARN_BADGE), via detect.region_color_ratio matching the
+    gold tag (_LEARN_GOLD_BGR) — a SATURATED-COLOUR read (gold G~150 vs the PERMANENT
+    red cross G~8) that the old learn-cell BRIGHTNESS probe could not do. A frame with
+    a gold badge painted in that corner -> a point waits -> skill_point True; a non-gold
+    (red/terrain) corner -> no gold -> False; off in_game -> None. Mirrors how
+    TestHeroPresent paints the green/blue bars. The floor (_SKILL_POINT_FLOOR) is
+    NEEDS-LIVE-VERIFY/env-tunable; this locks the DERIVATION wiring."""
 
     def setUp(self) -> None:
         self.cpl = WC3Coupler()
@@ -240,37 +243,37 @@ class TestSkillPoint(unittest.TestCase):
     def tearDown(self) -> None:
         detect.find_anchors = self._orig
 
-    def _frame(self, value: int) -> str:
-        frame = np.full((H, W, 3), value, dtype=np.uint8)
+    def _frame(self, *, point: bool) -> str:
+        # Muddy terrain background (no saturated channel); paint a GOLD badge in the
+        # learn-button corner (_LEARN_BADGE) only when a point waits. With no point the
+        # corner stays the PERMANENT RED cross arm (no gold) — distinct channels.
+        from apps.wc3 import coupler as _c
+        frame = np.full((H, W, 3), (20, 40, 10), dtype=np.uint8)  # BGR grassy terrain
+        x0, y0, x1, y1 = _c._LEARN_BADGE  # type: ignore[attr-defined]
+        px0, py0 = int(x0 * W), int(y0 * H)
+        px1, py1 = int(x1 * W), int(y1 * H)
+        if point:
+            frame[py0:py1, px0:px1] = _c._LEARN_GOLD_BGR  # type: ignore[attr-defined]
+        else:
+            frame[py0:py1, px0:px1] = (20, 8, 160)        # red cross arm (B,G,R)
         fd, path = tempfile.mkstemp(suffix=".png")
         os.close(fd)
         cv2.imwrite(path, frame)
         self.addCleanup(os.remove, path)
         return path
 
-    def test_bright_learn_cell_has_point(self) -> None:
-        st = self.cpl.read_state(self._frame(255), SCREEN)   # learn cell glowing
+    def test_gold_badge_has_point(self) -> None:
+        st = self.cpl.read_state(self._frame(point=True), SCREEN)   # gold badge lit
         self.assertIs(st["skill_point"], True)
 
-    def test_dark_learn_cell_no_point(self) -> None:
-        st = self.cpl.read_state(self._frame(0), SCREEN)     # learn cell inert
+    def test_red_cross_no_point(self) -> None:
+        st = self.cpl.read_state(self._frame(point=False), SCREEN)  # red cross, no gold
         self.assertIs(st["skill_point"], False)
 
     def test_off_in_game_skill_point_none(self) -> None:
         self._in_game = False
-        st = self.cpl.read_state(self._frame(255), SCREEN)
+        st = self.cpl.read_state(self._frame(point=True), SCREEN)
         self.assertIsNone(st["skill_point"])
-
-    def test_helper_ambiguous_band_is_none(self) -> None:
-        # A brightness landing BETWEEN _LEARN_GLOW_LO and _LEARN_GLOW_HI is honest
-        # UNKNOWN (None), not a forced bool — this feeds the gate's safety fallback.
-        from apps.wc3 import coupler as _c
-        mid = (_c._LEARN_GLOW_LO + _c._LEARN_GLOW_HI) / 2.0  # type: ignore[attr-defined]
-        col, row = _c._LEARN_CELL  # type: ignore[attr-defined]
-        card: list[Slot] = [{"col": col, "row": row, "nx": 0.0, "ny": 0.0,
-                             "brightness": mid, "occupied": True, "ready": True,
-                             "hotkey": None, "tooltip": None, "identity": None}]
-        self.assertIsNone(_c._skill_point(card))  # type: ignore[attr-defined]
 
 
 class TestHeroPresent(unittest.TestCase):
@@ -297,30 +300,37 @@ class TestHeroPresent(unittest.TestCase):
     def tearDown(self) -> None:
         detect.find_anchors = self._orig
 
-    def _frame(self, value: int) -> str:
-        frame = np.full((H, W, 3), value, dtype=np.uint8)
+    def _frame(self, hero: bool) -> str:
+        # Muddy background (like terrain — no saturated channel, matches neither bar).
+        frame = np.full((H, W, 3), (20, 40, 10), dtype=np.uint8)  # BGR grassy
+        if hero:
+            # paint the PURE-GREEN HP bar over the PURE-BLUE mana bar at the bar coords
+            # (the same normalized rows _hero_present reads). BGR.
+            frame[int(52 / 480 * H):int(56 / 480 * H),
+                  int(6 / 640 * W):int(28 / 640 * W)] = (0, 150, 0)    # green HP
+            frame[int(56 / 480 * H):int(59 / 480 * H),
+                  int(6 / 640 * W):int(28 / 640 * W)] = (200, 30, 30)  # blue mana
         fd, path = tempfile.mkstemp(suffix=".png")
         os.close(fd)
         cv2.imwrite(path, frame)
         self.addCleanup(os.remove, path)
         return path
 
-    def test_bright_icon_has_hero(self) -> None:
-        st = self.cpl.read_state(self._frame(255), SCREEN)   # icon portrait lit
+    def test_bar_pair_has_hero(self) -> None:
+        # green HP bar + blue mana bar present -> a hero is owned.
+        st = self.cpl.read_state(self._frame(hero=True), SCREEN)
         self.assertIs(st["hero_present"], True)
 
-    def test_dark_icon_no_hero(self) -> None:
-        st = self.cpl.read_state(self._frame(0), SCREEN)     # empty left edge
+    def test_terrain_no_hero(self) -> None:
+        # muddy terrain, no saturated bars -> no hero (the false-positive the old
+        # brightness probe hit on bright terrain is gone).
+        st = self.cpl.read_state(self._frame(hero=False), SCREEN)
         self.assertIs(st["hero_present"], False)
 
     def test_off_in_game_hero_present_none(self) -> None:
         self._in_game = False
-        st = self.cpl.read_state(self._frame(255), SCREEN)
+        st = self.cpl.read_state(self._frame(hero=True), SCREEN)
         self.assertIsNone(st["hero_present"])
-
-    def test_helper_absent_cell_is_none(self) -> None:
-        from apps.wc3 import coupler as _c
-        self.assertIsNone(_c._skill_point([]))  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":
