@@ -33,6 +33,9 @@ from core.engine.model import GameState, Selection  # noqa: E402
 from core.engine.routine import (  # noqa: E402
     RoutineMemory,
     Rule,
+    RuleSpec,
+    apply_toggles,
+    compile_ruleset,
     run_routine,
     select_rule,
 )
@@ -233,6 +236,73 @@ class TestRunRoutine(unittest.TestCase):
         self.assertEqual(out.ended_reason, "max_cycles")
         self.assertEqual(out.cycles, 3)
         self.assertEqual(len(rec.reacts), 3)
+
+
+class TestApplyToggles(unittest.TestCase):
+    """apply_toggles is GENERIC: it overrides `enabled` per name (enable WINS over
+    disable/default), preserving order + membership — so an operator flips a rule
+    with NO per-rule code or test."""
+    def setUp(self) -> None:
+        self.policy: list[RuleSpec] = [
+            {"name": "a", "enabled": True},
+            {"name": "b", "enabled": True},
+            {"name": "c", "enabled": False},
+        ]
+
+    def test_no_toggles_is_identity(self) -> None:
+        self.assertEqual(apply_toggles(self.policy), self.policy)
+
+    def test_disable_turns_a_default_on_rule_off(self) -> None:
+        out = apply_toggles(self.policy, disable={"b"})
+        self.assertEqual([s["enabled"] for s in out], [True, False, False])
+
+    def test_enable_turns_a_default_off_rule_on(self) -> None:
+        out = apply_toggles(self.policy, enable={"c"})
+        self.assertEqual([s["enabled"] for s in out], [True, True, True])
+
+    def test_enable_wins_over_disable(self) -> None:
+        out = apply_toggles(self.policy, enable={"a"}, disable={"a"})
+        self.assertTrue(out[0]["enabled"])     # enable wins on the same name
+
+    def test_order_and_names_preserved(self) -> None:
+        out = apply_toggles(self.policy, enable={"c"}, disable={"a"})
+        self.assertEqual([s["name"] for s in out], ["a", "b", "c"])
+
+
+class TestCompileRuleset(unittest.TestCase):
+    """compile_ruleset is GENERIC: it builds only the ENABLED specs IN ORDER, skips a
+    disabled spec, and skips an unknown name — purely from the policy data + the
+    builder registry. Tiny fake builders return sentinel Rules."""
+    @staticmethod
+    def _builders() -> dict[str, Any]:
+        def mk(name: str) -> Rule:
+            return Rule(name, "react", _always)
+        return {n: (lambda n=n: mk(n)) for n in ("a", "b", "c")}
+
+    def test_builds_only_enabled_in_order(self) -> None:
+        policy: list[RuleSpec] = [
+            {"name": "b", "enabled": True},
+            {"name": "a", "enabled": True},
+        ]
+        rules = compile_ruleset(policy, self._builders())
+        self.assertEqual([r.name for r in rules], ["b", "a"])   # policy order, not registry
+
+    def test_skips_disabled_spec(self) -> None:
+        policy: list[RuleSpec] = [
+            {"name": "a", "enabled": True},
+            {"name": "b", "enabled": False},
+            {"name": "c", "enabled": True},
+        ]
+        rules = compile_ruleset(policy, self._builders())
+        self.assertEqual([r.name for r in rules], ["a", "c"])   # b skipped (disabled)
+
+    def test_skips_unknown_name(self) -> None:
+        policy: list[RuleSpec] = [
+            {"name": "a", "enabled": True},
+            {"name": "ghost", "enabled": True},    # not in the registry
+        ]
+        rules = compile_ruleset(policy, self._builders())
+        self.assertEqual([r.name for r in rules], ["a"])        # ghost skipped (unknown)
 
 
 if __name__ == "__main__":

@@ -29,9 +29,9 @@ trivially testable with hand-built GameState literals. core/ never imports apps/
 """
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, TypedDict
 
 from core.engine.model import GameState
 
@@ -82,6 +82,55 @@ def select_rule(twin: GameState, rules: list[Rule],
         if rule.when(twin, memory):
             return rule
     return None
+
+
+# ---- the routine POLICY: which rules run, as DATA (not hardcoded control flow) ----
+# A Rule is the IMPLEMENTATION (a predicate + an action, code). WHICH rules run, in
+# what order, on/off — that is a declarative POLICY (data), so toggling/reordering a
+# rule is a DATA edit, never surgery on the engine. This mirrors the project's
+# "intention as DATA" Plans, applied to the in-game routine.
+class RuleSpec(TypedDict):
+    """One entry in a routine policy: a rule NAME + whether it is enabled. The policy
+    is an ORDERED list of these (order = priority). The app owns a `name -> builder`
+    registry (the rule library); compile_ruleset turns policy + registry into the
+    live Rule list. Toggle a rule = flip `enabled` (or use apply_toggles) — no code."""
+    name: str
+    enabled: bool
+
+
+# A rule builder: zero-arg (the app pre-binds its config/closures) -> a built Rule.
+RuleBuilder = Callable[[], Rule]
+
+
+def apply_toggles(policy: Sequence[RuleSpec], *,
+                  enable: Collection[str] = (),
+                  disable: Collection[str] = ()) -> list[RuleSpec]:
+    """The policy with per-rule overrides applied (enable WINS over disable/default).
+    The env/CLI layer maps e.g. SF_ROUTINE_ENABLE=go_lane / SF_ROUTINE_DISABLE=react
+    into these sets, so an operator flips a rule WITHOUT touching code or the default
+    policy. Order + membership are preserved; only `enabled` changes."""
+    en, dis = frozenset(enable), frozenset(disable)
+    return [{"name": s["name"],
+             "enabled": (s["name"] in en) or (s["enabled"] and s["name"] not in dis)}
+            for s in policy]
+
+
+def compile_ruleset(policy: Sequence[RuleSpec],
+                    builders: Mapping[str, RuleBuilder]) -> list[Rule]:
+    """POLICY (data) + the builder REGISTRY (code) -> the ordered, enabled Rule list.
+    Walk the policy IN ORDER; for each ENABLED spec whose name is in the registry,
+    build its Rule. Disabled specs are skipped; an unknown name is skipped (the rule
+    library simply doesn't provide it). The ONLY thing that decides what runs is the
+    policy data — the engine, the registry, and select_rule are untouched by a
+    toggle."""
+    rules: list[Rule] = []
+    for spec in policy:
+        if not spec["enabled"]:
+            continue
+        build = builders.get(spec["name"])
+        if build is not None:
+            rules.append(build())
+    return rules
 
 
 # ---- the injected I/O ports (deviceless core) -------------------------------

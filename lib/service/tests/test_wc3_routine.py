@@ -10,8 +10,11 @@ gating produce the right behaviour:
   * NO hero present                 -> pick selected.
   * hero present + not shared       -> share.
   * hero present + shared           -> react (pick spent by `present`, share by mem).
-  * stop_idle True (react excluded) -> go_lane reachable.
   * gold None                       -> send_gold NEVER selected (the dormant rule).
+
+The rule list is POLICY-AS-DATA: make_common_rules compiles DEFAULT_RULESET +
+SF_ROUTINE_ENABLE/DISABLE (env, patched here via mock.patch.dict). go_lane is DEFINED
+but DEFAULT-OFF -> absent under the default policy, present under SF_ROUTINE_ENABLE.
 
 Driven entirely through PUBLIC APIs (make_common_rules / config_for / routine_rules
 + select_rule + GameState literals) — no module-private names (pyright --strict
@@ -24,6 +27,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from unittest import mock
 
 # package root = lib/service (so `core.*` / `apps.*` resolve).
 _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -112,13 +116,40 @@ class TestCommonRules(unittest.TestCase):
         twin = _twin(present=True, is_hero=None)
         self.assertEqual(_pick(twin, self.rules, {}), "share")
 
-    def test_go_lane_disabled(self) -> None:
-        # go_lane is DISABLED (it attack-moved the frog out of base on unverified lane
-        # coords). No rule named go_lane, and stop_idle True no longer drives anything.
+    def test_go_lane_defined_but_default_off(self) -> None:
+        # go_lane is DEFINED in the registry but DEFAULT-OFF in the policy (unverified
+        # lane coords). With the default policy it is NOT compiled into the rule list,
+        # and stop_idle True drives nothing — but it is NOT deleted (it's enableable
+        # via the policy / SF_ROUTINE_ENABLE, see test_env_enable_adds_go_lane).
         self.assertNotIn("go_lane", [r.name for r in self.rules])
         mem: RoutineMemory = {SHARED: True, PICKED: True}
         idle = _twin(present=True, is_hero=True, stop_idle=True)   # idle, no threat
-        self.assertIsNone(_pick(idle, self.rules, mem))            # nothing fires
+        self.assertIsNone(_pick(idle, self.rules, mem))            # nothing fires (off)
+
+    def test_default_rule_names_and_order(self) -> None:
+        # the DEFAULT policy compiles share, pick, react, send_gold IN ORDER (go_lane
+        # omitted, default-off).
+        self.assertEqual([r.name for r in self.rules],
+                         ["share", "pick", "react", "send_gold"])
+
+    def test_env_enable_adds_go_lane(self) -> None:
+        # SF_ROUTINE_ENABLE=go_lane (env, NO code change) flips the default-off rule
+        # ON -> it appears in the compiled list (in its policy position, last).
+        with mock.patch.dict(os.environ, {"SF_ROUTINE_ENABLE": "go_lane"}):
+            rules = make_common_rules(config_for("frog"))
+        names = [r.name for r in rules]
+        self.assertIn("go_lane", names)
+        self.assertEqual(names, ["share", "pick", "react", "send_gold", "go_lane"])
+        # and now stop_idle True actually drives go_lane.
+        go = next(r for r in rules if r.name == "go_lane")
+        self.assertEqual(go.flow, ("go_lane", "1"))
+
+    def test_env_disable_drops_react(self) -> None:
+        # SF_ROUTINE_DISABLE=react (env) drops react from the compiled list (others
+        # untouched, order preserved).
+        with mock.patch.dict(os.environ, {"SF_ROUTINE_DISABLE": "react"}):
+            rules = make_common_rules(config_for("frog"))
+        self.assertEqual([r.name for r in rules], ["share", "pick", "send_gold"])
 
     def test_react_fires_on_threat_yields_when_idle(self) -> None:
         # react fires on a real act (a THREAT -> retreat); when idle (no threat, no

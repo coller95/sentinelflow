@@ -1,25 +1,39 @@
 #!/usr/bin/env python3
-"""routine.py — the WC3 COMMON in-game routine: a prioritized rule list (app data).
+"""routine.py — the WC3 COMMON in-game routine as POLICY-AS-DATA (declarative).
 
-core.engine.routine is the app-agnostic rule engine (Rule / select_rule /
-run_routine over the GameState twin). THIS module supplies the WC3 PLAY as DATA:
-`make_common_rules(cfg)` returns the prioritized list[Rule] that drives a hero
-through a Dark-map game — pick a hero, share units, react (retreat + cast), send
-gold, push a lane when idle. Each rule's `when` is a PURE closure over the twin +
-the one-time memory (the engine just calls it); `cfg` (RoutineConfig) carries the
-per-node knobs (which hero, the gold reserve, the lane).
+core.engine.routine is the app-agnostic rule ENGINE + the POLICY LAYER (Rule /
+select_rule / run_routine over the GameState twin, plus RuleSpec / apply_toggles /
+compile_ruleset). THIS module supplies the WC3 PLAY, split cleanly into:
 
-PRIORITY = list order (core.engine.routine.select_rule walks it; first fireable
-wins). The order here is deliberate:
+  * a rule LIBRARY (the `builders` registry): each rule NAME -> a zero-arg closure
+    that builds its Rule (predicate + action, the IMPLEMENTATION, code). Every rule
+    we know how to run lives here — share, pick, react, send_gold, AND go_lane.
+  * the POLICY (`DEFAULT_RULESET`): an ORDERED list[RuleSpec] — the data that says
+    WHICH rules run, in what ORDER (= priority), and whether each is ON/OFF. This is
+    the one place a rule is toggled or reordered.
+
+`make_common_rules(cfg)` = apply the env toggles to DEFAULT_RULESET, then
+compile_ruleset(policy, builders) -> the live list[Rule]. So flipping a rule on/off
+or reordering is a DATA edit (or an env toggle), NEVER code surgery on the engine
+or a deleted rule. A rule is never DELETED to disable it — it stays DEFINED in the
+registry and DEFINED in the policy with `enabled` False (go_lane is the example).
+
+PRIORITY = list order in DEFAULT_RULESET (select_rule walks the compiled list;
+first fireable wins). The default order:
   1. share     — FIRST every game: share units to allies (once, no hero needed).
   2. pick      — no hero yet -> pick one (once, gated on the PICKED key).
   3. react     — fires ONLY when policy.decide (for this hero) has a real act this
                  cycle (a retreat or a ready cast); yields when idle.
   4. send_gold — gold over the reserve -> send it to the host. DORMANT today (gold
                  stays None until the OCR reader lands; never fires on None).
-  ( go_lane    — DISABLED: it attack-moved the hero out of base on UNVERIFIED lane
-                 coords. The make_go_lane flow + cfg.lane remain; re-add the RULE
-                 once the lane target is live-calibrated. )
+  5. go_lane   — DEFINED but DEFAULT-OFF (enabled False): on stop_idle it
+                 attack-moves the hero to cfg.lane, but LANE_MINIMAP/LANE_TARGET are
+                 UNVERIFIED (it walked the hero out of base on bad coords). Re-enable
+                 = flip DEFAULT_RULESET's go_lane to True OR `SF_ROUTINE_ENABLE=go_lane`,
+                 once the lane is live-calibrated — NO code change.
+
+TOGGLES (no code edit): `SF_ROUTINE_ENABLE=a,b` / `SF_ROUTINE_DISABLE=c d`
+(comma/space-split) map onto apply_toggles (enable WINS over disable/default).
 
 Pure predicates over (GameState, RoutineMemory) so the rule list is testable with
 hand-built twin literals (no device). This module is app data + closures only;
@@ -31,7 +45,14 @@ import os
 from dataclasses import dataclass
 
 from core.engine.model import GameState
-from core.engine.routine import RoutineMemory, Rule
+from core.engine.routine import (
+    RoutineMemory,
+    Rule,
+    RuleBuilder,
+    RuleSpec,
+    apply_toggles,
+    compile_ruleset,
+)
 
 from apps.wc3 import heroes, policy
 
@@ -91,6 +112,31 @@ SHARED = "shared"        # units have been shared (share rule spent)
 UPSKILLED = "upskilled"  # skills have been learned once (upskill rule spent)
 
 
+# ---- the DEFAULT routine POLICY (data) --------------------------------------
+# The declarative policy: WHICH rules run, in ORDER (= priority), each ON/OFF. This
+# is the ONE place to toggle/reorder a rule — a DATA edit, never code surgery. Every
+# name here MUST exist in the builders registry (make_common_rules) or it's skipped.
+#
+# go_lane is DEFINED but DEFAULT-OFF (enabled False): LANE_MINIMAP/LANE_TARGET are
+# UNVERIFIED — it attack-moved the hero out of base on bad coords. Re-enable it by
+# flipping this entry to True OR setting `SF_ROUTINE_ENABLE=go_lane`, once the lane
+# is live-calibrated — NO code change (the rule stays defined in the registry).
+DEFAULT_RULESET: list[RuleSpec] = [
+    {"name": "share", "enabled": True},
+    {"name": "pick", "enabled": True},
+    {"name": "react", "enabled": True},
+    {"name": "send_gold", "enabled": True},
+    {"name": "go_lane", "enabled": False},
+]
+
+
+def _env_set(name: str) -> frozenset[str]:
+    """Comma/space-split os.environ[name] -> a frozenset of rule names (unset/empty ->
+    empty set). Feeds SF_ROUTINE_ENABLE / SF_ROUTINE_DISABLE into apply_toggles."""
+    raw = os.environ.get(name, "")
+    return frozenset(tok for tok in raw.replace(",", " ").split() if tok)
+
+
 def _has_hero(twin: GameState) -> bool:
     """A hero is present in the twin: the selection reads is_hero True, OR (a hero
     spawned and was auto-selected so) something is present. Conservative — we treat
@@ -101,9 +147,22 @@ def _has_hero(twin: GameState) -> bool:
 
 
 def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
-    """The WC3 common routine, in PRIORITY order (list order = priority). Predicates
-    are PURE closures over (GameState, RoutineMemory); `cfg` carries the knobs.
+    """The WC3 common routine, compiled from the POLICY (data) + the rule LIBRARY.
 
+    POLICY-AS-DATA: the rule library (`builders`) holds every rule we know how to
+    run — share, pick, react, send_gold, AND go_lane — each a NAME -> a zero-arg
+    closure that builds its Rule (predicate + action). DEFAULT_RULESET is the policy:
+    an ordered list[RuleSpec] saying which run, in what order, on/off. This function
+    applies the env toggles to that policy then compiles it:
+
+        policy = apply_toggles(DEFAULT_RULESET, enable=SF_ROUTINE_ENABLE,
+                               disable=SF_ROUTINE_DISABLE)
+        return compile_ruleset(policy, builders)
+
+    So a rule is toggled/reordered by editing DEFAULT_RULESET or via the env — NEVER
+    by deleting/adding a builder or touching the engine.
+
+    The rules (priority = DEFAULT_RULESET order):
     1. share (once "shared"): the FIRST thing every game — share units to allies.
        Does NOT wait for a hero: Share-Units is a PERSISTENT alliance toggle, so
        setting it at game start also shares the hero picked next (and all future
@@ -120,10 +179,10 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
        covers retreat for every hero but only casts for frog/clawed.
     4. send_gold (flow, NO once_key): twin.gold is not None AND gold > reserve.
        DORMANT today — twin.gold stays None until the digit-OCR gold reader lands.
-
-    go_lane is DISABLED for now (it attack-moved the hero out of base on unverified
-    lane coords + fired every idle frame). Re-add the rule once the lane is
-    calibrated; cfg.lane + the make_go_lane flow remain."""
+    5. go_lane (flow, NO once_key): on stop_idle, attack-move the hero to cfg.lane.
+       DEFINED here but DEFAULT-OFF in DEFAULT_RULESET (unverified lane coords). It
+       is NOT deleted — flip the policy / SF_ROUTINE_ENABLE=go_lane to run it once
+       the lane is calibrated."""
     hero = cfg.hero
 
     def when_pick(twin: GameState, m: RoutineMemory) -> bool:
@@ -159,19 +218,34 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
         gold = twin["gold"]
         return gold is not None and gold > cfg.gold_reserve
 
-    # go_lane is DISABLED for now (user): on stop_idle it attack-moved the frog OUT
-    # of base to the lane — but LANE_MINIMAP/LANE_TARGET are unverified, so it went to
-    # a WRONG spot, and it fired every idle frame. Re-add once the lane is calibrated
-    # (the make_go_lane flow + cfg.lane stay; only the routine RULE is omitted).
-    return [
-        Rule(name="share", kind="flow", when=when_share,
-             flow=("share", ""), once_key=SHARED),
-        Rule(name="pick", kind="flow", when=when_pick,
-             flow=("pick_hero", hero), once_key=PICKED),
-        Rule(name="react", kind="react", when=when_react),
-        Rule(name="send_gold", kind="flow", when=when_send_gold,
-             flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}")),
-    ]
+    def when_go_lane(twin: GameState, _m: RoutineMemory) -> bool:
+        # On stop_idle (the hero has no orders), push it to cfg.lane. DEFAULT-OFF in
+        # the policy — LANE_MINIMAP/LANE_TARGET are unverified, so it attack-moved the
+        # hero to a WRONG spot. Re-enable via the policy / SF_ROUTINE_ENABLE once the
+        # lane is calibrated; the predicate + the go_lane flow stay DEFINED.
+        return twin["tag"] == "in_game" and twin["stop_idle"] is True
+
+    # The rule LIBRARY: every rule NAME -> a zero-arg builder closure (config-bound).
+    # compile_ruleset walks the POLICY and calls only the enabled names' builders, in
+    # policy order. go_lane is DEFINED here even though DEFAULT_RULESET has it OFF —
+    # disabling a rule never deletes it.
+    builders: dict[str, RuleBuilder] = {
+        "share": lambda: Rule(name="share", kind="flow", when=when_share,
+                              flow=("share", ""), once_key=SHARED),
+        "pick": lambda: Rule(name="pick", kind="flow", when=when_pick,
+                            flow=("pick_hero", hero), once_key=PICKED),
+        "react": lambda: Rule(name="react", kind="react", when=when_react),
+        "send_gold": lambda: Rule(
+            name="send_gold", kind="flow", when=when_send_gold,
+            flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}")),
+        "go_lane": lambda: Rule(name="go_lane", kind="flow", when=when_go_lane,
+                               flow=("go_lane", cfg.lane)),
+    }
+
+    policy_specs = apply_toggles(DEFAULT_RULESET,
+                                 enable=_env_set("SF_ROUTINE_ENABLE"),
+                                 disable=_env_set("SF_ROUTINE_DISABLE"))
+    return compile_ruleset(policy_specs, builders)
 
 
 def routine_rules(spec: str) -> tuple[list[Rule], RoutineConfig]:
