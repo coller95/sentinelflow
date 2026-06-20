@@ -61,7 +61,7 @@ class TestSlotSchema(unittest.TestCase):
         st: GameState = {"tag": "in_game", "selection": sel, "card": card,
                          "lobby": None, "minimap": None,
                          "gold": None, "stop_idle": None, "skill_point": None,
-                         "hero_present": None}
+                         "hero_present": None, "gold_zero": None}
         self.assertEqual(len(st["card"]), 12)
 
 
@@ -331,6 +331,65 @@ class TestHeroPresent(unittest.TestCase):
         self._in_game = False
         st = self.cpl.read_state(self._frame(hero=True), SCREEN)
         self.assertIsNone(st["hero_present"])
+
+
+class TestGoldZero(unittest.TestCase):
+    """(g) read_state derives gold_zero by an ANCHOR CV-COMPARE (template match of the
+    gold==0 number field, gold_zero.png) over the gold-number band (_GOLD_REGION) — NOT
+    a brightness read. A frame with the gold_zero TEMPLATE itself painted into that band
+    self-matches the anchor (score ~1.0 > floor) -> gold is 0 -> True; a frame with a
+    DIFFERENT (uniform) band differs -> score below the floor -> False; off in_game ->
+    None. The floor (_GOLD_ZERO_FLOOR) is NEEDS-LIVE-VERIFY/env-tunable; this locks the
+    DERIVATION wiring + the CV-compare (not brightness) path."""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+        self._in_game = True
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            return ({"hud_menubar": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                     "nw": 0.05, "nh": 0.05}} if self._in_game else {})
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _frame(self, *, zero: bool) -> str:
+        # Paint the gold-number band (_GOLD_REGION) at the canonical 640x480 res so the
+        # canonical resize is identity. When `zero` paint the gold_zero TEMPLATE itself
+        # (self-matches ~1.0); else a uniform mid-grey band (a poor TM_CCOEFF_NORMED match).
+        from apps.wc3 import coupler as _c
+        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        x0, y0, x1, y1 = _c._GOLD_REGION  # type: ignore[attr-defined]
+        px0, py0 = int(x0 * 640), int(y0 * 480)
+        px1, py1 = int(x1 * 640), int(y1 * 480)
+        if zero:
+            tmpl = _c._GOLD_ZERO_TEMPLATE  # type: ignore[attr-defined]
+            assert tmpl is not None        # the asset is checked into the repo
+            frame[py0:py0 + tmpl.shape[0], px0:px0 + tmpl.shape[1]] = tmpl
+        else:
+            frame[py0:py1, px0:px1] = (128, 128, 128)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_zero_band_matches_anchor(self) -> None:
+        st = self.cpl.read_state(self._frame(zero=True), SCREEN)   # the gold==0 anchor
+        self.assertIs(st["gold_zero"], True)
+
+    def test_nonzero_band_differs(self) -> None:
+        st = self.cpl.read_state(self._frame(zero=False), SCREEN)  # a different band
+        self.assertIs(st["gold_zero"], False)
+
+    def test_off_in_game_gold_zero_none(self) -> None:
+        self._in_game = False
+        st = self.cpl.read_state(self._frame(zero=True), SCREEN)
+        self.assertIsNone(st["gold_zero"])
 
 
 if __name__ == "__main__":

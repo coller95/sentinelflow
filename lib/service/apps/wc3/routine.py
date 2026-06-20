@@ -35,12 +35,15 @@ first fireable wins). The default order:
                  order; pressing a maxed/locked skill is a harmless WC3 no-op (so no
                  rank tracking). Runs AFTER pick, BEFORE react so the ability is trained
                  before react tries to cast it.
-  4. send_gold — drain gold to the host on a COOLDOWN (no gold-read gate). The WC3
-                 trade box auto-caps at owned gold, so a blind over-send is safe and
-                 keeps gold ~0 — that cap is exactly why the old (perpetually-None)
-                 gold-read gate was droppable. ABOVE react: react (cast/retreat) fires
-                 nearly every cycle and would STARVE a lower send_gold; its 60s cooldown
-                 pre-empts a cast only once/min to drain gold, then yields.
+  4. send_gold — drain gold to the host on a COOLDOWN, gated on the PERCEIVED gold_zero
+                 CV-compare (a gold!=0 check). twin.gold_zero is an ANCHOR CV-COMPARE
+                 (template match of the gold==0 number field, gold_zero.png) — NOT a
+                 brightness read: False == gold != 0 -> fire; True == gold is 0 -> SKIP
+                 (never open F11 on an empty treasury); None -> SKIP (unknown, safe). The
+                 WC3 trade box still auto-caps at owned gold, so the send magnitude is a
+                 blind over-send. ABOVE react: react (cast/retreat) fires nearly every
+                 cycle and would STARVE a lower send_gold; its 60s cooldown pre-empts a
+                 cast only once/min to drain gold, then yields.
   5. react     — fires ONLY when policy.decide (for this hero) has a real act this
                  cycle (a retreat or a ready cast); yields when idle.
   6. go_lane   — DEFINED but DEFAULT-OFF (enabled False): on stop_idle it
@@ -323,11 +326,15 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
         return bool(decisions) and decisions[0]["action"] in _ACT_ACTIONS
 
     def when_send_gold(twin: GameState, _m: RoutineMemory) -> bool:
-        # Drain gold to the host whenever in_game with a hero — NO gold-read gate
-        # (gold stays None forever; the WC3 trade box auto-caps at owned gold, so a
-        # blind over-send is safe). PERIODIC via cfg.gold_cooldown (engine-gated in
-        # select_rule), keeping gold ~0 without F11 spam.
-        return twin["tag"] == "in_game" and _has_hero(twin)
+        # Drain gold to the host whenever in_game with a hero AND gold is NON-zero —
+        # gated on the PERCEIVED twin.gold_zero (an ANCHOR CV-COMPARE of the gold==0
+        # number field, NOT a brightness read). gold_zero False == gold != 0 -> FIRE;
+        # gold_zero True == gold is 0 -> SKIP (no wasteful F11 on an empty treasury);
+        # None == UNKNOWN (off in_game / can't tell) -> SKIP (safe). Still PERIODIC via
+        # cfg.gold_cooldown (engine-gated in select_rule), so it drains at most once per
+        # window when there IS gold to send.
+        return (twin["tag"] == "in_game" and _has_hero(twin)
+                and twin["gold_zero"] is False)
 
     def when_go_lane(twin: GameState, _m: RoutineMemory) -> bool:
         # On stop_idle (the hero has no orders), push it to cfg.lane. DEFAULT-OFF in

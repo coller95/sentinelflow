@@ -49,13 +49,15 @@ def _sel(present: bool = False, is_hero: bool | None = None) -> Selection:
 def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = True,
           gold: int | None = None, stop_idle: bool | None = None,
           skill_point: bool | None = None,
-          hero_present: bool | None = None) -> GameState:
+          hero_present: bool | None = None,
+          gold_zero: bool | None = None) -> GameState:
     """A minimal GameState literal for routine predicates (the card/minimap aren't
     read by these rules, so empty/None is fine). Includes gold/stop_idle/skill_point/
-    hero_present."""
+    hero_present/gold_zero."""
     return {"tag": tag, "selection": _sel(present, is_hero), "card": [],
             "lobby": None, "minimap": None, "gold": gold, "stop_idle": stop_idle,
-            "skill_point": skill_point, "hero_present": hero_present}
+            "skill_point": skill_point, "hero_present": hero_present,
+            "gold_zero": gold_zero}
 
 
 # ---- a few app-style `when` closures (the app supplies these in real use) ----

@@ -60,7 +60,7 @@ def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = 
               "camera": (0.1, 0.9), "enemy_near_base": enemy_near_base}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None, "minimap": mm,
             "gold": None, "stop_idle": None, "skill_point": None,
-            "hero_present": None}
+            "hero_present": None, "gold_zero": None}
 
 
 class FakeTwinSource:
@@ -142,7 +142,10 @@ class TestActor(unittest.TestCase):
         self.assertEqual(eff.acts(), [("key", "F1")])
 
     def test_idle_does_nothing(self) -> None:
-        out, eff = _run([_twin(ready=False), _twin(tag="main_menu")])
+        # cast-anytime: an in_game hero ALWAYS casts (no ready-gate), so "does
+        # nothing" can't be tested with an in_game frame anymore. A non-in_game
+        # tag yields `wait` -> the actor enacts nothing -> acts() stays empty.
+        out, eff = _run([_twin(tag="main_menu"), _twin(tag="main_menu")])
         self.assertEqual(eff.acts(), [])
         self.assertTrue(out["ok"])
 

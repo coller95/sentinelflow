@@ -43,7 +43,7 @@ def _state(tag: str = "in_game", *, present: bool = True,
     mm: MinimapState | None = None
     return {"tag": tag, "selection": sel, "card": card, "lobby": None,
             "minimap": mm, "gold": None, "stop_idle": None, "skill_point": None,
-            "hero_present": None}
+            "hero_present": None, "gold_zero": None}
 
 
 # The expected learn orders, folded from the old SKILLS dict into HEROES["skills"].

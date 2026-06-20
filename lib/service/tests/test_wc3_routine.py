@@ -70,7 +70,8 @@ def _threat_minimap() -> MinimapState:
 def _twin(tag: str = "in_game", *, present: bool = True,
           is_hero: bool | None = True, gold: int | None = None,
           stop_idle: bool | None = None, skill_point: bool | None = None,
-          hero_present: bool | None = None, threat: bool = False) -> GameState:
+          hero_present: bool | None = None, threat: bool = False,
+          gold_zero: bool | None = False) -> GameState:
     """A minimal in-game-ish GameState literal. The routine presence gate (_has_hero,
     when_pick) reads ONLY twin.hero_present (the persistent owned-hero icon) — NOT
     selection — so a "hero up" twin MUST pass hero_present=True; selection present/
@@ -81,7 +82,7 @@ def _twin(tag: str = "in_game", *, present: bool = True,
     return {"tag": tag, "selection": _sel(present, is_hero), "card": [],
             "lobby": None, "minimap": _threat_minimap() if threat else None,
             "gold": gold, "stop_idle": stop_idle, "skill_point": skill_point,
-            "hero_present": hero_present}
+            "hero_present": hero_present, "gold_zero": gold_zero}
 
 
 def _cd(name: str) -> str:
@@ -135,14 +136,14 @@ class TestCommonRules(unittest.TestCase):
                               _cd("upskill"): 0.0, _cd("send_gold"): 0.0}
         self.assertEqual(_pick(twin, self.rules, mem), "react")
 
-    def test_hero_present_shared_idle_no_react(self) -> None:
-        # hero up + shared + upskill & send_gold cooling down but IDLE (no threat, no
-        # ready ability) -> react YIELDS (policy.decide has no act) -> with the two
-        # cooldown chores suppressed (stamped at t=0), nothing eligible -> None.
+    def test_hero_present_shared_reacts_casts_even_when_idle(self) -> None:
+        # hero up + shared + upskill & send_gold cooling down, no threat -> with
+        # CAST-ANYTIME the policy ALWAYS has a cast act, so react fires every cycle
+        # (it no longer yields when "idle"). The game enforces the real cast cooldown.
         twin = _twin(present=True, is_hero=True, hero_present=True)  # no threat, gold/stop None
         mem: RoutineMemory = {SHARED: True, PICKED: True,
                               _cd("upskill"): 0.0, _cd("send_gold"): 0.0}
-        self.assertIsNone(_pick(twin, self.rules, mem))
+        self.assertEqual(_pick(twin, self.rules, mem), "react")
 
     def test_pick_stops_on_hero_present_and_latches(self) -> None:
         # a hero already OWNED (twin.hero_present True — the reliable HP+mana bar-pair)
@@ -172,7 +173,9 @@ class TestCommonRules(unittest.TestCase):
         mem: RoutineMemory = {SHARED: True, PICKED: True,
                               _cd("upskill"): 0.0, _cd("send_gold"): 0.0}
         idle = _twin(present=True, is_hero=True, hero_present=True, stop_idle=True)  # idle
-        self.assertIsNone(_pick(idle, self.rules, mem))            # nothing fires (off)
+        # go_lane is OFF, so it never fires; react (above it) casts every cycle now
+        # (cast-anytime), so the chosen rule is react — go_lane stays unreached.
+        self.assertEqual(_pick(idle, self.rules, mem), "react")
 
     def test_default_rule_names_and_order(self) -> None:
         # the DEFAULT policy compiles share, pick, upskill, send_gold, react IN ORDER
@@ -279,17 +282,16 @@ class TestCommonRules(unittest.TestCase):
             rules = make_common_rules(config_for("frog"))
         self.assertIn("react", [r.name for r in rules])
 
-    def test_react_fires_on_threat_yields_when_idle(self) -> None:
-        # react fires on a real act (a THREAT -> retreat); when idle (no threat, no
-        # ready cast, gold None) it YIELDS and nothing else is eligible -> None.
-        # upskill + send_gold cooling down (stamped at t=0) so the chores above/below
-        # react don't pre-empt / fall through.
+    def test_react_fires_on_threat_and_casts_when_idle(self) -> None:
+        # react fires on a real act — a THREAT -> retreat; and with CAST-ANYTIME the
+        # policy ALWAYS has a cast even with no threat, so react fires then too (it no
+        # longer yields when idle). upskill + send_gold cooling down (stamped at t=0).
         mem: RoutineMemory = {SHARED: True, PICKED: True,
                               _cd("upskill"): 0.0, _cd("send_gold"): 0.0}
         threatened = _twin(present=True, is_hero=True, hero_present=True, threat=True)
         self.assertEqual(_pick(threatened, self.rules, mem), "react")
-        idle_safe = _twin(present=True, is_hero=True, hero_present=True)   # no threat
-        self.assertIsNone(_pick(idle_safe, self.rules, mem))
+        idle_safe = _twin(present=True, is_hero=True, hero_present=True)   # no threat -> still casts
+        self.assertEqual(_pick(idle_safe, self.rules, mem), "react")
 
     def test_send_gold_fires_on_cooldown_no_gold_read(self) -> None:
         # send_gold is COOLDOWN-fired with NO gold-read gate (gold stays None forever;
@@ -313,6 +315,20 @@ class TestCommonRules(unittest.TestCase):
         mem: RoutineMemory = {SHARED: True, PICKED: True}
         no_hero = _twin(present=False, is_hero=None, gold=None)
         self.assertIsNone(_pick(no_hero, lean, mem))
+
+    def test_send_gold_gated_on_gold_zero(self) -> None:
+        # send_gold now gates on the PERCEIVED gold_zero CV-compare (a gold!=0 check),
+        # NOT a brightness read: gold_zero False (gold != 0) -> FIRE; gold_zero True
+        # (gold is 0) -> SKIP (no wasteful F11 on an empty treasury); None (unknown) ->
+        # SKIP (safe). Drop react+upskill so send_gold is the top eligible.
+        lean = [r for r in self.rules if r.name not in ("react", "upskill")]
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
+        nonzero = _twin(present=True, is_hero=True, hero_present=True, gold_zero=False)
+        self.assertEqual(_pick(nonzero, lean, mem, now=0.0), "send_gold")
+        empty = _twin(present=True, is_hero=True, hero_present=True, gold_zero=True)
+        self.assertIsNone(_pick(empty, lean, mem, now=0.0))     # gold is 0 -> skip
+        unknown = _twin(present=True, is_hero=True, hero_present=True, gold_zero=None)
+        self.assertIsNone(_pick(unknown, lean, mem, now=0.0))   # can't tell -> skip
 
     def test_not_in_game_nothing_fires(self) -> None:
         # off in_game (e.g. lobby) -> no rule fires (every predicate gates on in_game).

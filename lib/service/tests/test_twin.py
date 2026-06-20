@@ -55,7 +55,7 @@ def _state(tag: str = "in_game", sel: Selection | None = None,
     return {"tag": tag, "selection": sel or _sel(),
             "card": card if card is not None else _card(), "lobby": None,
             "minimap": None, "gold": None, "stop_idle": None, "skill_point": None,
-            "hero_present": None}
+            "hero_present": None, "gold_zero": None}
 
 
 def _kinds(events: list[Event]) -> list[str]:

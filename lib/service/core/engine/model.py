@@ -183,6 +183,15 @@ class GameState(TypedDict):
     # game start): this reads the left-edge OWNED-hero icon specifically. A routine
     # pick rule gates on this (True -> a hero already exists -> don't re-pick).
     hero_present: bool | None
+    # The player gold is ZERO — derived in the coupler by an ANCHOR CV-COMPARE
+    # (template match of the gold==0 number field, gold_zero.png) over the gold-number
+    # band, NOT a brightness read. True = gold reads 0 (the box matches the all-zero
+    # anchor); False = gold is non-zero (the box differs); None off in_game OR when the
+    # read can't support a verdict (UNKNOWN is honest). DISTINCT from `gold` (the exact
+    # integer, still None pending digit-OCR): this is just the zero/non-zero question a
+    # send_gold rule needs to skip an empty treasury. A routine rule gating on it treats
+    # None as "can't tell" and must not fire on it.
+    gold_zero: bool | None
 
 
 class Decision(TypedDict):

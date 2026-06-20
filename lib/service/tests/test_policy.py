@@ -71,7 +71,7 @@ def _state(tag: str = "in_game", *, present: bool = True,
               "camera": camera, "enemy_near_base": flag}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None,
             "minimap": mm, "gold": None, "stop_idle": None, "skill_point": None,
-            "hero_present": None}
+            "hero_present": None, "gold_zero": None}
 
 
 class TestPolicyDecide(unittest.TestCase):
@@ -91,7 +91,7 @@ class TestPolicyDecide(unittest.TestCase):
         out = policy.decide(_state(present=True, is_hero=None, ready_slots=set()))
         actions = [d["action"] for d in out]
         self.assertNotIn("select_hero", actions)
-        self.assertEqual(actions, ["idle"])
+        self.assertEqual(actions, ["cast"])   # proceeds + casts (cast-anytime)
 
     def test_present_is_hero_none_casts_when_ready(self) -> None:
         # same present=True/is_hero=None twin, but a ready slot -> the cast branch
@@ -126,7 +126,8 @@ class TestPolicyDecide(unittest.TestCase):
 
     def test_retreat_and_low_hp_order(self) -> None:
         out = policy.decide(_state(hp_frac=0.1, ready_slots=set(), enemy_near_base=True))
-        self.assertEqual([d["action"] for d in out], ["retreat", "alert"])
+        # retreat first, then the low-hp alert, then the cast (cast-anytime appends it).
+        self.assertEqual([d["action"] for d in out], ["retreat", "alert", "cast"])
 
     def test_camera_already_on_base_suppresses_retreat(self) -> None:
         # camera AT base (within RETREAT_DRIFT) -> no redundant recentre, just idle
@@ -144,8 +145,10 @@ class TestPolicyDecide(unittest.TestCase):
         self.assertNotIn("retreat", [d["action"] for d in out])
 
     def test_hero_slot_not_ready_idles(self) -> None:
+        # CAST-ANYTIME: a registered ability emits a cast EVERY cycle, NOT gated on the
+        # ready read (the game enforces the real cooldown). A not-ready slot still casts.
         out = policy.decide(_state(ready_slots=set()))
-        self.assertEqual([d["action"] for d in out], ["idle"])
+        self.assertEqual([d["action"] for d in out], ["cast"])
 
     def test_low_hp_alerts(self) -> None:
         out = policy.decide(_state(hp_frac=0.1, ready_slots=set()))

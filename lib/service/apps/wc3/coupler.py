@@ -119,21 +119,25 @@ def _learn_cell_env() -> tuple[int, int]:
 
 
 _LEARN_CELL: tuple[int, int] = _learn_cell_env()
-# skill_point probe — the GOLD point-count BADGE on the learn ("+") button. When a
-# point waits, a small GOLD "N" tag sits in the button's bottom-right corner; with
-# NO point that corner is the PERMANENT RED cross arm (no gold). The cross has G~8,
-# gold has G~150, so detect.region_color_ratio for gold cleanly separates them — the
-# SAME structured-colour trick that made hero_present reliable, where a brightness
-# read FAILED (the cross is always lit, so brightness can't tell point from no-point;
-# that was the unreliable old probe). LIVE-MEASURED 2026-06-20: no-point gold frac
-# ~0.0. NEEDS-LIVE-VERIFY: the with-point floor wants ONE captured level-up frame
-# (the gold tag) to confirm the separation; _SKILL_POINT_FLOOR is conservative until
-# then, and env-overridable (SF_SKILL_POINT_FLOOR) for a no-code re-tune.
+# skill_point probe — the point-count BADGE in the learn ("+") button's bottom-right
+# corner. When a point waits, a small BLACK tag with a WHITE digit (1/2/3...) + thin
+# gold border sits there; with NO point that corner is dark (cell background, no
+# badge). The WHITE DIGIT is the signal: detect.region_color_ratio for white reads a
+# small-but-nonzero fraction with a badge (~0.03) and ~0.0 without (dark corner) — the
+# structured-colour trick (like hero_present's bars) where the old learn-cell
+# BRIGHTNESS probe FAILED (the red + cross is permanent). Characterising the NO-point
+# state (dark, white~0) and firing when DIFFERENT is robust to the digit value. LIVE
+# 2026-06-20: LIVE-VERIFIED both states — a point's white digit reads ~0.034 here, and
+# the cleared NO-POINT box (an empty gold-bordered slot, no digit) reads EXACTLY 0.0
+# (the gold border + sunburst icon are not white). So white-frac > a small floor ==
+# a point waits; floor 0.015 sits cleanly between 0.0 and 0.034. Env-overridable
+# (SF_SKILL_POINT_FLOOR). Characterising the NO-POINT state (white==0) and firing when
+# DIFFERENT is robust to the digit value (1/2/3...).
 _LEARN_BADGE: tuple[float, float, float, float] = (
-    614 / 640, 421 / 480, 625 / 640, 431 / 480)               # learn-button corner
-_LEARN_GOLD_BGR: tuple[int, int, int] = (0, 150, 200)         # gold tag (B,G,R)
-_SKILL_POINT_TOL: int = int(os.environ.get("SF_SKILL_POINT_TOL", "60"))
-_SKILL_POINT_FLOOR: float = float(os.environ.get("SF_SKILL_POINT_FLOOR", "0.10"))
+    623 / 640, 431 / 480, 634 / 640, 439 / 480)               # the badge digit corner
+_LEARN_GOLD_BGR: tuple[int, int, int] = (230, 230, 230)       # the WHITE digit (B,G,R)
+_SKILL_POINT_TOL: int = int(os.environ.get("SF_SKILL_POINT_TOL", "55"))
+_SKILL_POINT_FLOOR: float = float(os.environ.get("SF_SKILL_POINT_FLOOR", "0.015"))
 
 
 def _skill_point(frame: str) -> bool | None:
@@ -336,6 +340,34 @@ def _hero_present(frame: str) -> bool | None:
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "assets", "anchors")
+
+# gold_zero probe — an ANCHOR CV-COMPARE (template match, NOT a brightness read) of
+# the in-game GOLD-NUMBER field against gold_zero.png (a native-640x480 crop of that
+# field when gold == 0: a single "0", the rest dark). When gold reads 0 the band
+# matches the anchor at a high score (it self-matches 1.0); any OTHER number fills the
+# box differently so the TM_CCOEFF_NORMED score drops. So match > _GOLD_ZERO_FLOOR ==
+# gold is 0. _GOLD_REGION is the gold-number band (px 388,0 -> 452,17 at 640x480).
+# NEEDS-LIVE-VERIFY: the non-zero (a real number in the box) score wasn't captured yet,
+# so 0.9 is provisional (gold=0 self-matches 1.0; env-tunable SF_GOLD_ZERO_FLOOR).
+_GOLD_REGION: tuple[float, float, float, float] = _region_env(
+    "SF_GOLD_REGION", (388 / 640, 0 / 480, 452 / 640, 17 / 480))  # the gold-number band
+_GOLD_ZERO_FLOOR: float = float(os.environ.get("SF_GOLD_ZERO_FLOOR", "0.9"))
+# Loaded once at import (like the other cv2 assets) — the gold==0 number-field template.
+_GOLD_ZERO_TEMPLATE = cv2.imread(os.path.join(_ANCHOR_DIR, "gold_zero.png"))
+
+
+def _gold_zero(frame: str) -> bool | None:
+    """Whether the player gold is ZERO — an ANCHOR CV-COMPARE (template match of the
+    gold==0 number field, gold_zero.png) over the gold-number band (_GOLD_REGION), NOT
+    a brightness read. The match score over _GOLD_ZERO_FLOOR -> the box matches the
+    all-zero anchor -> gold is 0 (True); a non-zero number fills the box differently so
+    the score drops below the floor -> False. None when the template never loaded (the
+    asset is missing) — honest UNKNOWN. (Off in_game, None is supplied by the caller.)"""
+    if _GOLD_ZERO_TEMPLATE is None:
+        return None
+    return (detect.match_in_region(frame, _GOLD_ZERO_TEMPLATE, _GOLD_REGION,
+                                   canon=CANON) > _GOLD_ZERO_FLOOR)
+
 # Discovery sprites for the SEE harness (apps/wc3/assets/sprites/*.png): static
 # crops of WORLD objects to self-locate by multi-scale template match (e.g. a
 # barracks), camera-independent — what a fixed `blind` coord cannot do. Empty dir
@@ -465,17 +497,19 @@ class WC3Coupler:
                     "lobby": None, "minimap": self._read_minimap(frame),
                     "gold": None, "stop_idle": _stop_idle(card),
                     "skill_point": _skill_point(frame),
-                    "hero_present": _hero_present(frame)}
+                    "hero_present": _hero_present(frame),
+                    "gold_zero": _gold_zero(frame)}
         if tag == "lobby" or self._on_lobby(found):
             # lobby SCREEN: host `lobby` tag (btn_start_game) OR the lobby anchor
             # (the joiner, whose tag reads `unknown` — no Start button).
             return {"tag": tag, "selection": _empty_selection(), "card": [],
                     "lobby": self._read_lobby(frame, found), "minimap": None,
                     "gold": None, "stop_idle": None, "skill_point": None,
-                    "hero_present": None}
+                    "hero_present": None, "gold_zero": None}
         return {"tag": tag, "selection": _empty_selection(), "card": [],
                 "lobby": None, "minimap": None, "gold": None,
-                "stop_idle": None, "skill_point": None, "hero_present": None}
+                "stop_idle": None, "skill_point": None, "hero_present": None,
+                "gold_zero": None}
 
     def _read_in_game(self, frame: str, found: Found
                       ) -> tuple[list[Slot], Selection]:

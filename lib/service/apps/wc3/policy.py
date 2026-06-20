@@ -55,6 +55,11 @@ RETREAT_BASE = _point_env("SF_RETREAT_BASE", (0.5, 0.5))
 # already frames base, so retreat is suppressed (no redundant camera jump).
 RETREAT_DRIFT = float(os.environ.get("SF_RETREAT_DRIFT", "0.1"))
 
+# CAST-ANYTIME: by default emit a cast EVERY cycle (the game enforces the real
+# cooldown). SF_CAST_REQUIRE_READY=1 restores the off-cooldown gate (only cast when
+# the card slot reads ready) — for a hero where spamming a cooling cast mis-clicks.
+_REQUIRE_READY = bool(os.environ.get("SF_CAST_REQUIRE_READY"))
+
 
 def _slot_of(activate: tuple[float, float]) -> tuple[int, int]:
     """The card cell (col,row, 1-based) nearest an ability's activate coord — so the
@@ -134,10 +139,16 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
             continue
         activate = heroes.ability_activate(spec)
         col, row = _slot_of(activate)
-        if _ready(state, col, row):
-            out.append({"action": "cast", "ability": ability,
-                        "reason": f"{ability} ready (slot {col},{row})",
-                        "target": activate, "aim_target": spec["target"]})
+        # CAST-ANYTIME (default): emit the cast EVERY cycle, NOT gated on the readiness
+        # read — the GAME enforces the real cooldown (arming a cooling ability is a
+        # harmless no-op, and a self/hero-targeted aim lands on the hero = a re-select,
+        # no move), so this maximises buff-spam and can't under-fire on a stale/missed
+        # ready read. Set SF_CAST_REQUIRE_READY=1 to restore the off-cooldown gate.
+        if _REQUIRE_READY and not _ready(state, col, row):
+            continue
+        out.append({"action": "cast", "ability": ability,
+                    "reason": f"{ability} (slot {col},{row}, ready={_ready(state, col, row)})",
+                    "target": activate, "aim_target": spec["target"]})
 
     if not out:
         out.append({"action": "idle", "ability": None, "reason": "hero up, nothing threatening", "target": None})
