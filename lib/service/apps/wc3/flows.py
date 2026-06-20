@@ -90,14 +90,20 @@ def _pair(env: str, default: tuple[float, float]) -> tuple[float, float]:
     return _norm(float(parts[0]), float(parts[1]))
 
 
-def _share_boxes() -> tuple[tuple[float, float], tuple[float, float]]:
-    """The two Share-Units checkbox rows, NORMALIZED. Default = (384,101)/(384,144)
-    native /CANON. SHARE_BOXES env = "x1 y1 x2 y2" native px, normalized on read."""
+def _share_boxes() -> list[tuple[float, float]]:
+    """EVERY Share-Units checkbox row, NORMALIZED — share with ALL allies (the user:
+    'share to all players'). LIVE-CALIBRATED on a FULL lobby: the Share-Units column
+    sits at x=384, the ally rows on a ~21px pitch from y=105 (Light Forces) down to
+    y=276 (Player 10) — 9 rows covering Light Forces + Host + Player 5..10. Ticking a
+    fixed 9-row column is safe for ANY lobby size: an empty slot has no checkbox and
+    the enemy (Dark Forces) row is LOCKED, so the extra clicks are harmless no-ops.
+    SHARE_BOXES env = "x1 y1 x2 y2 ..." native px pairs to override the whole set."""
     v = os.environ.get("SHARE_BOXES")
-    if not v:
-        return (_norm(384.0, 101.0), _norm(384.0, 144.0))
-    p = v.split()
-    return (_norm(float(p[0]), float(p[1])), _norm(float(p[2]), float(p[3])))
+    if v:
+        p = [float(x) for x in v.split()]
+        return [_norm(p[i], p[i + 1]) for i in range(0, len(p) - 1, 2)]
+    return [_norm(384.0, float(y)) for y in
+            (105, 126, 148, 169, 190, 212, 233, 255, 276)]
 
 
 # ---- the four flow factories ------------------------------------------------
@@ -152,21 +158,21 @@ def make_join(row: tuple[float, float] | None = None) -> tuple[ScriptPlanner, st
 
 
 def make_share() -> tuple[ScriptPlanner, str]:
-    """In-game share: open Allies (F11 key), tick the two distinct Share-Units
-    rows (blind, in order — resolution #6), Accept (blind click — NEVER Escape,
-    resolution #7; checkboxes don't apply without Accept)."""
-    r1, r2 = _share_boxes()
-    accept = _pair("ACCEPT", _norm(246, 376))
+    """In-game share with ALL allies: open Allies (F11 key), tick EVERY Share-Units
+    row (blind, in order — resolution #6; locked/empty rows are harmless no-ops),
+    Accept (blind click — NEVER Escape, resolution #7; checkboxes don't apply without
+    Accept). Accept LIVE-CALIBRATED to (257,378) on the full-lobby panel."""
+    boxes = _share_boxes()
+    accept = _pair("ACCEPT", _norm(257, 378))
     open_allies: IntentId = "open_allies"
-    row1: IntentId = "share_units_row1"
-    row2: IntentId = "share_units_row2"
+    row: IntentId = "share_units_row1"
     commit: IntentId = "commit"
-    return (ScriptPlanner([
-        Step(open_allies, via="key", settle=1.2),
-        Step(row1, blind=r1, settle=0.6),
-        Step(row2, blind=r2, settle=0.6),
-        Step(commit, blind=accept, settle=0.6),
-    ], goal_tag=None), "")
+    steps = [Step(open_allies, via="key", settle=1.2)]
+    steps += [Step(row, blind=b, settle=0.4) for b in boxes]
+    steps.append(Step(commit, blind=accept, settle=0.6))
+    # long-running: the panel reads `unknown` for every blind click, so without this
+    # the recurring-tag stuck guard aborts the share mid-way (it did at ~6 rows).
+    return (ScriptPlanner(steps, goal_tag=None, max_steps=len(steps) + 5), "")
 
 
 # The two Resource-Trading columns at 640x480: gold box x≈460, lumber (tree) box

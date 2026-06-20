@@ -254,29 +254,27 @@ class TestGuards(unittest.TestCase):
 
 
 class TestShare(unittest.TestCase):
-    def test_share_four_step_blind_sequence(self) -> None:
+    def test_share_all_rows_blind_sequence(self) -> None:
         planner, _ = flows.make_share()
-        # panel open reads unknown after F11; we feed in_game then unknowns.
-        sensor = FakeSensor([
-            (IN_GAME, "in_game"),     # open_allies (F11)
-            ({}, "unknown"),          # row1 blind
-            ({}, "unknown"),          # row2 blind
-            ({}, "unknown"),          # accept blind
-            (IN_GAME, "in_game"),     # done (planner exhausted)
-        ])
+        # F11 + 9 Share-Units rows + Accept = 11 steps; panel reads unknown after F11.
+        # Ample unknown frames (one per step + slack); the planner ends when its steps
+        # exhaust, so extra frames are harmless.
+        frames = [(IN_GAME, "in_game")] + [({}, "unknown")] * 20 + [(IN_GAME, "in_game")]
+        sensor = FakeSensor(frames)
         eff = FakeEffector()
-        out = run_wc3(sensor, eff, planner)
+        # share runs under guard_in_game in production (make_planner): it does NOT
+        # wait on `unknown` (the open panel reads unknown), so the blind clicks land.
+        out = run_wc3(sensor, eff, planner, guard_fn=flows.guard_in_game)
         assert isinstance(out, dict)
         acts = eff.acts()
-        # F11 key, then three blind clicks (row1, row2, accept) — NEVER Escape.
-        self.assertEqual(acts[0], ("key", "F11"))
+        self.assertEqual(acts[0], ("key", "F11"))         # open Alliances
         clicks = [c for c in acts if c[0] == "click"]
-        self.assertEqual(len(clicks), 3)
-        # blind targets are NORMALIZED now (native 640x480 px / CANON).
-        self.assertEqual(clicks[0], ("click", norm(384, 101)))
-        self.assertEqual(clicks[1], ("click", norm(384, 144)))
-        self.assertEqual(clicks[2], ("click", norm(246, 376)))
-        self.assertNotIn(("key", "Escape"), acts)
+        self.assertEqual(len(clicks), 10)                 # 9 ally rows + Accept
+        # all 9 rows live-calibrated at x=384 (full lobby), then Accept (257,378).
+        self.assertEqual(clicks[0], ("click", norm(384, 105)))    # Light Forces
+        self.assertEqual(clicks[8], ("click", norm(384, 276)))    # Player 10
+        self.assertEqual(clicks[9], ("click", norm(257, 378)))    # Accept
+        self.assertNotIn(("key", "Escape"), acts)         # NEVER Escape (resolution #7)
 
 
 class TestJoin(unittest.TestCase):

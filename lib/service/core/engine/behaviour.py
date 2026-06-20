@@ -138,9 +138,14 @@ def planner_max_steps(planner: Planner) -> int:
 @dataclass
 class ScriptPlanner:
     """Walk a fixed list of Steps in order; the engine calls on_acted to advance.
-    `goal_tag` (if set) short-circuits to done when the live tag reaches it."""
+    `goal_tag` (if set) short-circuits to done when the live tag reaches it.
+    `max_steps` > 0 makes the run LONG-RUNNING (opts out of stuck-detection): a fixed
+    blind-click script on a STATIC panel (e.g. share — many clicks while the phase
+    reads `unknown`) progresses through its own steps, so a recurring tag is NOT
+    stuck; the script still self-terminates when its steps exhaust. 0 = bounded."""
     steps: list[Step]
     goal_tag: str | None = None
+    max_steps: int = 0
     _i: int = 0
 
     def next(self, s: Situation) -> Step | None:
