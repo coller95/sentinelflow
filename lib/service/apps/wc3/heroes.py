@@ -68,6 +68,10 @@ BARRACKS: dict[str, Barracks] = {
 # cells. No two pick-ready heroes share a (barracks, col, row) cell.
 HEROES: dict[str, HeroSpec] = {
     # --- PICK-READY (barracks + cell live-verified this session) ---
+    # learn order T first (user's build), then E, W, Q, R. T is an ultimate not
+    # learnable at L1, but make_upskill presses each key in order and a locked/maxed
+    # skill is a HARMLESS no-op — so a fixed sequence spends each level's point on the
+    # highest-priority CURRENTLY-learnable skill (T as soon as it unlocks).
     "frog":     {"barracks": "intelligence_top", "skills": ["t", "e", "w", "q", "r"],
                  "col": 2, "row": 2, "spawn_anchor": "hero_clawed"},  # alias of clawed
     "clawed":   {"barracks": "intelligence_top", "skills": ["t", "e", "w", "q", "r"],

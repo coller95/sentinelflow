@@ -87,8 +87,9 @@ def config_for(hero: str, *, host_row: int | None = None,
 
 
 # ---- the one-time memory keys -----------------------------------------------
-PICKED = "picked"      # a hero has been picked (pick rule spent)
-SHARED = "shared"      # units have been shared (share rule spent)
+PICKED = "picked"        # a hero has been picked (pick rule spent)
+SHARED = "shared"        # units have been shared (share rule spent)
+UPSKILLED = "upskilled"  # skills have been learned once (upskill rule spent)
 
 
 def _has_hero(twin: GameState) -> bool:
@@ -104,10 +105,13 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
     """The WC3 common routine, in PRIORITY order (list order = priority). Predicates
     are PURE closures over (GameState, RoutineMemory); `cfg` carries the knobs.
 
-    1. pick (once "picked"): fires when NO hero is present in the twin. Idempotent —
+    1. share (once "shared"): the FIRST thing every game — share units to allies.
+       Does NOT wait for a hero: Share-Units is a PERSISTENT alliance toggle, so
+       setting it at game start also shares the hero picked next (and all future
+       units). Fires on the first in_game frame.
+    2. pick (once "picked"): fires when NO hero is present in the twin. Idempotent —
        once the hero spawns (_has_hero True) the predicate is False, so even without
        the once_key it would stop; the once_key makes it cheap + explicit.
-    2. share (once "shared"): a hero IS present and memory has not marked shared.
     3. react (kind "react", NO once_key): fires ONLY when policy.decide(twin, hero)
        returns a real act (cast/retreat/select_hero) this cycle — so it pre-empts the
        chores on a threat/cast but yields when idle (send_gold/go_lane reachable).
@@ -131,10 +135,10 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
         return twin["tag"] == "in_game" and not _has_hero(twin)
 
     def when_share(twin: GameState, m: RoutineMemory) -> bool:
-        # Hero present and not yet shared. (The once_key already guards `shared`;
-        # the explicit memory read keeps the predicate self-describing/testable.)
-        return (twin["tag"] == "in_game" and _has_hero(twin)
-                and not m.get(SHARED))
+        # FIRST every game: share units, BEFORE the hero is picked. Share-Units is a
+        # persistent alliance toggle, so it also covers the hero (picked next) + all
+        # future units. No hero requirement — fires on the first in_game frame.
+        return twin["tag"] == "in_game" and not m.get(SHARED)
 
     def when_react(twin: GameState, _m: RoutineMemory) -> bool:
         # React fires ONLY when policy.decide (for THIS hero) has a real act this
@@ -160,10 +164,10 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
         return twin["tag"] == "in_game" and twin["stop_idle"] is True
 
     return [
-        Rule(name="pick", kind="flow", when=when_pick,
-             flow=("pick_hero", hero), once_key=PICKED),
         Rule(name="share", kind="flow", when=when_share,
              flow=("share", ""), once_key=SHARED),
+        Rule(name="pick", kind="flow", when=when_pick,
+             flow=("pick_hero", hero), once_key=PICKED),
         Rule(name="react", kind="react", when=when_react),
         Rule(name="send_gold", kind="flow", when=when_send_gold,
              flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}")),

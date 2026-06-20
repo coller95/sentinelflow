@@ -75,13 +75,19 @@ class TestCommonRules(unittest.TestCase):
         self.cfg = config_for("frog")
         self.rules = make_common_rules(self.cfg)
 
-    def test_no_hero_picks(self) -> None:
-        # in_game, nothing selected -> the pick rule (top priority) is chosen.
+    def test_share_first_before_pick(self) -> None:
+        # FIRST every game: share fires BEFORE pick, even with NO hero (Share-Units
+        # is a persistent toggle covering the hero picked next).
         twin = _twin(present=False, is_hero=None)
-        self.assertEqual(_pick(twin, self.rules, {}), "pick")
+        self.assertEqual(_pick(twin, self.rules, {}), "share")
 
-    def test_hero_present_not_shared_shares(self) -> None:
-        # hero up, share not yet done -> share (pick's `when` is now False).
+    def test_shared_then_no_hero_picks(self) -> None:
+        # once shared, NO hero -> pick is chosen (share spent by memory).
+        twin = _twin(present=False, is_hero=None)
+        self.assertEqual(_pick(twin, self.rules, {SHARED: True}), "pick")
+
+    def test_hero_present_not_shared_still_shares(self) -> None:
+        # hero up but not yet shared -> share (it never required a hero).
         twin = _twin(present=True, is_hero=True)
         self.assertEqual(_pick(twin, self.rules, {}), "share")
 
