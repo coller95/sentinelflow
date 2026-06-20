@@ -126,11 +126,12 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
     for (_h, ability), spec in heroes.ABILITIES.items():
         if heroes.find_ability(hero, ability) != spec:   # belongs to `hero` (alias-resolved)
             continue
-        col, row = _slot_of(spec["activate"])
+        activate = heroes.ability_activate(spec)
+        col, row = _slot_of(activate)
         if _ready(state, col, row):
             out.append({"action": "cast", "ability": ability,
                         "reason": f"{ability} ready (slot {col},{row})",
-                        "target": spec["activate"], "aim_target": spec["target"]})
+                        "target": activate, "aim_target": spec["target"]})
 
     if not out:
         out.append({"action": "idle", "ability": None, "reason": "hero up, nothing threatening", "target": None})

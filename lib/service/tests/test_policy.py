@@ -27,9 +27,12 @@ from apps.wc3 import heroes, policy  # noqa: E402
 from apps.wc3.coupler import WC3Coupler  # noqa: E402
 from core.engine.model import GameState, MinimapState, Selection, Slot  # noqa: E402
 
-# The stack_buff slot (col2,row3) and its activate coord, per heroes.ABILITIES.
-STACK_SLOT = (2, 3)
-STACK_TARGET = (0.833, 0.948)
+# The stack_buff slot + its DERIVED activate coord, read straight off the registry
+# spec (no hand-measured literal): cell -> STACK_SLOT, card_cell(cell) -> the click.
+_STACK_SPEC = heroes.find_ability("frog", "stack_buff")
+assert _STACK_SPEC is not None
+STACK_SLOT = _STACK_SPEC["cell"]
+STACK_TARGET = heroes.ability_activate(_STACK_SPEC)
 
 
 _NO_MINIMAP = object()   # sentinel: no minimap attached (vs a present flag of None)

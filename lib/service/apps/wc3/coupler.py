@@ -58,9 +58,11 @@ EMPTY_FLOOR: float = float(os.environ.get("SF_CARD_EMPTY_FLOOR", "25.0"))
 READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "40.0"))
 
 # Half-extent of a card cell box, NORMALIZED, around the cell centre. Rough — the
-# brightness read just needs to sit inside one icon, not span its neighbours.
-_CELL_HALF_W: float = 0.025
-_CELL_HALF_H: float = 0.035
+# brightness read just needs to sit inside one icon, not span its neighbours. Sourced
+# from heroes so the ability cooldown_region (heroes.ability_cooldown_region) samples
+# the IDENTICAL box this twin read uses for cell.ready (single source of truth).
+_CELL_HALF_W: float = heroes.CELL_HALF_W
+_CELL_HALF_H: float = heroes.CELL_HALF_H
 
 # The command-card STOP cell (col,row, 1-based) whose LIT state means the hero is
 # in STOP/idle mode (a stop button reads light-on when the unit is idle). Derived
@@ -642,7 +644,7 @@ class WC3Coupler:
             spec = next((s for (_h, a), s in heroes.ABILITIES.items() if a == ability), None)
         if spec is None:
             return
-        activate = decision["target"] or spec["activate"]
+        activate = decision["target"] or heroes.ability_activate(spec)
         aim = decision.get("aim_target") or spec["target"] or (0.5, 0.45)
         # select_key TWICE: the 2nd press centres the camera on the hero's CURRENT
         # spot so the aim lands wherever it wandered (the in-game centring fact).

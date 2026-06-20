@@ -15,6 +15,7 @@ HUD label used to VERIFY the right barracks is selected (and, later, to detect i
 """
 from __future__ import annotations
 
+import os
 from typing import NotRequired, TypedDict
 
 from core.engine.affordance import OptionSpec
@@ -109,40 +110,80 @@ LEARN_BUTTON: tuple[float, float] = card_cell(4, 2)
 
 
 # --- ABILITY REGISTRY -------------------------------------------------------
-# An in-game ability = a castable command-card icon with a cooldown. The MODEL
-# (discover -> record -> infer): discovery measured the facts below; we RECORD
-# them here so the runtime INFERS readiness cheaply (read the cooldown_region's
-# brightness via the generic state sensor; mean > ready_threshold == ready).
-# All coords/regions NORMALIZED [0,1]. Adding an ability is one line here.
+# An in-game ability = a castable command-card icon with a cooldown. The MODEL is
+# now CELL-DERIVED: the ONLY positional datum is the command-card `cell` (col,row)
+# the ability sits in. Everything else DERIVES from the fixed card grid + the
+# generic twin cell.ready signal:
+#   - the activate click          = card_cell(cell)                (ability_activate)
+#   - the cooldown brightness box = the SAME box the coupler card read uses, around
+#     card_cell(cell)                                              (ability_cooldown_region)
+#   - the ready threshold         = the generic card ready floor   (ability_ready_threshold)
+# So discovery only has to fill cell/hotkey/targeted/target per hero (the tooltip
+# sweep), not hand-measure coords/regions/thresholds. All coords/regions
+# NORMALIZED [0,1]. Adding an ability is one CELL line here.
+
+# Half-extent of a card cell brightness box, NORMALIZED, around the cell centre.
+# THE single source of truth — the coupler card read (_CELL_HALF_W/_CELL_HALF_H in
+# coupler.py) imports THESE, so the derived cooldown_region samples the SAME box the
+# twin's cell.ready reads (they cannot drift).
+CELL_HALF_W: float = 0.025
+CELL_HALF_H: float = 0.035
+
+# The generic card "ready" floor (mean cell brightness above this == off cooldown),
+# shared with the coupler twin (READY_FLOOR / SF_CARD_READY_FLOOR). The option model
+# + cast planner read THIS instead of a per-ability hand-measured threshold.
+CARD_READY_FLOOR: float = float(os.environ.get("SF_CARD_READY_FLOOR", "40.0"))
+
 
 class AbilitySpec(TypedDict):
-    hero: str                                        # a HEROES key (the owner)
-    select_key: str                                  # hotkey that selects the hero (e.g. "F1")
-    activate: tuple[float, float]                    # command-card cell to activate the ability
-    cooldown_region: tuple[float, float, float, float]  # (nx0,ny0,nx1,ny1) the icon's brightness box
-    ready_threshold: float                           # mean brightness above this == off cooldown
-    target: tuple[float, float] | None               # cast target (None = no target / self)
+    hero: str                            # a HEROES key (the owner)
+    select_key: str                      # hotkey that selects the hero (e.g. "F1")
+    cell: tuple[int, int]                # command-card cell (col,row, 1-based) — the
+                                         # ONLY positional field; everything derives.
+    hotkey: str | None                   # the ability's OWN hotkey to press; None ->
+                                         # click the cell to activate.
+    targeted: bool                       # True == needs an aim click after activation
+    target: tuple[float, float] | None   # the aim coord when targeted (else None)
 
 
 # (hero, ability) -> spec. Verified LIVE (2-instance recon, this session):
 # clawed/frog stack_buff = +20 all stats to a friendly unit (stacks); cast confirmed
-# ("A blessing of the night", +20 Str/Agi/Int in the stat panel). Command-card
-# row3/col2 (0.833,0.948). LIVE CORRECTIONS to the discovery estimates:
-#  - target: (0.5,0.45) MISSED the hero; (0.461,0.406) lands on it after F1+F1
-#    centres the camera (select_key pressed twice -> hero at this point).
-#  - ready_threshold: the cooldown box reads ~51 READY vs ~33-36 ON COOLDOWN (NOT
-#    the ~9 first guessed — that was the "must target a unit" error state). 30 does
-#    NOT separate (33>30 reads ready mid-cooldown); 44 is the clean midpoint.
+# ("A blessing of the night", +20 Str/Agi/Int in the stat panel). Its old hand-measured
+# activate (0.833,0.948) maps, via the SAME nearest-grid logic the policy uses
+# (_slot_of: col nearest 0.833 -> col2, row nearest 0.948 -> row3), to CELL (2,3) —
+# so cell=(2,3); card_cell(2,3)=(0.833,0.942) reproduces the activate within rounding
+# and the derived box reproduces the old (0.805,0.917,0.8625,0.975) within rounding.
+# targeted=True (an aim click follows); target (0.461,0.406) lands on the hero after
+# F1+F1 centres the camera. hotkey=None (it was activated by clicking the cell).
 ABILITIES: dict[tuple[str, str], AbilitySpec] = {
     ("clawed", "stack_buff"): {
         "hero": "clawed",
         "select_key": "F1",
-        "activate": (0.833, 0.948),
-        "cooldown_region": (0.805, 0.917, 0.8625, 0.975),
-        "ready_threshold": 44.0,
+        "cell": (2, 3),
+        "hotkey": None,
+        "targeted": True,
         "target": (0.461, 0.406),
     },
 }
+
+
+def ability_activate(spec: AbilitySpec) -> tuple[float, float]:
+    """The normalized click target that activates the ability = its card cell."""
+    return card_cell(*spec["cell"])
+
+
+def ability_cooldown_region(spec: AbilitySpec) -> tuple[float, float, float, float]:
+    """The NORMALIZED brightness box around the ability's card cell — the SAME box
+    (CELL_HALF_W/CELL_HALF_H) the coupler twin reads for cell.ready, so the option
+    model's cooldown sample agrees with the twin's readiness read."""
+    cx, cy = card_cell(*spec["cell"])
+    return (cx - CELL_HALF_W, cy - CELL_HALF_H, cx + CELL_HALF_W, cy + CELL_HALF_H)
+
+
+def ability_ready_threshold() -> float:
+    """The generic card ready floor used for ALL abilities (no per-ability value);
+    a cell brighter than this is off cooldown. Shared with the coupler READY_FLOOR."""
+    return CARD_READY_FLOOR
 
 # Hero aliases resolve through HEROES, but the ABILITIES table is keyed by the
 # canonical hero name; this maps any alias to the canonical key for lookup.
@@ -227,9 +268,9 @@ def ability_option_specs() -> list[OptionSpec]:
             "intent": f"cast_{ability}",
             "detector": "state",
             "state_key": f"cd_{hero}_{ability}",
-            "threshold": ab["ready_threshold"],
+            "threshold": ability_ready_threshold(),
             "gate_anchor": "hud_menubar",
-            "activate": ab["activate"],
+            "activate": ability_activate(ab),
             "select_key": ab["select_key"],
             "unavailable_reason": "on cooldown",
         })
@@ -240,5 +281,5 @@ def ability_cooldown_regions() -> dict[str, tuple[float, float, float, float]]:
     """The cooldown brightness region per ability state_key (cd_<hero>_<ability>),
     so /situation can sample them into Situation["state"] for the state-detector
     options — independent of any running planner."""
-    return {f"cd_{hero}_{ability}": ab["cooldown_region"]
+    return {f"cd_{hero}_{ability}": ability_cooldown_region(ab)
             for (hero, ability), ab in ABILITIES.items()}

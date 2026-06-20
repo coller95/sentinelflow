@@ -498,8 +498,9 @@ def make_cast(spec: str) -> tuple[CastPlanner, str]:
     indefinite = count <= 0
     cap = 100_000 if indefinite else count * 40 + 20
     return (CastPlanner(
-        select_key=ab["select_key"], activate=ab["activate"], target=target,
-        cooldown_region=ab["cooldown_region"], ready_threshold=ab["ready_threshold"],
+        select_key=ab["select_key"], activate=heroes.ability_activate(ab), target=target,
+        cooldown_region=heroes.ability_cooldown_region(ab),
+        ready_threshold=heroes.ability_ready_threshold(),
         count=(0 if indefinite else count), settle=float(os.environ.get("CAST_SETTLE", "0.6")),
         wait_settle=float(os.environ.get("CAST_WAIT", "1.0")), max_steps=cap), "")
 

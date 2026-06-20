@@ -34,7 +34,13 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from apps.wc3.heroes import find_ability  # noqa: E402
+from apps.wc3.heroes import (  # noqa: E402
+    ability_activate,
+    ability_cooldown_region,
+    ability_ready_threshold,
+    card_cell,
+    find_ability,
+)
 from core.engine import detect  # noqa: E402
 
 
@@ -65,14 +71,42 @@ class TestAbilityRegistry(unittest.TestCase):
         spec = find_ability("clawed", "stack_buff")
         self.assertIsNotNone(spec)
         assert spec is not None
-        self.assertEqual(spec["activate"], (0.833, 0.948))
-        self.assertEqual(spec["ready_threshold"], 44.0)
+        # the ONLY positional datum is the card cell; everything else derives.
+        self.assertEqual(spec["cell"], (2, 3))
+        self.assertTrue(spec["targeted"])
+        self.assertEqual(spec["target"], (0.461, 0.406))
         # the frog alias resolves to the same spec.
         self.assertEqual(find_ability("frog", "stack_buff"), spec)
 
     def test_unknown_ability(self) -> None:
         self.assertIsNone(find_ability("clawed", "nope"))
         self.assertIsNone(find_ability("nobody", "stack_buff"))
+
+
+# ---- 2b. the CELL-DERIVE helpers (no hand-measured activate/region/threshold) -
+class TestAbilityDerive(unittest.TestCase):
+    def test_activate_is_card_cell(self) -> None:
+        spec = find_ability("clawed", "stack_buff")
+        assert spec is not None
+        self.assertEqual(ability_activate(spec), card_cell(*spec["cell"]))
+
+    def test_cooldown_region_box_around_cell(self) -> None:
+        spec = find_ability("clawed", "stack_buff")
+        assert spec is not None
+        cx, cy = card_cell(*spec["cell"])
+        box = ability_cooldown_region(spec)
+        # a normalized 4-tuple box centred on the cell (half-extent 0.025/0.035).
+        self.assertEqual(len(box), 4)
+        self.assertAlmostEqual(box[0], cx - 0.025)
+        self.assertAlmostEqual(box[1], cy - 0.035)
+        self.assertAlmostEqual(box[2], cx + 0.025)
+        self.assertAlmostEqual(box[3], cy + 0.035)
+        self.assertTrue(all(0.0 <= v <= 1.0 for v in box))
+
+    def test_ready_threshold_is_float(self) -> None:
+        thr = ability_ready_threshold()
+        self.assertIsInstance(thr, float)
+        self.assertGreater(thr, 0.0)
 
 
 # ---- 3. the cast-when-ready DECISION (drive the server-side behaviour) ------
@@ -150,8 +184,11 @@ class TestCastDecision(unittest.TestCase):
 
     def _drive(self, readings: list[float], spec: str) -> _Effector:
         planner, _ = flows.make_cast(spec)
-        # the planner declares the region the service would sample (proves the seam).
-        self.assertEqual(planner_regions(planner), {"cooldown": (0.805, 0.917, 0.8625, 0.975)})
+        # the planner declares the region the service would sample (proves the seam) —
+        # now DERIVED from the ability's card cell (matches the twin's cell.ready box).
+        ab = find_ability("frog", "stack_buff")
+        assert ab is not None
+        self.assertEqual(planner_regions(planner), {"cooldown": ability_cooldown_region(ab)})
         eff = _Effector()
         _run(behaviour.run_behaviour(
             _CooldownSensor(readings), eff, planner, goal="",
@@ -162,7 +199,10 @@ class TestCastDecision(unittest.TestCase):
         # READY (55 > 30): one cast == a chained activate click + target click.
         eff = self._drive([55.0], "frog stack_buff 1")
         clicks = eff.clicks()
-        self.assertEqual(clicks, [(0.833, 0.948), (0.461, 0.406)])    # activate, target
+        ab = find_ability("frog", "stack_buff")
+        assert ab is not None
+        # activate = the DERIVED card-cell coord, then the aim target.
+        self.assertEqual(clicks, [ability_activate(ab), (0.461, 0.406)])
         # the hero was selected with F1 twice (select + camera-centre) before casting.
         self.assertEqual(eff.keys()[:2], ["F1", "F1"])
 
@@ -174,6 +214,16 @@ class TestCastDecision(unittest.TestCase):
     def test_unknown_ability_exits(self) -> None:
         with self.assertRaises(ValueError):
             flows.make_cast("frog nope")
+
+    def test_make_cast_builds_from_cell_schema(self) -> None:
+        # make_cast builds a CastPlanner purely from the CELL-derived fields.
+        planner, _ = flows.make_cast("frog stack_buff 1")
+        ab = find_ability("frog", "stack_buff")
+        assert ab is not None
+        self.assertEqual(planner.activate, ability_activate(ab))
+        self.assertEqual(planner.cooldown_region, ability_cooldown_region(ab))
+        self.assertEqual(planner.ready_threshold, ability_ready_threshold())
+        self.assertEqual(planner.select_key, ab["select_key"])
 
 
 if __name__ == "__main__":

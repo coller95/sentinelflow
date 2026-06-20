@@ -32,8 +32,10 @@ from core.engine.behaviour import Outcome  # noqa: E402
 from core.engine.model import GameState, MinimapState, Selection, Slot  # noqa: E402
 
 MINIMAP_REGION = (0.0125, 0.7875, 0.1875, 0.9604)   # apps/wc3/coupler._MINIMAP_REGION
-STACK_ACTIVATE = (0.833, 0.948)                      # heroes.ABILITIES stack_buff icon
-STACK_AIM = (0.461, 0.406)                           # ... and its cast aim
+_STACK_SPEC = heroes.find_ability("frog", "stack_buff")
+assert _STACK_SPEC is not None
+STACK_ACTIVATE = heroes.ability_activate(_STACK_SPEC)   # stack_buff icon (DERIVED from its cell)
+STACK_AIM = (0.461, 0.406)                              # ... and its cast aim
 
 
 def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = True,

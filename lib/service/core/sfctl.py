@@ -182,6 +182,57 @@ def cmd_discover(args: list[str]) -> None:
         print(out)
 
 
+# The fixed command-card grid (4 cols x 3 rows), NORMALIZED. MIRRORS
+# apps/wc3/heroes.CARD_COL_X / CARD_ROW_Y (core/ must not import apps/, so the
+# calibration tool keeps its own copy — keep these two in sync). Used only as a
+# FALLBACK when /state carries no card cells (e.g. no hero selected yet); when it
+# does, the live cell nx/ny win.
+_CARD_COL_X: tuple[float, ...] = (0.775, 0.833, 0.891, 0.949)
+_CARD_ROW_Y: tuple[float, ...] = (0.788, 0.865, 0.942)
+
+
+def _card_cells() -> dict[tuple[int, int], tuple[float, float]]:
+    """The 12 command-card cell coords (col,row)->(nx,ny): the live twin's cells
+    (GET /state) when present, else the fixed-grid fallback above."""
+    cells: dict[tuple[int, int], tuple[float, float]] = {}
+    try:
+        s = get_json("/state")
+        for c in cast("list[JSON]", s.get("card", [])):
+            cells[(int(c["col"]), int(c["row"]))] = (float(c["nx"]), float(c["ny"]))
+    except Exception:
+        pass
+    if len(cells) == 12:
+        return cells
+    return {(col, row): (_CARD_COL_X[col - 1], _CARD_ROW_Y[row - 1])
+            for col in range(1, 5) for row in range(1, 4)}
+
+
+def cmd_discover_card(args: list[str]) -> None:
+    """Calibration sweep: hover EACH of the 12 command-card cells (NO click) and save
+    its tooltip crop, so an agent/vision can read cell -> (name, hotkey, targeted)
+    per hero (the data heroes.AbilitySpec needs). Usage:
+      sf discover-card <name>
+    Saves /tmp/<name>-cardtip-<col><row>.png per cell and prints a manifest line
+    `col,row -> file` each. Reuses the hover+grid tooltip machinery (no VLM call —
+    the read is done off-process at calibration time). Tooltip region defaults to the
+    in-game command-tooltip box (native "398 260 640 342"); SF_TIP_REGION overrides;
+    HOVER_SETTLE tunes the dwell (default 0.9s)."""
+    region = os.environ.get("SF_TIP_REGION", "398 260 640 342").split()
+    q = "&".join(f"{k}={int(float(v))}" for k, v in zip(("x0", "y0", "x1", "y1"), region, strict=False))
+    settle = float(os.environ.get("HOVER_SETTLE", "0.9"))
+    cells = _card_cells()
+    for row in range(1, 4):
+        for col in range(1, 5):
+            nx, ny = cells[(col, row)]
+            post("/move", {"nx": nx, "ny": ny})
+            time.sleep(settle)
+            data = req("GET", f"/grid?{q}").read()
+            out = f"/tmp/{NAME}-cardtip-{col}{row}.png"
+            with open(out, "wb") as fh:
+                fh.write(data)
+            print(f"{col},{row} -> {out}")
+
+
 def cmd_phase(args: list[str]) -> None:
     if "--anchor" in args:
         name = args[args.index("--anchor") + 1]
@@ -527,6 +578,8 @@ def main(argv: list[str]) -> None:
         cmd_hover(rest)
     elif cmd == "discover":
         cmd_discover(rest)
+    elif cmd == "discover-card":
+        cmd_discover_card(rest)
     elif cmd == "move":
         post("/move", {"nx": float(rest[0]), "ny": float(rest[1])})
     elif cmd == "click":
