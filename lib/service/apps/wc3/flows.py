@@ -244,15 +244,22 @@ def make_learn_skill(spec: str) -> tuple[ScriptPlanner, str]:
 
 def make_upskill(hero: str) -> tuple[ScriptPlanner, str]:
     """Spend skill points for `hero` (in-game): select the hero (F1), open the skill
-    menu (heroes.OPEN_SKILLS_KEY), press each skill hotkey in the hero's learn order
-    (heroes.skill_order, from HEROES[hero]["skills"]; top-priority first; pressing a
-    maxed/locked skill is a harmless no-op so
-    one fixed sequence covers every level), close with Esc. All KEYS (force_key) —
-    no coords, so it's robust to camera/res. One uninterrupted script."""
-    keys = heroes.skill_order(hero)
-    if keys is None:
+    menu (heroes.OPEN_SKILLS_KEY), press the FRONT-LOADED 2nd-skill hotkey
+    (heroes.SECOND_SKILL_KEY, "w" — the stack_buff enabler) THEN each skill hotkey in
+    the hero's stated learn order (heroes.skill_order, from HEROES[hero]["skills"];
+    top-priority first), close with Esc. Pressing a maxed/locked skill is a harmless
+    WC3 no-op, so prepending "w" sinks each available point into the 2nd skill until
+    it maxes at rank 3 (hero L1/3/5; the off-levels 2/4 carry no basic point so the
+    extra press no-ops there too) — after which "w" no-ops and the run follows the
+    stated order. One fixed sequence covers every level (no rank/level tracking). All
+    KEYS (force_key) — no coords, so it's robust to camera/res. One uninterrupted
+    script; the routine fires it REPEATEDLY (on a cooldown) so each level-up's fresh
+    point gets spent."""
+    order = heroes.skill_order(hero)
+    if order is None:
         known = sorted(h for h in heroes.HEROES if heroes.skill_order(h))
         raise ValueError(f"no skill order for hero {hero!r} for upskill (known: {known})")
+    keys = [heroes.SECOND_SKILL_KEY] + order
     select_hero: IntentId = "select_hero"
     open_skills: IntentId = "open_skills"
     learn_key: IntentId = "learn_skill_key"
@@ -260,6 +267,14 @@ def make_upskill(hero: str) -> tuple[ScriptPlanner, str]:
     steps = [Step(select_hero, via="key", force_key="F1", settle=0.4),
              Step(open_skills, force_key=heroes.OPEN_SKILLS_KEY, settle=0.4)]
     steps += [Step(learn_key, force_key=k, settle=0.2) for k in keys]
+    # ALWAYS close with Esc — UNCONDITIONALLY the LAST step, never gated on a key being
+    # learnable. A maxed/locked skill press is a harmless WC3 no-op and the Esc still
+    # fires after, so a completed pass NEVER leaves the learn page open (the hero is
+    # never stranded). A partial/failed run is also safe: a silently-failed open_skills
+    # makes the trailing skill-key presses harmless no-ops and the final Esc a harmless
+    # no-op on the plain HUD — so no panel is left open either way. The real cure for
+    # the stranded-hero symptom is the routine's when_upskill gate (don't OPEN without
+    # a point), not this close step, which was already sound.
     steps.append(Step(close_menu, force_key="Escape", settle=0.3))
     return (ScriptPlanner(steps, goal_tag=None), "")
 
@@ -548,6 +563,22 @@ def _left_lan(s: Situation) -> bool:
 
 
 # ---- the join refresh-bounce wrapper (resolution #5) ------------------------
+# The join budget. The LAN list isn't live (CLAUDE.md) and a HUMAN host may take a
+# long time to appear, so the DEFAULT is effectively UNBOUNDED — keep bouncing
+# (Esc -> `l`) until the host shows and the join takes. Cap with SF_JOIN_BOUNCES=<n>
+# (0/unset = infinite). max_steps is set so the engine treats the join as
+# LONG-RUNNING (opts out of stuck-detection on the recurring `lan` tag). The runner
+# Step `timeout` is the real wall-clock ceiling (recon's short join timeout bounds
+# it regardless of these caps).
+_INFINITE_STEPS = 1_000_000
+
+
+def _join_bounces() -> int:
+    """The bounce cap: SF_JOIN_BOUNCES (>0), else infinite (a human host is slow)."""
+    n = int(os.environ.get("SF_JOIN_BOUNCES", "0"))
+    return n if n > 0 else _INFINITE_STEPS
+
+
 @dataclass
 class JoinGuard:
     """Wraps the join ScriptPlanner to inject the LAN refresh-bounce (back->lan)
@@ -562,7 +593,10 @@ class JoinGuard:
     fires per failed cycle, not mid-cycle, and is capped at max_bounces."""
     inner: ScriptPlanner
     race: tuple[tuple[float, float], tuple[float, float]] = ((0.0, 0.0), (0.0, 0.0))
-    max_bounces: int = 4
+    max_bounces: int = field(default_factory=_join_bounces)
+    # >0 => the engine runs the join LONG (opts out of stuck-detection on recurring
+    # `lan`), so infinite bounces actually get to fire (see planner_max_steps).
+    max_steps: int = _INFINITE_STEPS
     _bounces: int = 0
     _navs: int = 0
     _joined: bool = False

@@ -4,7 +4,8 @@ twin, ask the policy, ENACT the top decision. Deviceless: a scripted FakeTwinSou
 feeds GameStates, the real apps.wc3.policy.decide decides, the real
 WC3Coupler.enact maps to device ops, and a FakeEffector records them. No live game.
 
-Covers: a ready ability -> the cast chain (select x2 + icon + aim); enemy_near_base
+Covers: a ready ability -> the cast chain (select + portrait-locate + icon + aim);
+enemy_near_base
 -> a single minimap recentre click (retreat); no hero -> the select hotkey; idle ->
 no device act; starting/ending outside in_game -> a clean stop; unknown -> waits;
 max_steps -> the maintain loop's normal end.
@@ -36,6 +37,7 @@ _STACK_SPEC = heroes.find_ability("frog", "stack_buff")
 assert _STACK_SPEC is not None
 STACK_ACTIVATE = heroes.ability_activate(_STACK_SPEC)   # stack_buff icon (DERIVED from its cell)
 STACK_AIM = (0.461, 0.406)                              # ... and its cast aim
+HERO_PORTRAIT = (0.284, 0.900)                          # apps/wc3/coupler._HERO_PORTRAIT (portrait-locate)
 
 
 def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = True,
@@ -57,7 +59,8 @@ def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = 
         mm = {"enemy_strength": 0.2 if enemy_near_base else 0.0, "own_strength": 0.1,
               "camera": (0.1, 0.9), "enemy_near_base": enemy_near_base}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None, "minimap": mm,
-            "gold": None, "stop_idle": None}
+            "gold": None, "stop_idle": None, "skill_point": None,
+            "hero_present": None}
 
 
 class FakeTwinSource:
@@ -112,8 +115,9 @@ def _run(script: list[GameState], **kw: Any) -> tuple[Outcome, FakeEffector]:
 class TestActor(unittest.TestCase):
     def test_cast_then_game_ends(self) -> None:
         out, eff = _run([_twin(ready=True), _twin(tag="main_menu")])
+        # cast chain: select (F1) -> portrait-locate -> arm icon -> aim (targeted).
         self.assertEqual(eff.acts(), [
-            ("key", "F1"), ("key", "F1"),
+            ("key", "F1"), ("click", HERO_PORTRAIT),
             ("click", STACK_ACTIVATE), ("click", STACK_AIM)])
         self.assertTrue(out["ok"])
         self.assertIn("left in_game", out["reason"])

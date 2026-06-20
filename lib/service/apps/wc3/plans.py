@@ -26,24 +26,23 @@ if _SVC not in sys.path:
 from core.runner import Step  # noqa: E402
 
 # The JOINER autopilot (single instance, all steps target "self"): the human hosts
-# a LAN game; the bot joins and plays the fixed opening. Each step mirrors exactly
-# what was hand-driven this session:
+# a LAN game; the bot joins, then HANDS OFF to the in-game ROUTINE for all play.
 #   1. drive to the LAN screen (so the host's game list is visible).
 #   2. join — selects the row, clicks Join, AND sets the bot's race to Human
 #      (JoinGuard). Then GATE on in_game: the "wait for the human to press Start"
 #      beat (long timeout — the human may take a while).
-#   3. share units with the ally (F11 -> tick -> Accept).
-#   4. pick the frog hero (Clawed; registry-verified barracks).
-#   5. learn the 2nd skill (F1 -> learn button -> card cell col2/row1).
-#   6. cast stack_buff FOREVER (maintain the +20-all-stats cycle until the game
-#      ends). Terminal — runs until defeat/leave; the long timeout reflects that.
+#   3. play — run the in-game ROUTINE (the prioritized rule engine over the twin,
+#      apps/wc3/routine.py). The routine OWNS the full opening now: it shares units,
+#      picks the frog hero, LEARNS its skills, then reacts (retreat/cast) each cycle
+#      — share+pick+upskill+react as DATA (DEFAULT_RULESET), not separate plan Steps.
+#      This is terminal: the routine maintains play until the game ends (defeat/leave),
+#      so the long timeout reflects a whole game. The earlier separate share/pick/learn
+#      Steps are GONE — keeping them would double-pick (the routine's pick rule gates
+#      on its OWN fresh PICKED memory and would re-pick a hero the plan already picked).
 GAME_PLAN: list[Step] = [
     Step("to LAN",       behaviour="drive", goal="lan", until="lan", timeout=60),
-    Step("join + race",  behaviour="join",  until="in_game", timeout=300),
-    Step("share units",  behaviour="share"),
-    Step("pick frog",    behaviour="pick_hero", goal="frog"),
-    Step("learn skill",  behaviour="learn", goal="F1 2 1"),
-    Step("cast forever", behaviour="cast", goal="frog stack_buff forever", timeout=86_400),
+    Step("join + race",  behaviour="join",  until="in_game", timeout=86_400),
+    Step("play",         behaviour="routine", goal="frog", timeout=86_400),
 ]
 
 
@@ -61,7 +60,7 @@ RECON_PLAN: list[Step] = [
     Step("boot join",  target="join", boot=True, until="main_menu", timeout=45),
     Step("host->lobby", target="host", behaviour="host", goal="lobby", until="lobby"),
     Step("join->lan",  target="join", behaviour="drive", goal="lan", until="lan"),
-    Step("join",       target="join", behaviour="join", until="!lan", timeout=20),
+    Step("join",       target="join", behaviour="join", until="!lan", timeout=120),
     Step("host start", target="host", behaviour="start", goal="in_game"),
     Step("host loads", target="host", until="in_game", timeout=60),
     Step("join loads", target="join", until="in_game", timeout=60),

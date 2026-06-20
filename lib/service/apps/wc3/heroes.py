@@ -222,6 +222,16 @@ _HERO_CANON: dict[str, str] = {"frog": "clawed"}
 # measured live on OUR render.)
 OPEN_SKILLS_KEY = "o"
 
+# Dark-map command-card SKILL SLOT -> hotkey convention: the 5 basic-skill slots are
+# learned by the keys q/w/e/r/t (slot 1=q, 2=w, 3=e, 4=r, 5=t). So "the 2nd skill"
+# is hotkey "w" — the stack_buff enabler we FRONT-LOAD in make_upskill (prepended to
+# the hero's stated order so its point is spent first each pass; once that skill maxes
+# at rank 3 the extra press is a harmless WC3 no-op and the stated order takes over).
+SKILL_SLOT_HOTKEYS: tuple[str, ...] = ("q", "w", "e", "r", "t")
+# The 2nd skill's hotkey ("w"), env-overridable (SF_UPSKILL_FRONTLOAD). Named/derived
+# from the slot convention rather than a bare literal in flows.py.
+SECOND_SKILL_KEY = os.environ.get("SF_UPSKILL_FRONTLOAD", SKILL_SLOT_HOTKEYS[1])
+
 
 def skill_order(hero: str) -> list[str] | None:
     """The upskill learn-key order for `hero` (alias-resolved), or None if the hero

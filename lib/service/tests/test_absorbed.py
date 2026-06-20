@@ -42,7 +42,8 @@ def _state(tag: str = "in_game", *, present: bool = True,
                       "hp_frac": hp_frac, "mana_frac": mana_frac}
     mm: MinimapState | None = None
     return {"tag": tag, "selection": sel, "card": card, "lobby": None,
-            "minimap": mm, "gold": None, "stop_idle": None}
+            "minimap": mm, "gold": None, "stop_idle": None, "skill_point": None,
+            "hero_present": None}
 
 
 # The expected learn orders, folded from the old SKILLS dict into HEROES["skills"].
@@ -154,19 +155,26 @@ class TestUpskill(unittest.TestCase):
         assert isinstance(planner, ScriptPlanner)
         self.assertEqual(goal, "")
         keys = [s.force_key for s in planner.steps]
-        # select (F1), open menu (o), the 5 skill keys in the hero's order, close.
-        self.assertEqual(keys, ["F1", "o", "t", "e", "w", "q", "r", "Escape"])
-        # the middle 5 == the learn order for frog (now in HEROES["skills"]).
-        self.assertEqual(keys[2:7], heroes.skill_order("frog"))
+        # select (F1), open menu (o), the FRONT-LOADED 2nd skill ("w") then the hero's
+        # stated order, close. The "w" is prepended (its point is spent first each pass
+        # until stack_buff maxes; pressing a maxed skill is a harmless WC3 no-op).
+        self.assertEqual(keys,
+                         ["F1", "o", "w", "t", "e", "w", "q", "r", "Escape"])
+        # the press order STARTS with the 2nd-skill hotkey, then the stated order.
+        self.assertEqual(keys[2], heroes.SECOND_SKILL_KEY)
+        self.assertEqual(keys[3:8], heroes.skill_order("frog"))
 
     def test_upskill_every_key_hero_sequence_matches_data(self) -> None:
-        # data-driven: a typo in ANY hero's skill order is caught here, not live.
+        # data-driven: a typo in ANY hero's skill order is caught here, not live. The
+        # built sequence front-loads the 2nd-skill hotkey before the stated order.
         for hero, order in _KEY_HEROES.items():
             planner, _ = flows.make_upskill(hero)
             assert isinstance(planner, ScriptPlanner)
             keys = [s.force_key for s in planner.steps]
-            self.assertEqual(keys, ["F1", heroes.OPEN_SKILLS_KEY, *order, "Escape"],
-                             f"upskill sequence wrong for {hero}")
+            self.assertEqual(
+                keys,
+                ["F1", heroes.OPEN_SKILLS_KEY, heroes.SECOND_SKILL_KEY, *order, "Escape"],
+                f"upskill sequence wrong for {hero}")
 
     def test_upskill_frog_aliases_clawed(self) -> None:
         self.assertEqual(heroes.skill_order("frog"), heroes.skill_order("clawed"))
@@ -257,7 +265,7 @@ class TestMakePlanner(unittest.TestCase):
         assert isinstance(p, ScriptPlanner)
         self.assertIs(guard, flows.guard_in_game)
         self.assertEqual([s.force_key for s in p.steps],
-                         ["F1", "o", "t", "e", "w", "q", "r", "Escape"])
+                         ["F1", "o", "w", "t", "e", "w", "q", "r", "Escape"])
 
     def test_go_lane_and_lane_route_to_go_lane_planner(self) -> None:
         for name in ("go_lane", "lane"):

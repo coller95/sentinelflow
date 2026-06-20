@@ -60,7 +60,8 @@ class TestSlotSchema(unittest.TestCase):
                           "hp_frac": None, "mana_frac": None}
         st: GameState = {"tag": "in_game", "selection": sel, "card": card,
                          "lobby": None, "minimap": None,
-                         "gold": None, "stop_idle": None}
+                         "gold": None, "stop_idle": None, "skill_point": None,
+                         "hero_present": None}
         self.assertEqual(len(st["card"]), 12)
 
 
@@ -215,6 +216,111 @@ class TestStopIdle(unittest.TestCase):
         self._in_game = False
         st = self.cpl.read_state(self._frame(255), SCREEN)
         self.assertIsNone(st["stop_idle"])
+
+
+class TestSkillPoint(unittest.TestCase):
+    """(e) read_state derives skill_point from the learn ("+") cell (4,2) GLOW.
+    A fully-bright card -> the learn cell reads above the hi floor -> skill_point
+    True; a dark card -> below the lo floor -> False; off in_game -> None. The
+    glow band (_LEARN_GLOW_HI/_LO) is NEEDS-LIVE-VERIFY, but the DERIVATION wiring
+    + the honest hi/lo/AMBIGUOUS->None classification is what this locks."""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+        self._in_game = True
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            return ({"hud_menubar": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                     "nw": 0.05, "nh": 0.05}} if self._in_game else {})
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _frame(self, value: int) -> str:
+        frame = np.full((H, W, 3), value, dtype=np.uint8)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_bright_learn_cell_has_point(self) -> None:
+        st = self.cpl.read_state(self._frame(255), SCREEN)   # learn cell glowing
+        self.assertIs(st["skill_point"], True)
+
+    def test_dark_learn_cell_no_point(self) -> None:
+        st = self.cpl.read_state(self._frame(0), SCREEN)     # learn cell inert
+        self.assertIs(st["skill_point"], False)
+
+    def test_off_in_game_skill_point_none(self) -> None:
+        self._in_game = False
+        st = self.cpl.read_state(self._frame(255), SCREEN)
+        self.assertIsNone(st["skill_point"])
+
+    def test_helper_ambiguous_band_is_none(self) -> None:
+        # A brightness landing BETWEEN _LEARN_GLOW_LO and _LEARN_GLOW_HI is honest
+        # UNKNOWN (None), not a forced bool — this feeds the gate's safety fallback.
+        from apps.wc3 import coupler as _c
+        mid = (_c._LEARN_GLOW_LO + _c._LEARN_GLOW_HI) / 2.0  # type: ignore[attr-defined]
+        col, row = _c._LEARN_CELL  # type: ignore[attr-defined]
+        card: list[Slot] = [{"col": col, "row": row, "nx": 0.0, "ny": 0.0,
+                             "brightness": mid, "occupied": True, "ready": True,
+                             "hotkey": None, "tooltip": None, "identity": None}]
+        self.assertIsNone(_c._skill_point(card))  # type: ignore[attr-defined]
+
+
+class TestHeroPresent(unittest.TestCase):
+    """(f) read_state derives hero_present from the PERSISTENT left-edge hero-list
+    ICON brightness (a portrait WC3 shows for every owned hero, ALWAYS — camera/
+    selection-independent). A bright icon box -> a portrait is there -> True; a dark
+    box -> no hero -> False; off in_game -> None. This is DISTINCT from
+    selection.is_hero (the pick rule gates on THIS to avoid re-picking; is_hero
+    false-positives on a starting unit). The exact icon coord/floor is
+    MEASURED-LIVE/NEEDS-LIVE-VERIFY; this locks the DERIVATION wiring."""
+
+    def setUp(self) -> None:
+        self.cpl = WC3Coupler()
+        self.cpl.load()
+        self._orig = detect.find_anchors
+        self._in_game = True
+
+        def _fake(frame: str, anchors: object, *, threshold: float = 0.0,
+                  canon: tuple[int, int] = (0, 0)) -> dict[str, object]:
+            return ({"hud_menubar": {"score": 0.99, "nx": 0.5, "ny": 0.5,
+                                     "nw": 0.05, "nh": 0.05}} if self._in_game else {})
+        detect.find_anchors = _fake  # type: ignore[assignment]
+
+    def tearDown(self) -> None:
+        detect.find_anchors = self._orig
+
+    def _frame(self, value: int) -> str:
+        frame = np.full((H, W, 3), value, dtype=np.uint8)
+        fd, path = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        cv2.imwrite(path, frame)
+        self.addCleanup(os.remove, path)
+        return path
+
+    def test_bright_icon_has_hero(self) -> None:
+        st = self.cpl.read_state(self._frame(255), SCREEN)   # icon portrait lit
+        self.assertIs(st["hero_present"], True)
+
+    def test_dark_icon_no_hero(self) -> None:
+        st = self.cpl.read_state(self._frame(0), SCREEN)     # empty left edge
+        self.assertIs(st["hero_present"], False)
+
+    def test_off_in_game_hero_present_none(self) -> None:
+        self._in_game = False
+        st = self.cpl.read_state(self._frame(255), SCREEN)
+        self.assertIsNone(st["hero_present"])
+
+    def test_helper_absent_cell_is_none(self) -> None:
+        from apps.wc3 import coupler as _c
+        self.assertIsNone(_c._skill_point([]))  # type: ignore[attr-defined]
 
 
 if __name__ == "__main__":

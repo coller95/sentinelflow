@@ -169,6 +169,20 @@ class GameState(TypedDict):
     # "Stop" cell being lit. None off in_game / until calibrated (so a routine rule
     # keying on idleness only fires once the coupler actually reads it).
     stop_idle: bool | None
+    # A hero skill point is unspent/available — derived in the coupler from the
+    # learn-button cell (4,2) GLOW (bright when a point is waiting). None off
+    # in_game OR when the glow read is AMBIGUOUS/uncalibrated (UNKNOWN is honest).
+    # A routine rule gating on it (e.g. upskill) treats None as "can't tell".
+    skill_point: bool | None
+    # We OWN a hero at all — derived in the coupler from the PERSISTENT left-edge
+    # hero-list ICON (a portrait button WC3 shows on the screen's left edge for every
+    # hero you own, ALWAYS, independent of selection or camera). True = the icon cell
+    # reads bright (a portrait is there); False = dark/empty (no hero owned). None off
+    # in_game OR when the read can't support a verdict (UNKNOWN is honest). DISTINCT
+    # from selection.is_hero (selection-based, false-positives on a starting unit at
+    # game start): this reads the left-edge OWNED-hero icon specifically. A routine
+    # pick rule gates on this (True -> a hero already exists -> don't re-pick).
+    hero_present: bool | None
 
 
 class Decision(TypedDict):

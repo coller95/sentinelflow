@@ -10,7 +10,9 @@ bot's reasoning).
 
 Policy (cheap-CV twin: selection + hp/mana + per-slot readiness + minimap threat):
   - not in_game            -> wait
-  - no hero selected       -> select_hero (so subsequent reads see the card)
+  - nothing selected       -> select_hero (so subsequent reads see the card; gated
+                              on selection.present ALONE — is_hero is perpetually
+                              None until phase-2 reads it, so it can't gate here)
   - enemy near base        -> `retreat` (recentre on base; pre-empts routine casts)
   - hp below LOW_HP        -> an `alert` Decision (no heal action exists yet)
   - each registered ability whose CARD SLOT is ready -> a `cast` Decision (carries
@@ -76,7 +78,7 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
 
     Priority (the list is ordered; consumers act on the first applicable):
       not in_game           -> wait
-      no hero selected      -> select_hero
+      nothing selected      -> select_hero (gated on selection.present ALONE)
       enemy near base       -> retreat (recentre on base — SNAPSHOT signal, the
                                minimap's enemy_near_base; pre-empts routine casts)
       hp below LOW_HP       -> alert (no heal action yet)
@@ -92,9 +94,13 @@ def decide(state: GameState, hero: str = "frog") -> list[Decision]:
         return [{"action": "wait", "ability": None, "reason": f"not in game (tag={tag})", "target": None}]
 
     sel = state["selection"]
-    if not sel["present"] or not sel["is_hero"]:
+    # Gate on selection.present ALONE: is_hero is perpetually None (phase-2, never
+    # read — see core/engine/model.Selection), so `not sel["is_hero"]` would always
+    # be True and trap the policy here forever, never casting. present-only is the
+    # intended "nothing selected -> reselect hero" invariant AND it unblocks casting.
+    if not sel["present"]:
         return [{"action": "select_hero", "ability": None,
-                 "reason": "no hero selected — select it to read/act on its abilities",
+                 "reason": "nothing selected — select the hero to read/act on its abilities",
                  "target": None}]
 
     out: list[Decision] = []

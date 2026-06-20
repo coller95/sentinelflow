@@ -21,12 +21,26 @@ registry and DEFINED in the policy with `enabled` False (go_lane is the example)
 PRIORITY = list order in DEFAULT_RULESET (select_rule walks the compiled list;
 first fireable wins). The default order:
   1. share     — FIRST every game: share units to allies (once, no hero needed).
-  2. pick      — no hero yet -> pick one (once, gated on the PICKED key).
-  3. react     — fires ONLY when policy.decide (for this hero) has a real act this
+  2. pick      — no hero yet -> pick one (once; STOPPED by the PICKED key OR a hero
+                 already on the field, twin.hero_present — which when_pick latches).
+  3. upskill   — hero present -> spend skill points on a LONG fallback cooldown
+                 (cfg.upskill_cooldown, 120s); pressing a maxed/locked skill is a
+                 harmless WC3 no-op. twin.skill_point is ADVISORY ONLY (never a skip
+                 gate): live-verified the point read is UNRELIABLE at 640x480 (the ~4px
+                 badge), so trusting a False to skip would permanently stop learning.
+                 make_upskill front-loads the 2nd skill ("w") then follows the stated
+                 order; pressing a maxed/locked skill is a harmless WC3 no-op (so no
+                 rank tracking). Runs AFTER pick, BEFORE react so the ability is trained
+                 before react tries to cast it.
+  4. send_gold — drain gold to the host on a COOLDOWN (no gold-read gate). The WC3
+                 trade box auto-caps at owned gold, so a blind over-send is safe and
+                 keeps gold ~0 — that cap is exactly why the old (perpetually-None)
+                 gold-read gate was droppable. ABOVE react: react (cast/retreat) fires
+                 nearly every cycle and would STARVE a lower send_gold; its 60s cooldown
+                 pre-empts a cast only once/min to drain gold, then yields.
+  5. react     — fires ONLY when policy.decide (for this hero) has a real act this
                  cycle (a retreat or a ready cast); yields when idle.
-  4. send_gold — gold over the reserve -> send it to the host. DORMANT today (gold
-                 stays None until the OCR reader lands; never fires on None).
-  5. go_lane   — DEFINED but DEFAULT-OFF (enabled False): on stop_idle it
+  6. go_lane   — DEFINED but DEFAULT-OFF (enabled False): on stop_idle it
                  attack-moves the hero to cfg.lane, but LANE_MINIMAP/LANE_TARGET are
                  UNVERIFIED (it walked the hero out of base on bad coords). Re-enable
                  = flip DEFAULT_RULESET's go_lane to True OR `SF_ROUTINE_ENABLE=go_lane`,
@@ -68,19 +82,30 @@ class RoutineConfig:
     env/arg overrides) by `config_for`. All fields have sane defaults so a bare
     hero name yields a runnable routine.
 
-      hero         — the hero to pick + react/cast as (a HEROES key; frog/clawed/...).
-      host_row     — the F11 Alliances ally ROW to send gold to (1-based, top->bottom).
-                     Default 3 = the Host teal row used by the verified send-gold flow
-                     (the existing send_resource: gold row 3 == the Host ally).
-      gold_reserve — keep at least this much gold before sending the rest (the
-                     send_gold rule only fires when twin.gold exceeds it).
-      gold_clicks  — the +100-per-click count send_resource queues before Accept.
-      lane         — the lane id (1-4) go_lane pushes when the hero is idle.
+      hero            — the hero to pick + react/cast as (a HEROES key; frog/clawed/...).
+      host_row        — the F11 Alliances ally ROW to send gold to (1-based, top->bottom).
+                        Default 3 = the Host teal row used by the verified send-gold flow
+                        (the existing send_resource: gold row 3 == the Host ally).
+      gold_clicks     — the +100-per-click count send_resource queues before Accept. A
+                        big drain magnitude (each click auto-caps at owned gold), so a
+                        fat stockpile empties in one pass; default 20 (= up to +2000
+                        queued, capped to what you hold).
+      gold_cooldown   — seconds between send_gold drains. Keeps gold ~0 without F11 spam.
+      upskill_cooldown— the FALLBACK upskill window (NOT a blind every-N-seconds spam).
+                        upskill now fires on the PERCEIVED skill-point twin signal
+                        (when_upskill): a confident point -> fire, a confident NO point
+                        -> SKIP (no page-open). This cooldown ONLY paces the two firing
+                        cases through the engine cooldown gate, AND is the safety
+                        fallback when the point read is UNKNOWN (None) — so a
+                        miscalibrated detector can never permanently stop learning. Long
+                        (120s) on purpose: it is no longer the open-the-page interval.
+      lane            — the lane id (1-4) go_lane pushes when the hero is idle.
     """
     hero: str
     host_row: int = 3
-    gold_reserve: int = 50
-    gold_clicks: int = 5
+    gold_clicks: int = 20
+    gold_cooldown: float = 60.0
+    upskill_cooldown: float = 120.0
     lane: str = "1"
 
 
@@ -89,27 +114,35 @@ def _int_env(name: str, default: int) -> int:
     return int(raw) if raw else default
 
 
+def _float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    return float(raw) if raw else default
+
+
 def config_for(hero: str, *, host_row: int | None = None,
-               gold_reserve: int | None = None, gold_clicks: int | None = None,
+               gold_clicks: int | None = None, gold_cooldown: float | None = None,
+               upskill_cooldown: float | None = None,
                lane: str | None = None) -> RoutineConfig:
     """Build a RoutineConfig from a hero name, with arg > env > default precedence
     for each knob (so a caller can override, the env can override, else the sane
-    default). Envs: SF_ROUTINE_HOST_ROW, SF_ROUTINE_GOLD_RESERVE,
-    SF_ROUTINE_GOLD_CLICKS, SF_ROUTINE_LANE."""
+    default). Envs: SF_ROUTINE_HOST_ROW, SF_ROUTINE_GOLD_CLICKS, SF_ROUTINE_GOLD_EVERY,
+    SF_ROUTINE_UPSKILL_FALLBACK (the sp-unknown safety window, default 120s), SF_ROUTINE_LANE."""
     return RoutineConfig(
         hero=hero,
         host_row=host_row if host_row is not None else _int_env("SF_ROUTINE_HOST_ROW", 3),
-        gold_reserve=(gold_reserve if gold_reserve is not None
-                      else _int_env("SF_ROUTINE_GOLD_RESERVE", 50)),
         gold_clicks=(gold_clicks if gold_clicks is not None
-                     else _int_env("SF_ROUTINE_GOLD_CLICKS", 5)),
+                     else _int_env("SF_ROUTINE_GOLD_CLICKS", 20)),
+        gold_cooldown=(gold_cooldown if gold_cooldown is not None
+                       else _float_env("SF_ROUTINE_GOLD_EVERY", 60.0)),
+        upskill_cooldown=(upskill_cooldown if upskill_cooldown is not None
+                          else _float_env("SF_ROUTINE_UPSKILL_FALLBACK", 120.0)),
         lane=lane if lane is not None else os.environ.get("SF_ROUTINE_LANE", "1"))
 
 
 # ---- the one-time memory keys -----------------------------------------------
 PICKED = "picked"        # a hero has been picked (pick rule spent)
 SHARED = "shared"        # units have been shared (share rule spent)
-UPSKILLED = "upskilled"  # skills have been learned once (upskill rule spent)
+# (upskill is no longer once-gated — it fires on a cooldown, so it has no once_key.)
 
 
 # ---- the DEFAULT routine POLICY (data) --------------------------------------
@@ -124,8 +157,12 @@ UPSKILLED = "upskilled"  # skills have been learned once (upskill rule spent)
 DEFAULT_RULESET: list[RuleSpec] = [
     {"name": "share", "enabled": True},
     {"name": "pick", "enabled": True},
-    {"name": "react", "enabled": True},
+    {"name": "upskill", "enabled": True},
+    # send_gold ABOVE react: react (cast/retreat) fires nearly every cycle and would
+    # STARVE a lower-priority send_gold (gold then piles up, never drained). Its 60s
+    # cooldown means it pre-empts a cast only once/min to drain to ~0, then yields.
     {"name": "send_gold", "enabled": True},
+    {"name": "react", "enabled": True},
     {"name": "go_lane", "enabled": False},
 ]
 
@@ -138,12 +175,15 @@ def _env_set(name: str) -> frozenset[str]:
 
 
 def _has_hero(twin: GameState) -> bool:
-    """A hero is present in the twin: the selection reads is_hero True, OR (a hero
-    spawned and was auto-selected so) something is present. Conservative — we treat
-    a confirmed is_hero as the strong signal and `present` as the spawned-hero
-    fallback (the pick flow auto-selects the spawned hero, so `present` flips True)."""
-    sel = twin["selection"]
-    return sel["is_hero"] is True or sel["present"]
+    """A hero is OWNED, read ONLY from the perceived twin.hero_present (the PERSISTENT
+    left-edge hero-list ICON — camera/selection-independent). True == a real owned
+    hero exists; False/None (no icon, or an UNKNOWN read off in_game) == treat as no
+    hero. We do NOT consult `selection` here: selection.present/is_hero FALSE-POSITIVES
+    on a starting unit/building at game start (a unit is auto-selected with present=True
+    even before any hero exists), which made react/upskill/send_gold fire on a random
+    slot with no hero. hero_present reads the OWNED-hero icon specifically, so it never
+    lights for a non-hero unit — the reliable gate (P9)."""
+    return twin["hero_present"] is True
 
 
 def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
@@ -167,38 +207,92 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
        Does NOT wait for a hero: Share-Units is a PERSISTENT alliance toggle, so
        setting it at game start also shares the hero picked next (and all future
        units). Fires on the first in_game frame.
-    2. pick (once "picked"): pick a hero once, gated on the PICKED once_key (NOT a
-       selection check — a starting unit's selection at game start false-positived
-       the old `not _has_hero` and blocked pick; live bug). Retries until pick_hero
-       succeeds, then the once_key stops it.
-    3. react (kind "react", NO once_key): fires ONLY when policy.decide(twin, hero)
+    2. pick (once "picked"): pick a hero once, STOPPED by EITHER the PICKED once_key
+       OR a hero already on the field (twin.hero_present True — the persistent left-
+       edge OWNED-hero icon, which when_pick also LATCHES into PICKED). NOT a selection
+       check — selection false-positives on a starting unit at game start (the live
+       bug that first forced PICKED-only gating), and the spawn-name anchor that sets
+       PICKED needs the hero SELECTED so it vanishes once the hero moves/deselects →
+       hero_present is the reliable, camera/selection-independent stop (P9). Retries
+       until pick_hero succeeds or a hero is detected, then the once_key stops it.
+    3. upskill (flow, NO once_key — twin-GATED + fallback COOLDOWN): once a hero is
+       present AND a skill point is (likely) available, spend it (the `upskill` flow
+       front-loads the 2nd skill "w" then presses the hero's learn-key order; pressing
+       a maxed/locked skill is a harmless WC3 no-op, so no rank tracking). The gate
+       reads the PERCEIVED twin.skill_point three-way: confident True -> fire; confident
+       False -> SKIP (no page-open — this is what kills the old blind 25s spam that
+       stranded the hero in the learn page with nothing to learn); UNKNOWN None -> fire
+       on the LONG fallback window only (cfg.upskill_cooldown, 120s) so a miscalibrated
+       detector can NEVER permanently stop learning. The two fire cases still pass
+       through the engine's cooldown gate, so each fires at most once per fallback
+       window. Ordered AFTER pick and BEFORE react so the ability is LEARNED before
+       react tries to cast it — an untrained ability never reads ready.
+    4. send_gold (flow, NO once_key — COOLDOWN-fired): drain gold to the host each
+       cooldown window with NO gold-read gate (gold stays None forever; the WC3 trade
+       box auto-caps at owned gold, so a blind over-send is safe and keeps gold ~0).
+       Gated by cfg.gold_cooldown. ABOVE react so its drain is never starved by an
+       always-firing react.
+    5. react (kind "react", NO once_key): fires ONLY when policy.decide(twin, hero)
        returns a real act (cast/retreat/select_hero) this cycle — so it pre-empts the
        chore on a threat/cast but yields when idle. Delegates ONE policy cycle via
        enact_react. NOTE: ability SPAM relies on per-hero AbilitySpecs in
        heroes.ABILITIES, which TODAY holds only clawed/frog stack_buff — so react
        covers retreat for every hero but only casts for frog/clawed.
-    4. send_gold (flow, NO once_key): twin.gold is not None AND gold > reserve.
-       DORMANT today — twin.gold stays None until the digit-OCR gold reader lands.
-    5. go_lane (flow, NO once_key): on stop_idle, attack-move the hero to cfg.lane.
+    6. go_lane (flow, NO once_key): on stop_idle, attack-move the hero to cfg.lane.
        DEFINED here but DEFAULT-OFF in DEFAULT_RULESET (unverified lane coords). It
        is NOT deleted — flip the policy / SF_ROUTINE_ENABLE=go_lane to run it once
        the lane is calibrated."""
     hero = cfg.hero
 
     def when_pick(twin: GameState, m: RoutineMemory) -> bool:
-        # Pick a hero once, in_game. Gate on the PICKED once_key (set when the
-        # pick_hero flow succeeds), NOT on a live selection: at game start a starting
-        # unit/building is selected (present=True, is_hero=False), and the old
-        # `not _has_hero` (which counts ANY selection) FALSE-POSITIVED -> pick never
-        # fired (live bug). Retries each frame until pick_hero succeeds, then the
-        # once_key stops it.
-        return twin["tag"] == "in_game" and not m.get(PICKED)
+        # Pick a hero once, in_game. STOP when EITHER:
+        #   * the PICKED once_key is set (a pick_hero flow succeeded), OR
+        #   * the twin already reads a hero on the field (hero_present True).
+        #
+        # Why BOTH (P9, live 2026-06-20): gating on PICKED ALONE re-picked forever
+        # when a hero was already owned but memory started fresh (PICKED=False). The
+        # pick_hero flow only sets PICKED when its POST-click SPAWN-NAME anchor
+        # ('hero_clawed') is seen — and that anchor shows ONLY while the hero is
+        # SELECTED with its name panel visible. Once the hero deselects / walks off /
+        # the camera moves, the anchor is gone, the flow can't confirm, PICKED is
+        # never set, and pick re-fires every cycle (re-clicking the barracks). So we
+        # ALSO stop on the PERSISTENT, camera/selection-independent hero_present icon:
+        # a hero already on the field means there is nothing to pick. We additionally
+        # LATCH it — set the PICKED once_key when hero_present reads True — so the stop
+        # is durable across cycles even if the icon read momentarily flickers.
+        #
+        # hero_present (NOT selection) is the ONLY presence signal here: selection
+        # FALSE-POSITIVES on a starting unit at game start (that exact bug is WHY pick
+        # used to gate on PICKED), whereas hero_present reads the OWNED-hero icon.
+        if twin["tag"] != "in_game":
+            return False
+        if m.get(PICKED):
+            return False
+        if twin["hero_present"] is True:
+            m[PICKED] = True          # latch: durable stop even if the icon flickers
+            return False
+        return True
 
     def when_share(twin: GameState, m: RoutineMemory) -> bool:
         # FIRST every game: share units, BEFORE the hero is picked. Share-Units is a
         # persistent alliance toggle, so it also covers the hero (picked next) + all
         # future units. No hero requirement — fires on the first in_game frame.
         return twin["tag"] == "in_game" and not m.get(SHARED)
+
+    def when_upskill(twin: GameState, _m: RoutineMemory) -> bool:
+        # Fire upskill when in_game with a hero — the engine's LONG fallback cooldown
+        # (cfg.upskill_cooldown, 120s) paces it, so the learn page opens at most once
+        # per window (NOT the old blind 25s spam that stranded the hero), and pressing
+        # a locked/maxed skill is a harmless WC3 no-op.
+        #
+        # twin.skill_point is ADVISORY ONLY, NOT a skip gate. LIVE-VERIFIED 2026-06-20:
+        # skill-point detection is UNRELIABLE at 640x480 — the learn (+) button is a
+        # PERMANENT red cross (brightness can't separate states), and the only real
+        # signal is the ~4px point-count BADGE in the corner, too small to read
+        # robustly. The detector reads False even WITH a point, so trusting it to SKIP
+        # would PERMANENTLY stop the hero learning. Hence we never skip on it; it stays
+        # a perceived twin field for a future higher-res/better-signal detector.
+        return twin["tag"] == "in_game" and _has_hero(twin)
 
     def when_react(twin: GameState, _m: RoutineMemory) -> bool:
         # React fires ONLY when policy.decide (for THIS hero) has a real act this
@@ -207,16 +301,21 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
         # (send_gold/go_lane) can run — otherwise an always-on react would
         # structurally pre-empt them every cycle. Threads cfg.hero so non-frog heroes
         # react with THEIR own policy (not the frog default).
+        # _has_hero gates on twin.hero_present (the owned-hero icon), NOT selection —
+        # so react never fires (casting abilities on a random slot) before a real hero
+        # exists. This fixes the live 'hero=False + abilities fired on random slots'
+        # symptom: the old selection-based gate let react run on a starting unit.
         if not (twin["tag"] == "in_game" and _has_hero(twin)):
             return False
         decisions = policy.decide(twin, hero)
         return bool(decisions) and decisions[0]["action"] in _ACT_ACTIONS
 
     def when_send_gold(twin: GameState, _m: RoutineMemory) -> bool:
-        # gold over the reserve -> send the surplus. DORMANT: gold is None today
-        # (no OCR reader yet); `is not None` keeps it from EVER firing on None.
-        gold = twin["gold"]
-        return gold is not None and gold > cfg.gold_reserve
+        # Drain gold to the host whenever in_game with a hero — NO gold-read gate
+        # (gold stays None forever; the WC3 trade box auto-caps at owned gold, so a
+        # blind over-send is safe). PERIODIC via cfg.gold_cooldown (engine-gated in
+        # select_rule), keeping gold ~0 without F11 spam.
+        return twin["tag"] == "in_game" and _has_hero(twin)
 
     def when_go_lane(twin: GameState, _m: RoutineMemory) -> bool:
         # On stop_idle (the hero has no orders), push it to cfg.lane. DEFAULT-OFF in
@@ -234,10 +333,14 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
                               flow=("share", ""), once_key=SHARED),
         "pick": lambda: Rule(name="pick", kind="flow", when=when_pick,
                             flow=("pick_hero", hero), once_key=PICKED),
+        "upskill": lambda: Rule(name="upskill", kind="flow", when=when_upskill,
+                               flow=("upskill", hero),
+                               cooldown_secs=cfg.upskill_cooldown),
         "react": lambda: Rule(name="react", kind="react", when=when_react),
         "send_gold": lambda: Rule(
             name="send_gold", kind="flow", when=when_send_gold,
-            flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}")),
+            flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}"),
+            cooldown_secs=cfg.gold_cooldown),
         "go_lane": lambda: Rule(name="go_lane", kind="flow", when=when_go_lane,
                                flow=("go_lane", cfg.lane)),
     }

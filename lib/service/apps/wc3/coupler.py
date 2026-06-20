@@ -100,6 +100,61 @@ def _stop_idle(card: list[Slot]) -> bool:
     slot = next((s for s in card if s["col"] == col and s["row"] == row), None)
     return slot is not None and slot["brightness"] > _STOP_LIT_FLOOR
 
+
+# The command-card LEARN ("+") cell (col,row, 1-based) whose GLOW means a hero skill
+# point is unspent/available. heroes.LEARN_BUTTON == card_cell(4,2): the learn/(+)
+# button on the hero command card. In WC3 a hero only gains a skill point at certain
+# levels (1/3/5/6...); when one is unspent the (+) button GLOWS bright gold, when
+# none is waiting it is dimmer/inert. So the cheap-CV signal is the mean brightness
+# of the SAME cell box _read_in_game already samples for cell (4,2) — no new capture.
+# Env-overridable SF_LEARN_CELL="col row".
+def _learn_cell_env() -> tuple[int, int]:
+    raw = os.environ.get("SF_LEARN_CELL")
+    if not raw:
+        return (4, 2)            # heroes.LEARN_BUTTON cell (col4,row2; the (+) button)
+    p = raw.split()
+    if len(p) != 2:
+        raise SystemExit("!! SF_LEARN_CELL must be 'col row'")
+    return (int(p[0]), int(p[1]))
+
+
+_LEARN_CELL: tuple[int, int] = _learn_cell_env()
+# NEEDS-LIVE-VERIFY (PROVISIONAL GUESS — the operator captured only the NO-point
+# state of cell (4,2); a WITH-point/glowing frame is NOT yet in hand). The (+) glow
+# lights the cell brighter than its idle state, so a brightness BAND classifies:
+#   brightness > _LEARN_GLOW_HI -> True  (clearly lit -> a point is waiting)
+#   brightness < _LEARN_GLOW_LO -> False (clearly dim -> no point)
+#   in between                  -> None  (AMBIGUOUS -> honest UNKNOWN, not a guess)
+# A hi/lo band (not one threshold) keeps UNKNOWN first-class so neither false-mode
+# (spam every cycle / never learn) is permanent — the gate carries a fallback. The
+# calibration reference: the existing lit-cell floors READY_FLOOR=40 / STOP_LIT_FLOOR=60
+# (a clearly-lit cell reads 60-87). The band brackets that; TUNE both against ONE
+# captured glowing frame. Set _LEARN_GLOW_LO == _LEARN_GLOW_HI for a single threshold.
+_LEARN_GLOW_HI: float = float(os.environ.get("SF_LEARN_GLOW_HI", "70.0"))
+_LEARN_GLOW_LO: float = float(os.environ.get("SF_LEARN_GLOW_LO", "50.0"))
+
+
+def _skill_point(card: list[Slot]) -> bool | None:
+    """A hero skill point is unspent/available, from the 12-cell card read: the
+    learn ("+") cell (heroes.LEARN_BUTTON == _LEARN_CELL) GLOWS bright gold when a
+    point is waiting. Derived off the SAME card brightness _read_in_game samples —
+    no new capture. Returns the honest BAND classification (NEEDS-LIVE-VERIFY):
+      brightness > _LEARN_GLOW_HI -> True   (clearly lit)
+      brightness < _LEARN_GLOW_LO -> False  (clearly dim)
+      else / absent cell          -> None   (AMBIGUOUS or unread -> honest UNKNOWN).
+    The ambiguous-band None feeds the routine gate's safety fallback (so an
+    uncalibrated floor never permanently spams OR starves the learn flow)."""
+    col, row = _LEARN_CELL
+    slot = next((s for s in card if s["col"] == col and s["row"] == row), None)
+    if slot is None:
+        return None
+    b = slot["brightness"]
+    if b > _LEARN_GLOW_HI:
+        return True
+    if b < _LEARN_GLOW_LO:
+        return False
+    return None
+
 # ---- lobby sub-model geometry (CAPTURED LIVE @ 640x480) ----------------------
 # The game-lobby player list is a fixed grid; these NORMALIZED rows + column bands
 # were MEASURED off a live sf1 lobby frame (capture agent, read-only). Forces of
@@ -180,6 +235,16 @@ def _color_env(var: str, default: tuple[int, int, int]) -> tuple[int, int, int]:
     return (p[0], p[1], p[2])
 
 
+def _coord_env(var: str, default: tuple[float, float]) -> tuple[float, float]:
+    raw = os.environ.get(var)
+    if not raw:
+        return default
+    p = tuple(float(x) for x in raw.split(","))
+    if len(p) != 2:
+        raise SystemExit(f"!! {var} must be nx,ny")
+    return (p[0], p[1])
+
+
 # LAN game-list availability (resolution: the LAN list is NOT anchored, so a host
 # game is detected by region BRIGHTNESS — a present game's FIRST-ROW text lights a
 # tight band just below the "Games:" label). MEASURED LIVE against a TRUE host-down
@@ -232,6 +297,48 @@ _MINIMAP_THREAT = float(os.environ.get("SF_MINIMAP_ENEMY_NEAR", "0.05"))
 # decision layer gates retreat on the camera's drift from it, and enact clicks
 # geometry.recenter_click(_MINIMAP_REGION, policy.RETREAT_BASE) to pan there.
 _SELECT_HERO_KEY = os.environ.get("SF_SELECT_HERO_KEY", "F1")   # first-hero hotkey
+# HUD hero-control click targets (NORMALIZED [0,1], MEASURED-LIVE @640x480).
+# _HERO_PORTRAIT — the bottom-HUD hero portrait: clicking it CENTRES the camera on
+# the hero (a LOCATE, not a select) — camera-independent, unlike a 2nd select-key.
+_HERO_PORTRAIT = _coord_env("SF_HERO_PORTRAIT", (0.284, 0.900))
+# _HERO_ICON — the top-left hero icon: clicking it reselects the hero. A documented
+# reselect target; ALSO the cell read for the hero_present twin signal (below): WC3
+# shows a PERSISTENT portrait button here for EVERY hero you own, ALWAYS — camera-
+# and selection-independent. So this ONE coord doubles as the reselect target and the
+# owned-hero presence probe.
+_HERO_ICON = _coord_env("SF_HERO_ICON", (0.017, 0.069))
+
+# hero_present probe (MEASURED-LIVE coord above / NEEDS-LIVE-VERIFY floor): the mean
+# brightness of a small box around the left-edge hero icon, read with the SAME
+# region-mean machinery the command-card cells use. A real owned-hero portrait is a
+# LARGE, high-contrast image -> the box reads BRIGHT; an empty left edge (no hero) is
+# dark HUD. So brightness > _HERO_ICON_FLOOR -> True (a hero is owned), else False.
+# Half-extents reuse the card-cell box size (a comparable icon footprint); the floor
+# starts at the empty-card floor (EMPTY_FLOOR=25 — clearly above bare HUD, below a
+# lit portrait) and is env-overridable for a live re-tune. NEEDS-LIVE-VERIFY: the
+# exact floor wants one captured owned-hero frame vs a no-hero frame to confirm the
+# separation; until then EMPTY_FLOOR is the honest conservative default.
+_HERO_ICON_HALF_W: float = float(os.environ.get("SF_HERO_ICON_HALF_W",
+                                                str(heroes.CELL_HALF_W)))
+_HERO_ICON_HALF_H: float = float(os.environ.get("SF_HERO_ICON_HALF_H",
+                                                str(heroes.CELL_HALF_H)))
+_HERO_ICON_FLOOR: float = float(os.environ.get("SF_HERO_ICON_FLOOR",
+                                               str(EMPTY_FLOOR)))
+
+
+def _hero_present(frame: str) -> bool | None:
+    """Whether we OWN a hero, from the PERSISTENT left-edge hero-list ICON (camera-
+    and selection-independent — unlike selection.is_hero, which false-positives on a
+    starting unit/building at game start). Read the mean brightness of a small box
+    around _HERO_ICON with the SAME detect.region_mean the card cells use: a real
+    owned-hero portrait is bright (> _HERO_ICON_FLOOR -> True); a dark/empty left edge
+    -> False. (UNKNOWN/None is supplied by the caller off in_game — region_mean here
+    always yields a brightness on a readable frame, so in-game this is a confident
+    True/False; the honest None lives in read_state's off-in_game branches.)"""
+    cx, cy = _HERO_ICON
+    box = (cx - _HERO_ICON_HALF_W, cy - _HERO_ICON_HALF_H,
+           cx + _HERO_ICON_HALF_W, cy + _HERO_ICON_HALF_H)
+    return detect.region_mean(frame, box) > _HERO_ICON_FLOOR
 
 # This app's anchor crops live alongside it (apps/wc3/assets/anchors/*.png).
 _ANCHOR_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -363,15 +470,19 @@ class WC3Coupler:
             # reader (a future phase) — NOT attempted here.
             return {"tag": tag, "selection": selection, "card": card,
                     "lobby": None, "minimap": self._read_minimap(frame),
-                    "gold": None, "stop_idle": _stop_idle(card)}
+                    "gold": None, "stop_idle": _stop_idle(card),
+                    "skill_point": _skill_point(card),
+                    "hero_present": _hero_present(frame)}
         if tag == "lobby" or self._on_lobby(found):
             # lobby SCREEN: host `lobby` tag (btn_start_game) OR the lobby anchor
             # (the joiner, whose tag reads `unknown` — no Start button).
             return {"tag": tag, "selection": _empty_selection(), "card": [],
                     "lobby": self._read_lobby(frame, found), "minimap": None,
-                    "gold": None, "stop_idle": None}
+                    "gold": None, "stop_idle": None, "skill_point": None,
+                    "hero_present": None}
         return {"tag": tag, "selection": _empty_selection(), "card": [],
-                "lobby": None, "minimap": None, "gold": None, "stop_idle": None}
+                "lobby": None, "minimap": None, "gold": None,
+                "stop_idle": None, "skill_point": None, "hero_present": None}
 
     def _read_in_game(self, frame: str, found: Found
                       ) -> tuple[list[Slot], Selection]:
@@ -634,10 +745,15 @@ class WC3Coupler:
             await effector.rclick(nx, ny)          # right-click minimap base -> move hero home
 
     async def _enact_cast(self, decision: Decision, effector: Effector) -> None:
-        """The cast chain: select+centre the hero, activate the icon, click the aim.
-        Resolves the hero's select_key from the ABILITIES registry by the decision's
-        ability name; coords come off the decision (target=icon, aim_target=aim),
-        falling back to the registry spec. No spec / no icon -> skip (can't cast)."""
+        """The cast chain: select -> portrait-locate -> arm -> aim only when targeted.
+        select_key selects the hero; a HERO-PORTRAIT click then CENTRES the camera on
+        it (camera-independent locate, vs. the brittle 2nd-select-key centring); the
+        activate click arms the ability; the aim click fires it AT a point only for a
+        targeted ability — a non-targeted (self) ability fires on activation alone, so
+        the aim click is SKIPPED. Resolves the hero's select_key from the ABILITIES
+        registry by the decision's ability name; coords come off the decision
+        (target=icon, aim_target=aim), falling back to the registry spec. No spec /
+        no icon -> skip (can't cast)."""
         ability = decision["ability"]
         spec = None
         if ability is not None:
@@ -646,15 +762,14 @@ class WC3Coupler:
             return
         activate = decision["target"] or heroes.ability_activate(spec)
         aim = decision.get("aim_target") or spec["target"] or (0.5, 0.45)
-        # select_key TWICE: the 2nd press centres the camera on the hero's CURRENT
-        # spot so the aim lands wherever it wandered (the in-game centring fact).
-        await effector.key(spec["select_key"])
+        await effector.key(spec["select_key"])           # select the hero
         await effector.wait(0.4)
-        await effector.key(spec["select_key"])
+        await effector.click(_HERO_PORTRAIT[0], _HERO_PORTRAIT[1])  # centre camera on it
         await effector.wait(0.4)
-        await effector.click(activate[0], activate[1])
+        await effector.click(activate[0], activate[1])   # arm the ability
         await effector.wait(0.3)
-        await effector.click(aim[0], aim[1])
+        if spec["targeted"]:                             # self-cast fires on activation
+            await effector.click(aim[0], aim[1])
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:
         """A named behaviour -> its (planner, resolved goal, guard_fn) — the WC3

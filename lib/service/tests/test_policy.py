@@ -4,7 +4,9 @@ the GameState twin. No device, no frame — we build synthetic GameStates direct
 (a helper sets the phase tag, selection, and per-cell readiness) and assert the
 recommended actions.
 
-Covers: not-in-game -> wait; selection-but-not-a-hero -> select_hero; hero with
+Covers: not-in-game -> wait; nothing-selected -> select_hero (gated on
+selection.present ALONE — is_hero is perpetually None until phase-2, so it must
+NOT gate the select_hero return, else the policy traps there and never casts); hero with
 the stack_buff slot (col2,row3) ready -> a cast of stack_buff at its activate
 coord; hero with that slot NOT ready -> idle; hero + low hp -> an alert surfaces.
 Plus WC3Coupler.decide passes through to policy.decide on a literal GameState.
@@ -68,7 +70,8 @@ def _state(tag: str = "in_game", *, present: bool = True,
         mm = {"enemy_strength": 0.2 if flag else 0.0, "own_strength": 0.1,
               "camera": camera, "enemy_near_base": flag}
     return {"tag": tag, "selection": sel, "card": card, "lobby": None,
-            "minimap": mm, "gold": None, "stop_idle": None}
+            "minimap": mm, "gold": None, "stop_idle": None, "skill_point": None,
+            "hero_present": None}
 
 
 class TestPolicyDecide(unittest.TestCase):
@@ -76,13 +79,28 @@ class TestPolicyDecide(unittest.TestCase):
         out = policy.decide(_state(tag="lobby"))
         self.assertEqual([d["action"] for d in out], ["wait"])
 
-    def test_present_not_hero_selects_hero(self) -> None:
-        out = policy.decide(_state(present=True, is_hero=False))
-        self.assertEqual([d["action"] for d in out], ["select_hero"])
-
     def test_no_selection_selects_hero(self) -> None:
         out = policy.decide(_state(present=False, is_hero=None))
         self.assertEqual([d["action"] for d in out], ["select_hero"])
+
+    def test_present_is_hero_none_does_not_trap_select_hero(self) -> None:
+        # THE BUG FIX: is_hero is perpetually None (phase-2, never read). The
+        # select_hero return must gate on present ALONE, else `not None` is always
+        # True and the policy traps here forever, never reaching cast/idle/retreat.
+        # present=True + is_hero=None -> we PROCEED (idle here; a ready slot casts).
+        out = policy.decide(_state(present=True, is_hero=None, ready_slots=set()))
+        actions = [d["action"] for d in out]
+        self.assertNotIn("select_hero", actions)
+        self.assertEqual(actions, ["idle"])
+
+    def test_present_is_hero_none_casts_when_ready(self) -> None:
+        # same present=True/is_hero=None twin, but a ready slot -> the cast branch
+        # is now REACHABLE (was dead before the fix).
+        out = policy.decide(_state(present=True, is_hero=None, ready_slots={STACK_SLOT}))
+        casts = [d for d in out if d["action"] == "cast"]
+        self.assertEqual(len(casts), 1)
+        self.assertEqual(casts[0]["ability"], "stack_buff")
+        self.assertNotIn("select_hero", [d["action"] for d in out])
 
     def test_hero_stack_buff_ready_casts(self) -> None:
         out = policy.decide(_state(ready_slots={STACK_SLOT}))
