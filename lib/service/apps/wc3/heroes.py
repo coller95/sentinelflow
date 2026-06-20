@@ -151,8 +151,13 @@ class AbilitySpec(TypedDict):
 # ("A blessing of the night", +20 Str/Agi/Int in the stat panel). Its old hand-measured
 # activate (0.833,0.948) maps, via the SAME nearest-grid logic the policy uses
 # (_slot_of: col nearest 0.833 -> col2, row nearest 0.948 -> row3), to CELL (2,3) —
-# so cell=(2,3); card_cell(2,3)=(0.833,0.942) reproduces the activate within rounding
-# and the derived box reproduces the old (0.805,0.917,0.8625,0.975) within rounding.
+# so cell=(2,3). card_cell(2,3)=(0.833,0.942) ~= the old activate (0.833,0.948) (ny
+# off by 0.006, ~3px) and the derived box ~= the old (0.805,0.917,0.8625,0.975)
+# (ny0 off by 0.010) — both map to the SAME card cell, and the box is now BYTE-
+# IDENTICAL to the twin's cell.ready box (the guarantee that matters). The ability
+# ready floor is now the GENERIC card READY_FLOOR (40), not the old per-ability 44:
+# policy.decide already keyed readiness off the twin's cell.ready (READY_FLOOR=40),
+# so consolidating drops a redundant 2nd threshold rather than changing policy.
 # targeted=True (an aim click follows); target (0.461,0.406) lands on the hero after
 # F1+F1 centres the camera. hotkey=None (it was activated by clicking the cell).
 ABILITIES: dict[tuple[str, str], AbilitySpec] = {

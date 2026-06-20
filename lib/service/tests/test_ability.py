@@ -90,6 +90,15 @@ class TestAbilityDerive(unittest.TestCase):
         assert spec is not None
         self.assertEqual(ability_activate(spec), card_cell(*spec["cell"]))
 
+    def test_activate_absolute_coord_regression(self) -> None:
+        # ABSOLUTE literal (not derived from the helper) so a card-grid / cell change
+        # is caught: stack_buff cell (2,3) -> (0.833,0.942), reproducing the old
+        # hand-measured activate (0.833,0.948) within ~rounding.
+        spec = find_ability("clawed", "stack_buff")
+        assert spec is not None
+        self.assertEqual(spec["cell"], (2, 3))
+        self.assertEqual(ability_activate(spec), (0.833, 0.942))
+
     def test_cooldown_region_box_around_cell(self) -> None:
         spec = find_ability("clawed", "stack_buff")
         assert spec is not None

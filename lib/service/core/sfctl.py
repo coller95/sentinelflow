@@ -209,8 +209,9 @@ def _card_cells() -> dict[tuple[int, int], tuple[float, float]]:
 
 def cmd_discover_card(args: list[str]) -> None:
     """Calibration sweep: hover EACH of the 12 command-card cells (NO click) and save
-    its tooltip crop, so an agent/vision can read cell -> (name, hotkey, targeted)
-    per hero (the data heroes.AbilitySpec needs). Usage:
+    its tooltip crop — the raw INPUT an off-process agent/vision reads to INFER the
+    ability name/hotkey/targeted for the cell (the data heroes.AbilitySpec needs);
+    `col,row` here is the sweep INDEX, not a discovered fact. Usage:
       sf discover-card <name>
     Saves /tmp/<name>-cardtip-<col><row>.png per cell and prints a manifest line
     `col,row -> file` each. Reuses the hover+grid tooltip machinery (no VLM call —

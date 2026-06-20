@@ -27,12 +27,14 @@ from apps.wc3 import heroes, policy  # noqa: E402
 from apps.wc3.coupler import WC3Coupler  # noqa: E402
 from core.engine.model import GameState, MinimapState, Selection, Slot  # noqa: E402
 
-# The stack_buff slot + its DERIVED activate coord, read straight off the registry
-# spec (no hand-measured literal): cell -> STACK_SLOT, card_cell(cell) -> the click.
+# The stack_buff slot + its activate coord. STACK_TARGET is an ABSOLUTE literal (NOT
+# derived from ability_activate — the function under test — or the assertion would be
+# tautological and miss a cell/grid regression). (0.833,0.942) = card_cell(2,3),
+# reproducing the OLD hand-measured activate (0.833,0.948) within ~rounding.
 _STACK_SPEC = heroes.find_ability("frog", "stack_buff")
 assert _STACK_SPEC is not None
 STACK_SLOT = _STACK_SPEC["cell"]
-STACK_TARGET = heroes.ability_activate(_STACK_SPEC)
+STACK_TARGET: tuple[float, float] = (0.833, 0.942)
 
 
 _NO_MINIMAP = object()   # sentinel: no minimap attached (vs a present flag of None)
