@@ -108,7 +108,12 @@ def apply_toggles(policy: Sequence[RuleSpec], *,
     """The policy with per-rule overrides applied (enable WINS over disable/default).
     The env/CLI layer maps e.g. SF_ROUTINE_ENABLE=go_lane / SF_ROUTINE_DISABLE=react
     into these sets, so an operator flips a rule WITHOUT touching code or the default
-    policy. Order + membership are preserved; only `enabled` changes."""
+    policy. Order + membership are preserved; only `enabled` changes.
+
+    SCOPE: this only flips the `enabled` of rules ALREADY in the policy — `enable`
+    re-enables a default-OFF policy entry, it does NOT introduce a registry rule that
+    the policy never listed (an unknown name no-ops). To make a registry rule
+    reachable, add it to the policy (DEFAULT_RULESET) first."""
     en, dis = frozenset(enable), frozenset(disable)
     return [{"name": s["name"],
              "enabled": (s["name"] in en) or (s["enabled"] and s["name"] not in dis)}

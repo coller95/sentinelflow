@@ -151,6 +151,21 @@ class TestCommonRules(unittest.TestCase):
             rules = make_common_rules(config_for("frog"))
         self.assertEqual([r.name for r in rules], ["share", "pick", "send_gold"])
 
+    def test_env_disable_multi_value(self) -> None:
+        # the advertised comma/space split: SF_ROUTINE_DISABLE="react,send_gold" drops
+        # BOTH (proves _env_set's multi-token parse end to end).
+        with mock.patch.dict(os.environ, {"SF_ROUTINE_DISABLE": "react,send_gold"}):
+            rules = make_common_rules(config_for("frog"))
+        self.assertEqual([r.name for r in rules], ["share", "pick"])
+
+    def test_env_enable_wins_over_disable(self) -> None:
+        # both envs naming react -> enable wins (react stays), end to end through
+        # _env_set -> apply_toggles.
+        with mock.patch.dict(os.environ, {"SF_ROUTINE_ENABLE": "react",
+                                          "SF_ROUTINE_DISABLE": "react"}):
+            rules = make_common_rules(config_for("frog"))
+        self.assertIn("react", [r.name for r in rules])
+
     def test_react_fires_on_threat_yields_when_idle(self) -> None:
         # react fires on a real act (a THREAT -> retreat); when idle (no threat, no
         # ready cast, gold None) it YIELDS and nothing else is eligible -> None.
