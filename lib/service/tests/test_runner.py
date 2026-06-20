@@ -5,7 +5,7 @@ per-instance services. We inject FakeClients (via runner.make_client) and zero t
 poll, then assert: steps run in order and gate on phase; a required behaviour
 failure aborts; RECON_PLAN sequences host-start AFTER the joiner's join + !lan gate;
 a down instance is tolerated where the step is optional; and the plan-data invariants
-(unknown raises, GAME ends in the forever cast, RECON preserves order).
+(unknown raises, GAME ends by handing off to the routine, RECON preserves order).
 
     .venv/bin/python -m unittest discover -s lib/service/tests
 """
@@ -96,18 +96,21 @@ class RunnerHarness(unittest.TestCase):
 
 class RunPlanTest(RunnerHarness):
     def test_steps_run_in_order_and_gate_on_phase(self) -> None:
-        # GAME_PLAN: drive (gate lan) -> join (gate in_game) -> share/pick/learn/cast.
+        # GAME_PLAN: drive (gate lan) -> join (gate in_game) -> routine. The routine
+        # now OWNS the opening (share/pick/upskill/react as in-game rules), so the
+        # plan's terminal step is a single `routine` behaviour, not the old
+        # share/pick/learn/cast Step chain.
         self._clients["sf1"] = FakeClient("sf1", ["main_menu", "lan", "in_game"])
         rc = runner.run_plan(GAME_PLAN, {"self": ("sf1", 0)})
         self.assertEqual(rc, 0)
         beh = [e.split(":", 2)[2] for e in EVENTS if ":behaviour:" in e]
-        self.assertEqual(beh, ["drive", "join", "share", "pick_hero", "learn", "cast"])
+        self.assertEqual(beh, ["drive", "join", "routine"])
         # the join behaviour only fires after a phase read confirmed lan (the gate).
         i_join = next(i for i, e in enumerate(EVENTS) if e.endswith(":behaviour:join"))
         self.assertTrue(any(e.startswith("sf1:phase->") for e in EVENTS[:i_join]))
 
     def test_required_behaviour_failure_aborts(self) -> None:
-        # join fails -> abort; share/pick/learn/cast never run.
+        # join fails -> abort; the terminal routine step never runs.
         self._clients["sf1"] = FakeClient("sf1", ["lan", "in_game"], fail=frozenset({"join"}))
         rc = runner.run_plan(GAME_PLAN, {"self": ("sf1", 0)})
         self.assertEqual(rc, 1)
@@ -201,16 +204,15 @@ class ReconSequencingTest(RunnerHarness):
 
     def test_join_failure_skips_start(self) -> None:
         # joiner never leaves lan -> the !lan gate times out -> abort -> host
-        # never starts.
+        # never starts. The join step's own timeout drives the !lan poll; the plan
+        # now sets it to 120s (bounce-until-host), so for the test we replace the
+        # join step with a zero-timeout copy — the bounded loop bails immediately.
         self._clients["sf1"] = FakeClient("sf1", ["main_menu", "lobby", "lobby"])
         self._clients["sf2"] = FakeClient("sf2", ["main_menu", "lan", "lan", "lan"])
-        orig_jt = runner.JOIN_TIMEOUT
-        runner.JOIN_TIMEOUT = 0.0
-        self.addCleanup(setattr, runner, "JOIN_TIMEOUT", orig_jt)
-        # the join step's own timeout (20s) drives the !lan poll; zero it via the
-        # step's timeout by running with POLL=0 + a lan-only script (it bails when
-        # the bounded loop's deadline passes immediately).
-        rc = runner.run_plan(RECON_PLAN, {"host": ("sf1", 11), "join": ("sf2", 12)})
+        from dataclasses import replace
+        plan = [replace(s, timeout=0.0) if s.behaviour == "join" else s
+                for s in RECON_PLAN]
+        rc = runner.run_plan(plan, {"host": ("sf1", 11), "join": ("sf2", 12)})
         self.assertEqual(rc, 1)
         beh = [e for e in EVENTS if ":behaviour:" in e]
         self.assertIn("sf1:behaviour:host", beh)
@@ -238,6 +240,91 @@ class RunBehaviourPollingTest(RunnerHarness):
         self.assertTrue(out["ok"])
         self.assertEqual(events, ["post", "get"])
 
+    def test_run_behaviour_poll_timeout_is_graceful(self) -> None:
+        # P6: a never-returning in-service behaviour (the effectively-infinite join)
+        # makes the long-poll GET time out at the socket level. urllib raises
+        # TimeoutError (== socket.timeout) — run_behaviour MUST NOT propagate it; it
+        # keeps polling within the deadline and, when the deadline passes, returns a
+        # graceful Outcome (ok:False, "timed out"), not a crash.
+        calls: list[str] = []
+
+        class TimingOutClient:
+            name = "sfT"
+
+            def post(self, path: str, body: JSON, timeout: float = 90) -> JSON:
+                return {"job": "j1"}
+
+            def get_json(self, path: str, timeout: float = 90) -> JSON:
+                calls.append("get")
+                raise TimeoutError("read timed out")  # what urllib raises on a socket timeout
+
+        runner.POLL = 0.0
+        # a tiny overall timeout so the deadline passes after a couple of polls.
+        out = runner.run_behaviour(TimingOutClient(), "join", timeout=0.01)
+        self.assertFalse(out["ok"])
+        self.assertIn("timed out", str(out.get("reason", "")))
+        self.assertTrue(calls, "must have polled at least once before the deadline")
+
+    def test_run_behaviour_post_timeout_is_graceful(self) -> None:
+        # the POST only KICKS the saga (fast 202); a POST socket timeout is a real
+        # start failure -> graceful ok:False, never a propagated TimeoutError.
+        class PostTimeoutClient:
+            name = "sfP"
+
+            def post(self, path: str, body: JSON, timeout: float = 90) -> JSON:
+                raise TimeoutError("connect timed out")
+
+            def get_json(self, path: str, timeout: float = 90) -> JSON:
+                raise AssertionError("get must not run after a POST timeout")
+
+        out = runner.run_behaviour(PostTimeoutClient(), "join", timeout=5)
+        self.assertFalse(out["ok"])
+        self.assertIn("POST timed out", str(out.get("reason", "")))
+
+    def test_run_behaviour_non_timeout_error_propagates(self) -> None:
+        # a NON-timeout error (e.g. a programming bug) must still propagate — the
+        # resilience is scoped to timeout/connection errors only.
+        class BoomClient:
+            name = "sfB"
+
+            def post(self, path: str, body: JSON, timeout: float = 90) -> JSON:
+                return {"job": "j1"}
+
+            def get_json(self, path: str, timeout: float = 90) -> JSON:
+                raise ValueError("boom")
+
+        runner.POLL = 0.0
+        with self.assertRaises(ValueError):
+            runner.run_behaviour(BoomClient(), "join", timeout=5)
+
+    def test_run_plan_does_not_crash_on_poll_timeout(self) -> None:
+        # the end-to-end P6 contract: a behaviour whose long-poll GET times out at the
+        # socket level (the now-infinite join) must NOT propagate a TimeoutError up
+        # through run_plan and crash the orchestrator. run_behaviour returns a graceful
+        # ok:False ("timed out") and run_plan returns a normal int exit code (1, the
+        # required-step abort) — a clean, gated exit, never an uncaught exception.
+        timeouts = {"n": 0}
+
+        class GraceClient:
+            name = "sf1"
+
+            def post(self, path: str, body: JSON, timeout: float = 90) -> JSON:
+                return {"job": "j1"}
+
+            def get_json(self, path: str, timeout: float = 90) -> JSON:
+                if path.startswith("/behaviour"):
+                    timeouts["n"] += 1
+                    raise TimeoutError("read timed out")  # the long-poll socket timeout
+                assert path == "/phase"
+                return {"phase": "lan", "score": 0.99}
+
+        self._clients["sf1"] = GraceClient()  # type: ignore[assignment]
+        runner.POLL = 0.0
+        plan = [Step("join", behaviour="join", until="in_game", timeout=0.01)]
+        rc = runner.run_plan(plan, {"self": ("sf1", 0)})  # MUST NOT raise
+        self.assertEqual(rc, 1)  # graceful required-step abort, not a crash
+        self.assertTrue(timeouts["n"], "the behaviour poll must have timed out")
+
 
 class PlanDataTest(unittest.TestCase):
     def test_get_plan_default_is_game(self) -> None:
@@ -249,12 +336,14 @@ class PlanDataTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             get_plan("nope")
 
-    def test_game_plan_ends_in_forever_cast(self) -> None:
+    def test_game_plan_ends_in_routine(self) -> None:
+        # GAME_PLAN now ends by handing off to the in-game ROUTINE (which owns
+        # share/pick/upskill/react), not the old forever-cast Step.
         beh = [s.behaviour for s in GAME_PLAN]
         self.assertEqual(beh[0], "drive")
         self.assertIn("join", beh)
-        self.assertEqual(beh[-1], "cast")
-        self.assertIn("forever", str(GAME_PLAN[-1].goal))
+        self.assertEqual(beh[-1], "routine")
+        self.assertEqual(GAME_PLAN[-1].goal, "frog")     # the hero the routine plays
         join_step = next(s for s in GAME_PLAN if s.behaviour == "join")
         self.assertEqual(join_step.until, "in_game")
 

@@ -28,6 +28,17 @@ import sys
 import time
 from dataclasses import dataclass
 from typing import Protocol, cast
+from urllib.error import URLError
+
+# What a SOCKET TIMEOUT on the per-instance HTTP looks like, end to end: the
+# InstanceClient uses urllib, which on a read/connect timeout raises either the
+# builtin TimeoutError (== socket.timeout, an OSError subclass) directly, or wraps
+# it in urllib.error.URLError (whose .reason is the socket.timeout). Catching
+# (TimeoutError, URLError, OSError) covers all three: socket timeouts (TimeoutError
+# / OSError) AND the urllib wrapper (URLError, which is NOT an OSError subclass).
+# These are the ONLY errors run_behaviour treats as "keep polling / graceful" — any
+# OTHER exception still propagates so a real failure is never silently swallowed.
+_TIMEOUT_ERRORS: tuple[type[BaseException], ...] = (TimeoutError, URLError, OSError)
 
 # add lib/service (the package root) so `from core.sfctl import ...` resolves
 # whether we are run as a script or imported in a test.
@@ -119,7 +130,17 @@ def run_behaviour(c: Client, name: str, goal: str | None = None,
     body: JSON = {"name": name}
     if goal is not None:
         body["goal"] = goal
-    resp = c.post("/behaviour", body, timeout=timeout)
+    # A long-running in-service behaviour (e.g. the now-effectively-infinite join,
+    # which bounces until the host appears) can outlive a socket timeout. The POST
+    # only KICKS the saga (returns 202 fast), so a POST timeout is a real start
+    # failure -> graceful ok:False. The polling GET long-polls server-side, so its
+    # socket timeout means "still running" -> keep polling within the deadline. Only
+    # timeout/connection errors are caught (_TIMEOUT_ERRORS); anything else
+    # propagates so a genuine failure is never hidden.
+    try:
+        resp = c.post("/behaviour", body, timeout=timeout)
+    except _TIMEOUT_ERRORS as e:
+        return {"ok": False, "reason": f"behaviour {name} POST timed out ({e})"}
     # synchronous-completion shape (a direct Outcome) — accept it if ever returned.
     if "ok" in resp:
         return resp
@@ -130,7 +151,14 @@ def run_behaviour(c: Client, name: str, goal: str | None = None,
     # Poll the current/last behaviour status (no per-id route: one per instance).
     end = time.time() + timeout
     while time.time() < end:
-        st = c.get_json("/behaviour?wait=1", timeout=timeout)
+        try:
+            st = c.get_json("/behaviour?wait=1", timeout=timeout)
+        except _TIMEOUT_ERRORS:
+            # The long-poll hit its socket timeout while the behaviour is still
+            # running server-side. Still within the overall deadline -> treat as
+            # "running", brief backoff, and keep polling (do NOT crash the plan).
+            time.sleep(POLL)
+            continue
         if st.get("id") not in (job, None):
             return {"ok": False, "reason": f"behaviour {name} preempted by {st.get('id')}"}
         state = st.get("state")
