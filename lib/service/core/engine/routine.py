@@ -29,16 +29,24 @@ trivially testable with hand-built GameState literals. core/ never imports apps/
 """
 from __future__ import annotations
 
+import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, TypedDict
 
 from core.engine.model import GameState
 
-# A rule's `when` predicate: PURE over the live twin + the one-time done-flags. The
-# app supplies the closure (it owns what a twin field means); the engine only calls
-# it. Returns True == this rule wants to fire THIS cycle.
-RoutineMemory = dict[str, bool]
+# A rule's `when` predicate: PURE over the live twin + the routine memory. The app
+# supplies the closure (it owns what a twin field means); the engine only calls it.
+# Returns True == this rule wants to fire THIS cycle.
+#
+# The memory holds TWO disjoint kinds of stamp, distinguished by KEY (never by
+# value): once_key flags (a plain name -> bool True, "this once-rule is spent") and
+# cooldown stamps (the namespaced `__cooldown__:<name>` -> float, the monotonic
+# seconds of a rule's last successful fire). The `__cooldown__:` prefix keeps the
+# two namespaces apart so no read site ever has to disambiguate bool-vs-float by
+# value — it knows which it read by which key it read.
+RoutineMemory = dict[str, bool | float]
 When = Callable[[GameState, RoutineMemory], bool]
 
 RuleKind = Literal["flow", "react"]
@@ -58,27 +66,53 @@ class Rule:
     once_key  — when set, this rule is SPENT once memory[once_key] is True (select
                 skips it), and is MARKED done (memory[once_key]=True) after a
                 SUCCESSFUL flow run. None == repeatable every cycle it fires.
+    cooldown_secs — when set (> 0), this rule fires at most once per `cooldown_secs`
+                wall-clock window: select skips it while less than that long has
+                elapsed since its last SUCCESSFUL fire (the monotonic timestamp is
+                stamped under `_cooldown_key(rule)`). The first fire (no stamp yet)
+                is eligible immediately. None == no cooldown; <= 0 == always elapsed
+                (every-cycle, like no cooldown). PERIODIC where once_key is one-shot;
+                the two are INDEPENDENT and composable.
     """
     name: str
     kind: RuleKind
     when: When
     flow: tuple[str, str] | None = None
     once_key: str | None = None
+    cooldown_secs: float | None = None
 
 
-def select_rule(twin: GameState, rules: list[Rule],
-                memory: RoutineMemory) -> Rule | None:
-    """PURE: the FIRST fireable rule given the live twin + the done-flags, else None.
+def _cooldown_key(rule: Rule) -> str:
+    """The memory key holding a rule's last-successful-fire monotonic timestamp. The
+    `__cooldown__:` prefix namespaces these float stamps DISJOINT from once_key flags
+    (plain names -> bool), so select_rule and run_routine agree on ONE scheme and no
+    read site disambiguates bool-vs-float by value."""
+    return f"__cooldown__:{rule.name}"
+
+
+def select_rule(twin: GameState, rules: list[Rule], memory: RoutineMemory,
+                *, now: Callable[[], float] = time.monotonic) -> Rule | None:
+    """PURE: the FIRST fireable rule given the live twin + the memory, else None.
 
     Walk `rules` in priority order (list order = priority). A rule is fireable when:
       * it is NOT already spent — a once_key rule with memory[once_key] True is
         skipped, and
+      * it is NOT cooling down — a cooldown_secs (> 0) rule whose last fire was less
+        than `cooldown_secs` ago (per `now()`) is skipped (no stamp yet -> eligible),
+        and
       * its when(twin, memory) predicate returns True.
-    Return the first such rule; None if nothing fires. No device, no app, no I/O —
-    the orchestrator (or a test) decides what to DO with the chosen rule."""
+    PURE given the injected clock (tests pass a fake `now`; production uses a
+    monotonic clock, immune to wall-clock jumps — we only diff two stamps). No
+    device, no app, no I/O — the orchestrator (or a test) decides what to DO with
+    the chosen rule."""
     for rule in rules:
         if rule.once_key is not None and memory.get(rule.once_key):
             continue
+        if rule.cooldown_secs is not None and rule.cooldown_secs > 0:
+            last = memory.get(_cooldown_key(rule))
+            if (isinstance(last, (int, float)) and not isinstance(last, bool)
+                    and (now() - last) < rule.cooldown_secs):
+                continue
         if rule.when(twin, memory):
             return rule
     return None
@@ -178,7 +212,8 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
                       wait_settle: float = 1.0, react_settle: float = 1.0,
                       max_cycles: int = MAX_CYCLES,
                       stop_tags: frozenset[str] = STOP_TAGS,
-                      wait_tags: frozenset[str] = WAIT_TAGS) -> RoutineOutcome:
+                      wait_tags: frozenset[str] = WAIT_TAGS,
+                      now: Callable[[], float] = time.monotonic) -> RoutineOutcome:
     """Drive the routine: each cycle read a FRESH twin, dispatch the top fireable
     rule, update the one-time memory; until a stop_tag ends it or the cap is hit.
 
@@ -189,9 +224,17 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
         no dispatch.
       * select_rule(twin, rules, memory):
           - None             -> nothing fires -> idle settle + re-read.
-          - kind == "flow"   -> ok = await run_flow(*rule.flow); if ok AND
-                                rule.once_key -> memory[once_key] = True (spent).
+          - kind == "flow"   -> ok = await run_flow(*rule.flow); if ok: rule.once_key
+                                -> memory[once_key] = True (spent), AND
+                                rule.cooldown_secs -> memory[_cooldown_key] = now()
+                                (the cooldown window re-arms from this fire).
           - kind == "react"  -> await enact_react(twin) (one policy cycle).
+
+    The clock `now` (default monotonic) is forwarded into select_rule and used to
+    stamp cooldown fires, so a test drives both gating + stamping from ONE injected
+    clock (no real sleeping). Cooldown is scoped to FLOW rules: react has no ok
+    signal, so a react rule's cooldown_secs is left unstamped (gating still applies
+    on any pre-seeded stamp, but the loop never re-arms it).
 
     Bounded by max_cycles (hitting it returns "max_cycles" — the normal end of a
     maintain loop, not a failure). Only the injected callables touch the world; the
@@ -207,7 +250,7 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
             await settle(wait_settle)
             continue
 
-        rule = select_rule(twin, rules, memory)
+        rule = select_rule(twin, rules, memory, now=now)
         if rule is None:
             await settle(idle_settle)
             continue
@@ -222,8 +265,11 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
             await settle(react_settle)
         elif rule.flow is not None:
             ok = await run_flow(rule.flow[0], rule.flow[1])
-            if ok and rule.once_key is not None:
-                memory[rule.once_key] = True
+            if ok:
+                if rule.once_key is not None:
+                    memory[rule.once_key] = True
+                if rule.cooldown_secs is not None:
+                    memory[_cooldown_key(rule)] = now()
         else:
             raise ValueError(f"flow rule {rule.name!r} has no flow payload")
     return RoutineOutcome("max_cycles", max_cycles, tag, fired)

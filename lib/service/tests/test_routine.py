@@ -47,11 +47,15 @@ def _sel(present: bool = False, is_hero: bool | None = None) -> Selection:
 
 
 def _twin(tag: str = "in_game", *, present: bool = True, is_hero: bool | None = True,
-          gold: int | None = None, stop_idle: bool | None = None) -> GameState:
+          gold: int | None = None, stop_idle: bool | None = None,
+          skill_point: bool | None = None,
+          hero_present: bool | None = None) -> GameState:
     """A minimal GameState literal for routine predicates (the card/minimap aren't
-    read by these rules, so empty/None is fine). Includes the new gold/stop_idle."""
+    read by these rules, so empty/None is fine). Includes gold/stop_idle/skill_point/
+    hero_present."""
     return {"tag": tag, "selection": _sel(present, is_hero), "card": [],
-            "lobby": None, "minimap": None, "gold": gold, "stop_idle": stop_idle}
+            "lobby": None, "minimap": None, "gold": gold, "stop_idle": stop_idle,
+            "skill_point": skill_point, "hero_present": hero_present}
 
 
 # ---- a few app-style `when` closures (the app supplies these in real use) ----
@@ -129,6 +133,107 @@ class TestSelectRule(unittest.TestCase):
         self.assertIsNotNone(chosen)
         assert chosen is not None
         self.assertEqual(chosen.name, "spend")
+
+
+class _Clock:
+    """A fake monotonic clock: now() returns the current value; advance() bumps it.
+    Lets cooldown tests drive wall time deterministically — no real sleeping."""
+    def __init__(self, t: float = 0.0) -> None:
+        self.t = t
+
+    def now(self) -> float:
+        return self.t
+
+    def advance(self, dt: float) -> None:
+        self.t += dt
+
+
+class TestCooldown(unittest.TestCase):
+    """The PERIODIC cooldown primitive: a cooldown_secs rule fires, then is skipped
+    until cooldown_secs elapses (per the injected clock), then fires again. PURE in
+    select_rule (gating) + stamped in run_routine (after a successful flow)."""
+
+    def test_select_first_fire_eligible_then_gated_then_reeligible(self) -> None:
+        clk = _Clock(100.0)
+        r = Rule("drain", "flow", _always, flow=("drain", "in_game"), cooldown_secs=5.0)
+        mem: RoutineMemory = {}
+        # first fire: no stamp yet -> eligible immediately.
+        self.assertEqual(select_rule(_twin(), [r], mem, now=clk.now).name, "drain")  # type: ignore[union-attr]
+        # stamp the fire by hand (what run_routine does) at t=100.
+        mem["__cooldown__:drain"] = clk.now()
+        # 3s later: still within the 5s window -> gated (None).
+        clk.advance(3.0)
+        self.assertIsNone(select_rule(_twin(), [r], mem, now=clk.now))
+        # 5s total elapsed: window passed -> eligible again.
+        clk.advance(2.0)
+        self.assertEqual(select_rule(_twin(), [r], mem, now=clk.now).name, "drain")  # type: ignore[union-attr]
+
+    def test_cooldown_zero_always_elapsed(self) -> None:
+        clk = _Clock(0.0)
+        r = Rule("d", "flow", _always, flow=("d", "in_game"), cooldown_secs=0.0)
+        # a fresh stamp at t=0 must NOT gate (cooldown <= 0 -> always elapsed).
+        mem: RoutineMemory = {"__cooldown__:d": 0.0}
+        self.assertEqual(select_rule(_twin(), [r], mem, now=clk.now).name, "d")  # type: ignore[union-attr]
+
+    def test_run_routine_stamps_cooldown_after_success(self) -> None:
+        # the loop stamps now() under the cooldown key after a SUCCESSFUL flow, so
+        # the same rule is gated on the next cycle (within the window) -> idle settle.
+        clk = _Clock(50.0)
+        rec = _Recorder(flow_ok=True)
+        mem: RoutineMemory = {}
+        rules = [Rule("drain", "flow", _always, flow=("drain", "in_game"),
+                      cooldown_secs=30.0)]
+        script = _Script([_twin(), _twin(), _twin(tag="main_menu")])
+        out = run(run_routine(
+            script.read, rec.run_flow, rec.enact_react, rules, mem,
+            settle=rec.settle, idle_settle=9.0, max_cycles=10, now=clk.now))
+        self.assertEqual(out.ended_reason, "stopped")
+        # cycle1 fired drain (stamped at t=50); cycle2 still cooling -> idle settle.
+        self.assertEqual(out.fired, ["drain"])
+        self.assertEqual(rec.flows, [("drain", "in_game")])
+        self.assertEqual(mem["__cooldown__:drain"], 50.0)
+        self.assertIn(9.0, rec.settles)            # cycle2 idled (rule cooling down)
+
+    def test_run_routine_failed_flow_does_not_stamp_cooldown(self) -> None:
+        # a FAILED flow must not stamp the cooldown -> the rule re-fires next cycle.
+        clk = _Clock(0.0)
+        rec = _Recorder(flow_ok=False)
+        mem: RoutineMemory = {}
+        rules = [Rule("drain", "flow", _always, flow=("drain", "in_game"),
+                      cooldown_secs=30.0)]
+        script = _Script([_twin(), _twin(), _twin(tag="main_menu")])
+        out = run(run_routine(
+            script.read, rec.run_flow, rec.enact_react, rules, mem,
+            settle=rec.settle, max_cycles=10, now=clk.now))
+        self.assertEqual(out.ended_reason, "stopped")
+        self.assertEqual(out.fired, ["drain", "drain"])   # re-fired (never stamped)
+        self.assertNotIn("__cooldown__:drain", mem)
+
+    def test_cooldown_re_fires_across_cycles_when_clock_advances(self) -> None:
+        # drive the loop's clock so the cooldown elapses between cycles -> re-fires.
+        clk = _Clock(0.0)
+        rec = _Recorder(flow_ok=True)
+        mem: RoutineMemory = {}
+        rules = [Rule("drain", "flow", _always, flow=("drain", "in_game"),
+                      cooldown_secs=5.0)]
+
+        # a read_twin that advances the clock past the cooldown each call.
+        class _Ticking:
+            def __init__(self) -> None:
+                self._n = 0
+
+            async def read(self) -> GameState:
+                self._n += 1
+                if self._n >= 4:
+                    return _twin(tag="main_menu")
+                clk.advance(10.0)     # > cooldown -> re-eligible each cycle
+                return _twin()
+
+        out = run(run_routine(
+            _Ticking().read, rec.run_flow, rec.enact_react, rules, mem,
+            settle=rec.settle, max_cycles=10, now=clk.now))
+        self.assertEqual(out.ended_reason, "stopped")
+        self.assertEqual(out.fired, ["drain", "drain", "drain"])  # fired each cycle
 
 
 class _Recorder:
