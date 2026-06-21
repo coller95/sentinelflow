@@ -31,6 +31,11 @@ WINDOW: WindowMatch = WindowMatch(window_class="war3.exe", window_name="Warcraft
 LOBBY_ANCHOR: str = "lobby"
 
 PHASE_RULES: list[tuple[str, list[str]]] = [
+    ("defeat",     ["defeat"]),          # terminal "Defeat!" popup over the game — its "Quit
+                                         # Campaign" button (assets/anchors/defeat.png). Checked
+                                         # FIRST: the top hud strip still partly shows under it
+                                         # (hud_menubar ~0.67), so without this the frame read
+                                         # `unknown`; defeat's button is unique to this screen.
     ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first
     ("in_game",    ["hud_menubar"]),     # Quests/Menu/Allies/Chat strip — map-independent
     ("lobby",      ["btn_start_game"]),  # host lobby (has Start) — Start only shows on the real lobby
