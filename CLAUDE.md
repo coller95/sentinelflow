@@ -33,8 +33,10 @@ Plan, in order:
    ≥0.99), ✅ action enumeration (`sf ctl <name> actions`), ✅ a phase-driven
    behaviour driver (the `GAME_PLAN` reaches `in_game` by hosting a single
    instance), ✅ the 2-instance **join** path (`RECON_PLAN`: host + join → both
-   `in_game`, verified end to end). Next: in-game behaviours + the autonomous
-   recon loop.
+   `in_game`, verified end to end), ✅ the in-game **routine** (prioritized rule
+   engine: share → pick → upskill → send_gold → react), ✅ the autonomous OFFLINE
+   loop (the `play` plan: 2-instance self-host → both `in_game` → routine plays —
+   LIVE-VERIFIED).
 
 Input on gpu mode: clicks + keys via **XTEST** straight to the instance's nested
 Xwayland (`core/device/xinput.py` holds a persistent `Xlib.display.Display`,
@@ -110,10 +112,38 @@ Three rules, each learned the hard way; they OVERRIDE convenience:
    enabled/disabled by policy — never deleted to disable it.
 3. **Digital twin everywhere.** Every decision surface reads structured state into a
    typed MODEL (`core/engine/model.GameState`: lobby slots, the 12-cell command card,
-   minimap, hp/mana, `gold`/`stop_idle`); decisions act on the MODEL, never on raw
+   minimap, hp/mana, `gold`/`stop_idle`, `hero_present`/`skill_point`/`gold_zero`);
+   decisions act on the MODEL, never on raw
    pixels or a page→coord table. A NEW surface gets a TWIN — perceived structure +
    the per-element ACT coord — not blind clicks. UNKNOWN is first-class (`None`):
    never fake certainty a cheap frame can't give.
+
+**The STRUCTURED-SIGNAL lesson (the brightness trap — read it).** `region_mean`
+BRIGHTNESS fails wherever the background VARIES (game terrain behind a HUD element)
+or the element is PERMANENT (an always-lit icon / a fixed red "+" cross) — both
+false-positive. **The DECISION RULE for a twin read:** use `detect.region_color_ratio`
+(a SATURATED colour) or `detect.match_in_region` (a FIXED-appearance ANCHOR) for any
+DECISION surface; use brightness ONLY for "is there content vs an empty dark HUD slot"
+where the background is STABLE. Three reads were moved off brightness to structured
+signals (all `apps/wc3/coupler.py`), each now a `GameState` field gating one routine
+rule:
+   - **`hero_present`** — the HP(pure-green)+mana(pure-blue) BAR PAIR under the
+     left-edge hero-list icon (`region_color_ratio`, terrain-proof; the empty slot
+     shows terrain that brightness false-positived). Gates BOTH pick and share: if a
+     hero is already owned, both SKIP + latch → **resume-safe** (no re-pick/re-share
+     after an `sf reload` mid-game).
+   - **`skill_point`** — the learn-button WHITE point-count DIGIT
+     (`region_color_ratio`; no-point ≈0.0, a point ≈0.03, floor 0.015). Gates upskill
+     so the learn panel opens ONLY when a point waits (the red "+" learn cross is
+     PERMANENT, so brightness could not separate the states).
+   - **`gold_zero`** — a CV-COMPARE: `match_in_region` of an anchor of the gold-number
+     field at 0 (`assets/anchors/gold_zero.png`), score > 0.9 ⇒ gold is exactly 0.
+     Gates send_gold so it drains ONLY when gold ≠ 0 (never opens F11 on an empty
+     treasury).
+   The other brightness reads were AUDITED this session and KEPT (card cell
+   occupied/ready, ability cooldown, `_stop_idle`, `lan_game`, lobby `name_band`):
+   each reads variable content (an icon / a game+player name) over a STABLE dark
+   slot/panel — brightness is the correct generic tool there.
 
 **The in-game ROUTINE** (the play brain) layers ABOVE behaviour (walks one flow) +
 actor (reactive each cycle): a prioritized RULE ENGINE over the twin
@@ -122,12 +152,27 @@ actor (reactive each cycle): a prioritized RULE ENGINE over the twin
 fireable each cycle; `run_routine` dispatches (kind `flow` → run a sub-behaviour to
 completion + mark `once_key`; kind `react` → one `policy.decide(twin,hero)`+enact).
 The ruleset is POLICY-AS-DATA (a `name→builder` registry + `DEFAULT_RULESET` +
-`apply_toggles`/`compile_ruleset` + the env toggles). WC3 opening (live-proven):
-share-to-ALL-allies → pick hero → react(retreat/cast) [→ send_gold (dormant: needs a
-gold digit-OCR reader), go_lane (default-OFF: needs live lane calibration)]. Run:
-`sf ctl <name> behaviour routine <hero> [lane]`. Hero abilities are DERIVED (an
-`AbilitySpec` carries only the card `cell`; activate/cooldown/ready come from the
-grid + the generic `cell.ready`; cell/hotkey/targeted are read via `discover-card`).
+`apply_toggles`/`compile_ruleset` + the env toggles). `DEFAULT_RULESET` order
+(live-proven, the WC3 opening): **share → pick → upskill → send_gold → react**
+(go_lane default-OFF: needs live lane calibration). Each gates on a structured
+twin field (see the STRUCTURED-SIGNAL lesson above): share + pick on `hero_present`
+(skip + latch when a hero is owned → resume-safe across `sf reload`), upskill on
+`skill_point`, send_gold on `gold_zero`. **send_gold sits ABOVE react** — react
+fires every cycle (cast-anytime, below), so a lower-priority send_gold would starve.
+**upskill** front-loads the 2nd skill (`w`) then follows the stated order, fires on a
+cooldown, and ALWAYS closes the learn panel with **TWO Escs** (one Esc did NOT back
+out of the nested learn panel → hero stranded). The engine cooldown primitive is
+`core/engine/routine.Rule.cooldown_secs` (time-based, paces upskill/send_gold;
+injectable clock). Run: `sf ctl <name> behaviour routine <hero> [lane]`. Hero
+abilities are DERIVED (an `AbilitySpec` carries only the card `cell`;
+activate/cooldown/ready come from the grid + the generic `cell.ready`;
+cell/hotkey/targeted are read via `discover-card`).
+
+**CAST-ANYTIME** (`apps/wc3/policy.py`): `decide()` emits a cast EVERY react cycle —
+it is NOT gated on the card-slot ready read. The GAME enforces the real cooldown
+(arming a cooling ability is a no-op; a self/hero-targeted aim just re-selects the
+hero), so emitting unconditionally maximises buff-spam and react no longer "yields
+when idle". `SF_CAST_REQUIRE_READY=1` restores the off-cooldown gate.
 
 ## Layout
 
@@ -152,6 +197,9 @@ is a thin HTTP wrapper (`core/sfctl.py`) reaching it over the `br-sf` bridge
 — fast (no per-call cv2/i3ipc cold start) and one stable owner of capture/input.
 Captures write to a tmpfs scratch dir (`control.SCRATCH` = `/dev/shm/sentinelflow`,
 RAM), never the disk.
+**`SF_AUTOPLAY` — self-drive on boot** (`lib/scripts/launch.sh` + `instance.sh`):
+env-gated; once the service is healthy, launch spawns `apps/wc3/run.py <plan>` so an
+instance starts driving itself the moment it comes up. Empty = off (no autopilot).
 **Async + single device worker** (`core/service.py` on asyncio,
 `core/device/worker.py`): the event loop pipelines concurrent HTTP/1.1 clients,
 but EVERY device op (Xlib/i3ipc/cv2/grim + the macro file) runs on ONE
@@ -166,7 +214,11 @@ reports relaxed for cv2/i3ipc/Xlib).
 - **Responsibility split (post-refactor): `sf` = INSTANCE LIFECYCLE + control-plane
   launcher; the CONTROL SURFACE is REST (the per-instance service + the dashboard).**
   `sf` dispatches only lifecycle/infra: `bootstrap`, `up/down/destroy/list`, `launch`,
-  `reload`, `view`, and `dash` (launch the fleet dashboard). **Game-driving (drive/
+  `reload`, `view`, and `dash` (launch the fleet dashboard). **`sf reload <name>`
+  restarts ONLY the control service (the game stays up) — a HOT-LOAD of the
+  service-side python (routine/coupler/policy/engine) without dropping a live game
+  (a WC3 player CANNOT rejoin an in-progress game, so a full restart would lose it);
+  re-fire the routine after a reload** (`lib/scripts/reload.sh`). **Game-driving (drive/
   join/share/pick-hero/cast) and orchestration (recon, play) are CONTROL — they are
   NO LONGER top-level `sf` verbs.** Drive games via the daemon `sfd` (dashboard) UI/REST,
   or per-instance via the debug client **`sf ctl <name> <verb> …`** (a thin wrapper
@@ -214,7 +266,22 @@ reports relaxed for cv2/i3ipc/Xlib).
     before Start (no race). The joiner lobby has no Start button → detect reads
     `unknown`, so "joined" is detected as "left the `lan` screen" and the joiner
     needs zero further input. (The single-instance autopilot is the sibling Plan,
-    `GAME_PLAN`, via `run.py game <name>` / `POST /api/play`.)
+    `GAME_PLAN`, via `run.py game <name>` / `POST /api/play`.) **Infinite join**
+    (`apps/wc3/flows.JoinGuard`): the joiner bounces (Cancel → re-enter LAN) UNBOUNDED
+    by default to wait out a slow human host (`SF_JOIN_BOUNCES` caps it). The runner
+    has a **graceful behaviour timeout** (`core/runner.run_behaviour` catches socket
+    `TimeoutError`/`URLError`/`OSError`) so a long or never-returning behaviour no
+    longer crashes `run_plan`. **`PHASE_RULES` fix** (`apps/wc3/rules.py`): the
+    `map_select` rule (`title_create_settings`) is ordered BEFORE the loose `lobby`
+    rule, so the Create-Game-Settings screen no longer false-reads `lobby` and the
+    host actually clicks Create Game.
+  - **OFFLINE / AUTONOMOUS play = the 2-instance SELF-HOST.** A single instance
+    CANNOT start a game (WC3 refuses: "must have an opponent"), so fully autonomous
+    offline play is recon (one hosts, one joins → both `in_game`) followed by the
+    in-game routine on each. The **`play` plan** is the entrypoint:
+    `apps/wc3/run.py play [host ho join jo]` (default `sf1 11 sf2 12`) — self-host the
+    recon session, then run the routine. **LIVE-VERIFIED end to end this session**
+    (self-hosted recon → both `in_game` → routine plays).
   - `sf ctl <name> record {start <file>|stop}` / `sf ctl <name> replay <file> [--sync]` —
     macros. Recording is a **server-side input tap**: the service appends every
     input it executes (whatever the source — `sf ctl click`, a behaviour, a Plan)
@@ -253,10 +320,14 @@ reports relaxed for cv2/i3ipc/Xlib).
     move-set of decision options, page-decoupled), `behaviour.py` (the
     intent-sequence engine + drive/host/join/share flows + the `Planner`
     in-game-policy seam).
-- `lib/service/apps/wc3/` (the WC3 **coupler** — game-specific) — `coupler.py`,
-  `intents.py`, `rules.py`, `heroes.py`, `flows.py` (blind targets, normalized on
-  read), `plans.py` (`GAME_PLAN` + `RECON_PLAN` — orchestration as DATA), `run.py`
-  (CLI entry: resolve a named plan + roster, call `core/runner.py`), `assets/anchors/`.
+- `lib/service/apps/wc3/` (the WC3 **coupler** — game-specific) — `coupler.py`
+  (the twin reads, incl. the structured-signal `hero_present`/`skill_point`/`gold_zero`),
+  `intents.py`, `rules.py` (incl. `PHASE_RULES`), `heroes.py`, `flows.py` (blind
+  targets, normalized on read; `JoinGuard`), `policy.py` (the cast-anytime `decide`),
+  `routine.py` (the WC3 rule list + `DEFAULT_RULESET`), `plans.py` (`GAME_PLAN` +
+  `RECON_PLAN` + `PLAY_PLAN` — orchestration as DATA), `run.py` (CLI entry: resolve a
+  named plan + roster, call `core/runner.py`; verbs `game`/`recon`/`play`),
+  `assets/anchors/` (incl. `gold_zero.png`).
 - Scripts in `lib/scripts/` resolve siblings via `LIB` (own dir), `lib/` via
   `LIBROOT` (for `service/`), and the repo root via `ROOT` (`.venv`,
   `war3-prefix.tar.zst`). `i3ipc` + `python-xlib` are venv deps (added by

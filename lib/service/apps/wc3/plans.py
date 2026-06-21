@@ -67,10 +67,33 @@ RECON_PLAN: list[Step] = [
 ]
 
 
+# The AUTONOMOUS OFFLINE self-play: NO human anywhere. A single instance cannot
+# start a WC3 game ("must have an opponent"), so offline play is the 2-instance
+# SELF-HOST — RECON_PLAN's boot/host/join/start (one hosts, one joins, both load
+# in_game) PLUS handing the HOST off to the in-game ROUTINE for actual play. It is
+# RECON_PLAN verbatim (so its no-race ordering — joiner in before host starts — is
+# preserved) with one terminal `routine` step appended.
+#
+# The runner walks steps SEQUENTIALLY (core/runner.run_plan loops, each step blocks
+# until satisfied), so a terminal routine (timeout 86_400 = a whole game) BLOCKS the
+# plan — it can run on only ONE target without starving the other. We run it on the
+# HOST; the JOINER is the FILLER OPPONENT (it sits idle in_game so the game can start
+# and stay alive — Dark wipes an empty side, but a present, non-acting joiner is
+# enough to keep the host's game running). To ALSO play the joiner, fire its routine
+# out-of-band (it is a separate instance with its own service):
+#     sf ctl sf2 behaviour routine frog
+# i.e. POST /behaviour {name:"routine", goal:"frog"} at the joiner — do NOT add it as
+# a Step here (a second 86_400 terminal step would never be reached behind the host's).
+PLAY_PLAN: list[Step] = RECON_PLAN + [
+    Step("host plays", target="host", behaviour="routine", goal="frog", timeout=86_400),
+]
+
+
 # Plan registry — `run.py <plan> ...`. Add a plan = one entry.
 PLANS: dict[str, list[Step]] = {
     "game": GAME_PLAN,
     "recon": RECON_PLAN,
+    "play": PLAY_PLAN,
 }
 
 

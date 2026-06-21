@@ -20,7 +20,7 @@ _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SVC not in sys.path:
     sys.path.insert(0, _SVC)
 
-from apps.wc3.plans import GAME_PLAN, RECON_PLAN, get_plan  # noqa: E402
+from apps.wc3.plans import GAME_PLAN, PLAY_PLAN, RECON_PLAN, get_plan  # noqa: E402
 from core import runner  # noqa: E402
 from core.runner import Step  # noqa: E402
 from core.sfctl import JSON  # noqa: E402
@@ -202,6 +202,33 @@ class ReconSequencingTest(RunnerHarness):
         self.assertTrue(join_phase_after,
                         "joiner phase must be polled after join, before host start")
 
+    def test_play_boots_both_reaches_in_game_then_routine(self) -> None:
+        # PLAY_PLAN = the autonomous offline self-host: RECON_PLAN's boot/host/join/
+        # start (both -> in_game) PLUS a terminal `routine` on the HOST. It must boot
+        # both, reach in_game on both, then hand the host off to the routine. The
+        # joiner is the filler opponent (no joiner routine in the plan).
+        # host: main_menu -> lobby -> lobby -> in_game (load) -> in_game (routine gate-free).
+        self._clients["sf1"] = FakeClient(
+            "sf1", ["main_menu", "lobby", "lobby", "in_game", "in_game"])
+        self._clients["sf2"] = FakeClient("sf2", ["main_menu", "lan", "in_game", "in_game"])
+        rc = runner.run_plan(PLAY_PLAN, {"host": ("sf1", 11), "join": ("sf2", 12)})
+        self.assertEqual(rc, 0)
+        self.assertEqual(self._up_calls, [("sf1", 11), ("sf2", 12)])  # both booted
+        beh = [e for e in EVENTS if ":behaviour:" in e]
+        self.assertEqual(beh, [
+            "sf1:behaviour:host",
+            "sf2:behaviour:drive",
+            "sf2:behaviour:join",
+            "sf1:behaviour:start",
+            "sf1:behaviour:routine",   # terminal play, on the HOST only
+        ])
+        # the routine fires only after the host reached in_game (the 'host loads' gate).
+        i_routine = EVENTS.index("sf1:behaviour:routine")
+        self.assertTrue(any(e == "sf1:phase->in_game" for e in EVENTS[:i_routine]),
+                        "host routine must run after the host loads in_game")
+        # the joiner is a FILLER OPPONENT — no routine on it inside the plan.
+        self.assertNotIn("sf2:behaviour:routine", beh)
+
     def test_join_failure_skips_start(self) -> None:
         # joiner never leaves lan -> the !lan gate times out -> abort -> host
         # never starts. The join step's own timeout drives the !lan poll; the plan
@@ -331,6 +358,22 @@ class PlanDataTest(unittest.TestCase):
         self.assertEqual(get_plan(), GAME_PLAN)
         self.assertEqual(get_plan("game"), GAME_PLAN)
         self.assertEqual(get_plan("recon"), RECON_PLAN)
+        self.assertEqual(get_plan("play"), PLAY_PLAN)
+
+    def test_play_plan_is_recon_plus_terminal_routine(self) -> None:
+        # PLAY_PLAN is RECON_PLAN verbatim (preserving its no-race ordering) with one
+        # terminal `routine` step appended on the HOST. It boots both, reaches in_game
+        # on both (recon's tail), and ends in the in-game routine.
+        self.assertEqual(PLAY_PLAN[:len(RECON_PLAN)], RECON_PLAN)  # recon, verbatim
+        boots = [s.target for s in PLAY_PLAN if s.boot]
+        self.assertEqual(boots, ["host", "join"])                 # boots BOTH
+        gates = [s.until for s in PLAY_PLAN if s.until == "in_game"]
+        self.assertGreaterEqual(len(gates), 2)                    # both load in_game
+        last = PLAY_PLAN[-1]                                       # ends in the routine
+        self.assertEqual(last.behaviour, "routine")
+        self.assertEqual(last.goal, "frog")
+        self.assertEqual(last.target, "host")                     # host plays; join is filler
+        self.assertEqual(last.timeout, 86_400)                    # a whole game
 
     def test_unknown_plan_rejected(self) -> None:
         with self.assertRaises(ValueError):

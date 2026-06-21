@@ -9,6 +9,8 @@ this; `sf` may too.
   run.py game <name>                -> roster {"self": (name, 0)}
   run.py recon [host ho join jo]    -> roster {"host": (h, ho), "join": (j, jo)}
                                        (defaults sf1 11 sf2 12)
+  run.py play  [host ho join jo]    -> SAME roster as recon (the autonomous offline
+                                       self-host + in-game routine; defaults sf1 11 sf2 12)
 
 Exit code is the runner's (0 ok, 1 aborted, 2 usage).
 """
@@ -28,9 +30,9 @@ from apps.wc3.plans import get_plan  # noqa: E402
 
 
 def main(argv: list[str]) -> int:
-    """`run.py <plan> [args...]` — `game <name>` or `recon [host ho join jo]`."""
+    """`run.py <plan> [args...]` — `game <name>`, `recon`/`play [host ho join jo]`."""
     if len(argv) < 2:
-        print("usage: run.py game <name> | recon [host ho join jo]", file=sys.stderr)
+        print("usage: run.py game <name> | recon|play [host ho join jo]", file=sys.stderr)
         return 2
     plan_name = argv[1]
     args = argv[2:]
@@ -40,7 +42,9 @@ def main(argv: list[str]) -> int:
             print("usage: run.py game <name>", file=sys.stderr)
             return 2
         roster: dict[str, tuple[str, int]] = {"self": (args[0], 0)}
-    elif plan_name == "recon":
+    elif plan_name in ("recon", "play"):
+        # `play` is the autonomous offline self-host: the SAME 2-instance {host, join}
+        # roster as recon (recon brings both to in_game; play then plays the host).
         host = args[0] if len(args) > 0 else "sf1"
         host_octet = int(args[1]) if len(args) > 1 else 11
         join = args[2] if len(args) > 2 else "sf2"
