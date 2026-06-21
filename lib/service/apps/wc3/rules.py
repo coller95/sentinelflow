@@ -36,6 +36,10 @@ PHASE_RULES: list[tuple[str, list[str]]] = [
                                          # FIRST: the top hud strip still partly shows under it
                                          # (hud_menubar ~0.67), so without this the frame read
                                          # `unknown`; defeat's button is unique to this screen.
+    ("score",      ["score"]),           # post-game SCORE/stats screen (defeat -> Quit Campaign
+                                         # lands here) — its "Overview" tab (assets/anchors/
+                                         # score.png). Its OK only weak-matches btn_ok (~0.64 <
+                                         # THRESHOLD) so it read `unknown`; click OK -> the LAN list.
     ("dialog",     ["btn_ok"]),          # error/confirm popup over any screen — dismiss first
     ("in_game",    ["hud_menubar"]),     # Quests/Menu/Allies/Chat strip — map-independent
     ("lobby",      ["btn_start_game"]),  # host lobby (has Start) — Start only shows on the real lobby
