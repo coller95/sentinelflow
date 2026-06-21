@@ -47,9 +47,16 @@ def _point_env(name: str, default: tuple[float, float]) -> tuple[float, float]:
 
 # Where "base" sits in MINIMAP space [0,1]^2 — the retreat decision recentres the
 # camera there (the enact maps it to a minimap click via geometry.recenter_click).
-# No base detection yet, so a tunable blind default (map centre). Shared with
-# coupler.enact (which reads policy.RETREAT_BASE for the click).
-RETREAT_BASE = _point_env("SF_RETREAT_BASE", (0.5, 0.5))
+# No base detection yet, so a tunable blind default. Shared with coupler.enact
+# (which reads policy.RETREAT_BASE for the click).
+# MEASURED-LIVE 2026-06-21 (sf1, Dark map): the base sits at the minimap BOTTOM, not
+# the centre. The old placeholder (0.5,0.5) = map-centre was ~0.41 away from the
+# camera-at-base read (0.457,0.908) — so camera_drift > RETREAT_DRIFT was True EVERY
+# cycle, retreat sat at decide()'s index 0 forever and STARVED the cast-anytime buff
+# (mana never moved). Calibrated to the live base so retreat is suppressed while the
+# camera frames base (the common case) and the buff-spam cast becomes the live action.
+# Env-overridable (SF_RETREAT_BASE) for other maps.
+RETREAT_BASE = _point_env("SF_RETREAT_BASE", (0.46, 0.91))
 # How far the camera must sit from base (minimap-space Euclidean, geometry.
 # camera_drift) before a retreat recentre is worth a click — below it the view
 # already frames base, so retreat is suppressed (no redundant camera jump).
