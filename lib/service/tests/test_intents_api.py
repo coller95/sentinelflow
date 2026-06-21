@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """Service-level IntentBoard API tests (core/service.py) — the GET/POST /intents
-handlers + their gating on a LIVE simple routine.
+handlers over the PERSISTENT per-instance board.
 
 These poke the module-level handlers directly (they are pure dict ops on module
 state, not device work), seeding the module globals (`_intent_board` / `_behaviour`)
 by hand to model "a simple routine is / isn't running". No HTTP, no asyncio loop, no
 device. The module globals are private (`_`-prefixed), so we read/write them via
 getattr/setattr (the dynamic seam pyright's reportPrivateUsage does not flag) through
-the tiny `_g`/`_s` helpers. Covers the review-confirmed Stage-1 fixes:
-  * POST /intents 409s when no LIVE simple routine (a stopped/finished board must not
-    silently 'succeed' — the toggle would reach no loop).
-  * POST /intents 400s with no board / an unknown intent; 200 + flip when live.
-  * GET /intents reflects enabled/status/running and an empty board cleanly.
+the tiny `_g`/`_s` helpers. Covers the always-visible / settable-anytime contract:
+  * the board is seeded EAGERLY at import + NEVER nulled, so GET /intents ALWAYS
+    returns the 3 intents (status pending + running:false when no routine is live).
+  * POST /intents flips enabled ANYTIME (before/during/after a run) and persists it;
+    only an UNKNOWN intent 400s (no None/409 gates anymore).
+  * _start_simple PRESERVES a disabled intent across a (re)fire (resets status only,
+    not enabled).
 
     .venv/bin/python -m unittest discover -s lib/service/tests
 """
@@ -59,8 +61,11 @@ def _job(name: str, state: str) -> dict[str, Any]:
     return {"id": f"{name}-1", "name": name, "state": state, "outcome": None}
 
 
+_NAMES = ["share", "pick", "send_money"]
+
+
 class IntentsApiTest(unittest.TestCase):
-    """The /intents handlers gate on a LIVE simple routine + the seeded board."""
+    """The /intents handlers over the PERSISTENT, always-seeded per-instance board."""
 
     def setUp(self) -> None:
         # snapshot + restore the module globals these handlers read/write.
@@ -69,6 +74,13 @@ class IntentsApiTest(unittest.TestCase):
         self.addCleanup(lambda: (_s("_intent_board", self._board),
                                  _s("_behaviour", self._beh)))
 
+    def _seed(self, names: list[str]) -> IntentBoard:
+        """A persistent board (no routine live) — the steady state after import."""
+        board = IntentBoard.seed(names)
+        _s("_intent_board", board)
+        _s("_behaviour", None)
+        return board
+
     def _live(self, names: list[str]) -> IntentBoard:
         board = IntentBoard.seed(names)
         _s("_intent_board", board)
@@ -76,57 +88,85 @@ class IntentsApiTest(unittest.TestCase):
         return board
 
     # ---- POST /intents -------------------------------------------------------
-    def test_post_400_when_no_board(self) -> None:
-        _s("_intent_board", None)
-        _s("_behaviour", None)
-        code, _ = _post({"name": "share", "enabled": False})
-        self.assertEqual(code, 400)
-
-    def test_post_409_when_routine_not_live(self) -> None:
-        # a board exists (a prior simple run) but the routine has FINISHED -> the toggle
-        # reaches no loop, so POST /intents must 409, not silently succeed.
-        board = IntentBoard.seed(["share", "pick", "send_money"])
-        _s("_intent_board", board)
-        _s("_behaviour", _job("simple", "done"))
+    def test_post_flips_when_no_routine_running(self) -> None:
+        # the whole point: a toggle is accepted + persisted even with no live routine.
+        board = self._seed(_NAMES)
         code, body = _post({"name": "share", "enabled": False})
-        self.assertEqual(code, 409)
-        self.assertIn("error", body)
-        self.assertTrue(board.enabled["share"])      # NOT flipped (write rejected)
+        self.assertEqual(code, 200)
+        self.assertFalse(board.enabled["share"])     # persisted on the board
+        self.assertFalse(body["enabled"])
+
+    def test_post_flips_when_other_behaviour_running(self) -> None:
+        # a non-simple driver holds the slot: the per-instance toggle still flips.
+        board = self._seed(_NAMES)
+        _s("_behaviour", _job("routine", "running"))
+        code, _ = _post({"name": "pick", "enabled": False})
+        self.assertEqual(code, 200)
+        self.assertFalse(board.enabled["pick"])
 
     def test_post_400_unknown_intent(self) -> None:
-        self._live(["share", "pick", "send_money"])
+        self._live(_NAMES)
         code, _ = _post({"name": "nope", "enabled": False})
         self.assertEqual(code, 400)
 
     def test_post_flips_enabled_when_live(self) -> None:
-        board = self._live(["share", "pick", "send_money"])
+        board = self._live(_NAMES)
         code, body = _post({"name": "send_money", "enabled": False})
         self.assertEqual(code, 200)
         self.assertFalse(board.enabled["send_money"])
         self.assertFalse(body["enabled"])
 
     # ---- GET /intents --------------------------------------------------------
-    def test_get_empty_board_is_200_not_running(self) -> None:
-        _s("_intent_board", None)
-        _s("_behaviour", None)
+    def test_get_reports_intents_when_not_running(self) -> None:
+        # the always-seeded board: GET returns the 3 intents + running:false.
+        self._seed(_NAMES)
         code, body = _get()
         self.assertEqual(code, 200)
-        self.assertEqual(body["intents"], [])
         self.assertFalse(body["running"])
+        rows = cast("list[JSON]", body["intents"])
+        self.assertEqual([r["name"] for r in rows], _NAMES)
+        self.assertTrue(all(r["status"] == "pending" for r in rows))
 
     def test_get_reports_rows_and_running(self) -> None:
-        self._live(["share", "pick", "send_money"])
+        self._live(_NAMES)
         code, body = _get()
         self.assertEqual(code, 200)
         self.assertTrue(body["running"])
         names = [r["name"] for r in cast("list[JSON]", body["intents"])]
-        self.assertEqual(names, ["share", "pick", "send_money"])
+        self.assertEqual(names, _NAMES)
 
     def test_routine_running_only_for_simple(self) -> None:
         # a DIFFERENT behaviour running (not simple) must read running:false.
         _s("_intent_board", IntentBoard.seed(["share"]))
         _s("_behaviour", _job("routine", "running"))
         self.assertFalse(_running())
+
+    # ---- _start_simple preserves enabled across a (re)fire -------------------
+    def test_reset_status_preserves_disabled(self) -> None:
+        # the crux: firing simple resets STATUS but must NOT re-enable a disabled
+        # intent. reset_status is exactly what _start_simple calls on the persistent
+        # board, so exercise it directly (no asyncio/device needed).
+        board = self._seed(_NAMES)
+        board.set_enabled("share", False)            # operator disabled it
+        board.status["share"] = "disabled"
+        board.meta["share"]["count"] = 7             # stale from a prior run
+        board.reset_status(_NAMES)
+        self.assertFalse(board.enabled["share"])     # PRESERVED, not re-enabled
+        self.assertEqual(board.status["share"], "pending")   # status reset
+        self.assertEqual(board.meta["share"]["count"], 0)    # meta zeroed
+        # the untouched intents stay enabled with fresh status.
+        self.assertTrue(board.enabled["pick"])
+        self.assertEqual(board.status["pick"], "pending")
+
+    def test_persists_across_start_stop_start(self) -> None:
+        # disable -> simulate a run start/stop (reset_status on each start) -> the flag
+        # survives both fires (the board object is never replaced).
+        board = self._seed(_NAMES)
+        _post({"name": "send_money", "enabled": False})
+        board.reset_status(_NAMES)                    # start #1
+        self.assertFalse(board.enabled["send_money"])
+        board.reset_status(_NAMES)                    # start #2
+        self.assertFalse(board.enabled["send_money"])
 
 
 if __name__ == "__main__":

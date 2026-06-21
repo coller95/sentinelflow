@@ -549,16 +549,37 @@ _behaviour: BehaviourJob | None = None
 _behaviour_task: asyncio.Task[None] | None = None
 _behaviour_done: asyncio.Event | None = None
 
-# The per-instance IntentBoard for the running SIMPLE routine (the dashboard's
-# runtime toggle + status surface). ONE object shared between the routine loop
-# (which writes status/meta each cycle) and the GET/POST /intents handlers (which
-# read status + flip enabled). Promoted to a MODULE GLOBAL (not a _run_routine_task
-# local like RoutineMemory) so a GET /intents right after the 202 sees the seeded
-# board — and seeded in _start_simple (before the task is created) so there is no
-# window where the task exists but the board is still None. Mutated ONLY on the
-# event-loop thread (the handlers + the loop's board writes are pure dict ops on the
-# loop; device work hops to the worker but never touches the board) — no lock.
-_intent_board: routine.IntentBoard | None = None
+# The per-instance IntentBoard — the dashboard's PERSISTENT toggle + status surface
+# for the SIMPLE intents (share/pick/send_money). ONE object shared between the
+# routine loop (which writes status/meta each cycle while a simple routine is live)
+# and the GET/POST /intents handlers (which read status + flip enabled). It is a
+# MODULE GLOBAL seeded EAGERLY at import (below) and NEVER nulled, so the three
+# per-instance checkboxes are always visible + independently settable BEFORE, DURING
+# and AFTER a run — decoupled from any running routine. _start_simple REUSES this
+# same object (resetting only status, preserving enabled) so an operator's toggles
+# survive every fire. Mutated ONLY on the event-loop thread (the handlers + the
+# loop's board writes are pure dict ops on the loop; device work hops to the worker
+# but never touches the board) — no lock.
+SIMPLE_DEFAULT_HERO = os.environ.get("SF_SIMPLE_HERO", "frog")
+
+
+def _simple_intent_names() -> list[str]:
+    """The SIMPLE intent names (share/pick/send_money) to seed the board from —
+    the COMPILED rule names off the coupler (data; no device work: simple_routine_rules
+    is a pure data + heroes.HEROES lookup, so this is safe to call at import before any
+    capture/i3ipc/cv2 init). The names are hero-independent (SIMPLE_RULESET is a fixed
+    list), so the default hero only drives compilation. Falls back to the literal name
+    list if the configured SF_SIMPLE_HERO is unknown (so a bad env can't break boot)."""
+    try:
+        rules, _ = _coupler.simple_routine_rules(SIMPLE_DEFAULT_HERO)
+        return [r.name for r in rules]
+    except ValueError as e:        # the EXPECTED bad-env case: unknown SF_SIMPLE_HERO
+        print(f"!! [intents] bad SF_SIMPLE_HERO seed ({e}); "
+              "falling back to the literal SIMPLE names", flush=True)
+        return ["share", "pick", "send_money"]
+
+
+_intent_board: routine.IntentBoard = routine.IntentBoard.seed(_simple_intent_names())
 
 
 def _make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
@@ -611,11 +632,10 @@ def _start_behaviour(b: JSON) -> tuple[int, JSON]:
     # seeded IntentBoard (runtime toggle + status). Shares the behaviour slot.
     if name == "simple":
         return _start_simple(b)
-    # A NON-simple behaviour takes the slot: drop any prior simple IntentBoard so
-    # GET /intents stops reporting a stale board (it belonged to a now-superseded
-    # routine). _start_simple re-seeds a fresh one when simple is fired again.
-    global _intent_board
-    _intent_board = None
+    # A NON-simple behaviour takes the slot but does NOT touch the persistent
+    # IntentBoard: the per-instance intent toggles are an always-visible control
+    # surface (settable before/during/after any run), not tied to a running simple
+    # routine. GET /intents still reports the board (running:false while non-simple).
     planner, g, gd = _make_planner(name, goal)
     job_id = f"{name}-{int(time.time() * 1000)}"
     job: BehaviourJob = {"id": job_id, "name": name, "state": "running", "outcome": None}
@@ -660,11 +680,12 @@ def _start_actor(b: JSON) -> tuple[int, JSON]:
     """POST /act: start the twin actor loop as a supervisor Task (202 + a job id,
     or 409 if a behaviour/actor already runs — one driver per instance). Body:
     {max_steps?, settle?}. Status polls the shared /behaviour endpoint."""
-    global _behaviour, _behaviour_task, _behaviour_done, _intent_board
+    global _behaviour, _behaviour_task, _behaviour_done
     if _behaviour is not None and _behaviour["state"] == "running":
         return 409, {"error": "a behaviour is already running",
                      "job": _behaviour["id"], "name": _behaviour["name"]}
-    _intent_board = None                             # actor supersedes any simple board
+    # The actor takes the driver slot but leaves the persistent IntentBoard intact
+    # (the per-instance toggles stay visible + settable; running:false while acting).
     max_steps = int(b.get("max_steps", actor.MAX_STEPS))
     settle = float(b.get("settle", 2.0))
     job_id = f"act-{int(time.time() * 1000)}"
@@ -749,9 +770,6 @@ async def _run_routine_task(job: BehaviourJob, done: asyncio.Event,
         done.set()
 
 
-SIMPLE_DEFAULT_HERO = os.environ.get("SF_SIMPLE_HERO", "frog")
-
-
 def _launch_routine(label: str, spec: str, max_cycles: int,
                     rules: list[routine.Rule], hero: str,
                     board: routine.IntentBoard | None) -> tuple[int, JSON]:
@@ -775,11 +793,12 @@ def _start_routine(b: JSON) -> tuple[int, JSON]:
     coupler's common rule list. 202 + a job id, or 409 if a driver already runs (one
     per instance). Body: {goal: "<hero> [lane]", max_cycles?}. Shares the behaviour
     slot + status endpoint. Reached from POST /behaviour {name:"routine", goal:...}."""
-    global _intent_board
     if _behaviour is not None and _behaviour["state"] == "running":
         return 409, {"error": "a behaviour is already running",
                      "job": _behaviour["id"], "name": _behaviour["name"]}
-    _intent_board = None                             # the full routine has no board
+    # The full routine does not drive the SIMPLE IntentBoard (it passes board=None
+    # into its loop), and it must NOT destroy the persistent per-instance toggles —
+    # leave _intent_board untouched (running:false for it on the GET).
     spec = str(b.get("goal", ""))
     max_cycles = int(b.get("max_cycles", routine.MAX_CYCLES))
     rules, hero = _coupler.routine_rules(spec)
@@ -788,21 +807,24 @@ def _start_routine(b: JSON) -> tuple[int, JSON]:
 
 def _start_simple(b: JSON) -> tuple[int, JSON]:
     """Start the SIMPLE routine driver: the run_routine loop over the coupler's SIMPLE
-    rule list, with a seeded IntentBoard (the dashboard's live toggle + status). 202 +
-    a job id, or 409 if a driver already runs (one per instance). Body: {goal? (defaults
-    to the SIMPLE hero), max_cycles?}. The board is SEEDED HERE (before the slot is
-    taken) into the module global _intent_board, so a GET /intents right after the 202
-    sees it. Reached from POST /behaviour {name:"simple"} (or POST /simple)."""
-    global _intent_board
+    rule list, with the PERSISTENT IntentBoard (the dashboard's live toggle + status).
+    202 + a job id, or 409 if a driver already runs (one per instance). Body: {goal?
+    (defaults to the SIMPLE hero), max_cycles?}. The board persists across runs (seeded
+    eagerly at import, never nulled), so this REUSES it — resetting only STATUS/meta to
+    a fresh baseline while PRESERVING each intent's enabled flag, so an operator's
+    per-instance toggles survive every fire. Reached from POST /behaviour {name:"simple"}
+    (or POST /simple)."""
     if _behaviour is not None and _behaviour["state"] == "running":
         return 409, {"error": "a behaviour is already running",
                      "job": _behaviour["id"], "name": _behaviour["name"]}
     spec = str(b.get("goal", "")) or SIMPLE_DEFAULT_HERO
     max_cycles = int(b.get("max_cycles", routine.MAX_CYCLES))
     rules, hero = _coupler.simple_routine_rules(spec)
-    # Seed the board from the COMPILED rule names (data) — so its enabled/status keys
-    # are exactly the intents the simple ruleset exposes (share/pick/send_money).
-    _intent_board = routine.IntentBoard.seed([r.name for r in rules])
+    # Reset STATUS/meta for the compiled rule names on the PERSISTENT board (drops
+    # stale last_fired/count from a prior run) while keeping each intent's enabled
+    # flag — NOT IntentBoard.seed(), which would force every enabled back to True and
+    # clobber the operator's per-instance toggles. The same object drives the loop.
+    _intent_board.reset_status([r.name for r in rules])
     return _launch_routine("simple", spec, max_cycles, rules, hero, _intent_board)
 
 
@@ -836,17 +858,18 @@ def _routine_running() -> bool:
 
 def _intents_payload() -> JSON:
     """GET /intents body: the per-intent rows (name/enabled/status/last_fired/count/
-    detail) in board order, plus `running`. Empty intents list when no simple routine
-    has been started yet (the board is None)."""
+    detail) in board order, plus `running`. The board is PERSISTENT (seeded eagerly,
+    never nulled), so this ALWAYS returns the 3 SIMPLE intents — visible before/during/
+    after any run. When no simple routine is live, status reads `pending` (the seeded
+    not-running baseline) and `running` is false."""
     board = _intent_board
     rows: list[JSON] = []
-    if board is not None:
-        for name in board.enabled:
-            m = board.meta.get(name, {"last_fired": None, "count": 0, "detail": ""})
-            rows.append({"name": name, "enabled": board.enabled[name],
-                         "status": board.status.get(name, "pending"),
-                         "last_fired": m["last_fired"], "count": m["count"],
-                         "detail": m["detail"]})
+    for name in board.enabled:
+        m = board.meta.get(name, {"last_fired": None, "count": 0, "detail": ""})
+        rows.append({"name": name, "enabled": board.enabled[name],
+                     "status": board.status.get(name, "pending"),
+                     "last_fired": m["last_fired"], "count": m["count"],
+                     "detail": m["detail"]})
     return {"intents": rows, "running": _routine_running()}
 
 
@@ -858,17 +881,13 @@ def _intents_get() -> tuple[int, JSON]:
 
 
 def _intents_post(b: JSON) -> tuple[int, JSON]:
-    """POST /intents {name, enabled}: flip ONE intent's board.enabled (takes effect
-    next routine cycle). 400 if no board yet (no simple routine started) or the name
-    is unknown to the board. 409 if a board exists but the simple routine is NOT live
-    (stopped/finished) — the toggle would reach no loop, so we reject it rather than
-    silently 'succeed' (matching the existing 409 semantics for a dead driver). `enabled`
-    is coerced to a real bool (the daemon already parses the query-string 'false' ->
-    False; here we accept a JSON bool)."""
-    if _intent_board is None:
-        return 400, {"error": "no simple routine running (board not seeded)"}
-    if not _routine_running():
-        return 409, {"error": "no live simple routine (it has stopped/finished)"}
+    """POST /intents {name, enabled}: flip ONE intent's board.enabled — accepted
+    ANYTIME (before, during, or after a run). The flag PERSISTS on the per-instance
+    board: a live simple routine picks it up next cycle; otherwise it survives until
+    one starts (and _start_simple preserves it across fires). 400 only if the name is
+    unknown to the board (a typo can't silently create a phantom intent). `enabled` is
+    coerced to a real bool (the daemon already parses the query-string 'false' -> False;
+    here we accept a JSON bool)."""
     name = str(b.get("name", ""))
     if name not in _intent_board.enabled:
         return 400, {"error": f"unknown intent {name!r} "

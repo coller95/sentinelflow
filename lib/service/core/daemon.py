@@ -70,6 +70,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
  .event{padding:0 10px 6px;font-size:11px;color:#e8b89b;min-height:0}
  .event.alert{color:#e89b9b;font-weight:600}
  .intents{padding:0 10px 6px;font-size:11px}
+ .intents .hdr{color:#7b8494;font-size:10px;text-transform:uppercase;letter-spacing:.04em;padding:2px 0 1px}
  .intents .row{display:flex;align-items:center;gap:6px;padding:1px 0}
  .intents .row label{flex:1;display:flex;align-items:center;gap:5px;cursor:pointer;color:#9aa6b8}
  .intents .row input{margin:0;cursor:pointer}
@@ -161,22 +162,26 @@ function toggleAll(intent,on){
 function toggleIntent(name,intent,on){
  fetch('/api/intents?name='+name+'&intent='+intent+'&enabled='+on,{method:'POST'});setTimeout(tick,400);
 }
-// poll one instance's IntentBoard + render a checkbox+badge row per intent.
+// poll one instance's IntentBoard + render a checkbox+badge row per intent. The
+// board is PERSISTENT per-instance (always seeded server-side), so the 3 checkboxes
+// ALWAYS render — settable independently before/during/after a run. A small header
+// marks these as the per-instance control (vs the write-only fleet "all" bar above).
 async function refreshIntents(name){
  const el=document.getElementById('intents-'+name);
  if(!el)return;
+ const hdr=`<div class=hdr>intents (this instance)</div>`;
  try{
   const r=await(await fetch('/api/intents?name='+name)).json();
   const ins=(r&&r.intents)||[];
-  if(!ins.length){el.innerHTML='';return;}
-  el.innerHTML=ins.map(it=>{
+  if(!ins.length){el.innerHTML=hdr;return;}
+  el.innerHTML=hdr+ins.map(it=>{
    const st=it.status||'pending';
    const ck=it.enabled?'checked':'';
    return `<div class=row><label><input type=checkbox ${ck}`+
     ` onchange="toggleIntent('${name}','${it.name}',this.checked)">${it.name}</label>`+
     `<span class="badge ${st}">${st}</span></div>`;
   }).join('');
- }catch(e){el.innerHTML='';}
+ }catch(e){el.innerHTML=hdr;}
 }
 tick();setInterval(tick,2500);
 </script></body></html>"""

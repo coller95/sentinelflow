@@ -270,6 +270,22 @@ class IntentBoard:
             meta={n: _fresh_meta() for n in names},
         )
 
+    def reset_status(self, names: Sequence[str]) -> None:
+        """Reset STATUS + meta for `names` to a fresh baseline WHILE PRESERVING the
+        existing enabled flags — the per-run reset _start_simple needs (vs the
+        classmethod seed, which forces every enabled back to True and so would
+        silently un-disable an operator's per-instance toggles on every fire).
+
+        For each name: keep its current enabled flag (a name not yet tracked is
+        added as enabled True), set status pending, and zero its meta (drop stale
+        last_fired/count from a prior run). Pure dict ops — names absent from
+        `names` are left untouched (the board is keyed share/pick/send_money and the
+        rule set is stable, so this just refreshes the live keys)."""
+        for n in names:
+            self.enabled.setdefault(n, True)
+            self.status[n] = "pending"
+            self.meta[n] = _fresh_meta()
+
     def is_enabled(self, name: str) -> bool:
         """Whether `name` is toggled on (default True for an unseeded name, so a
         rule absent from the board still runs — the board only ever DISABLES)."""
