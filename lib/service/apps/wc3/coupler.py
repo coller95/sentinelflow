@@ -758,8 +758,9 @@ class WC3Coupler:
         device ops; idle/alert/wait do nothing here (the actor settles on those).
 
           cast        -> recentre the camera on the hero (select_key x2, the in-game
-                         centring trick), then click the icon (target) and the aim
-                         (aim_target). Mirrors flows.CastPlanner's per-cast chain.
+                         centring trick), arm the ability (its HOTKEY if the spec has
+                         one, else click the icon/target), then the aim (aim_target).
+                         Mirrors flows.CastPlanner's per-cast chain.
           select_hero -> press the first-hero hotkey.
           retreat     -> select the hero, then RIGHT-click the minimap at the base
                          point: a move order sending the hero home (camera-
@@ -799,7 +800,16 @@ class WC3Coupler:
         await effector.wait(0.4)
         await effector.click(_HERO_PORTRAIT[0], _HERO_PORTRAIT[1])  # centre camera on it
         await effector.wait(0.4)
-        await effector.click(activate[0], activate[1])   # arm the ability
+        # ARM the ability. Prefer the ability's OWN HOTKEY when the spec carries one
+        # (spec["hotkey"], e.g. "w" for a slot-2 skill): a keypress is res-independent
+        # and CAN'T mis-click a neighbouring/empty card cell the way a coord click can
+        # (the CLAUDE.md "prefer hotkeys where one exists" rule). hotkey None -> fall
+        # back to clicking the card icon (unchanged for every spec still on a cell).
+        hotkey = spec["hotkey"]
+        if hotkey:
+            await effector.key(hotkey)                   # arm via hotkey (robust)
+        else:
+            await effector.click(activate[0], activate[1])  # fallback: click the icon
         await effector.wait(0.3)
         if spec["targeted"]:                             # self-cast fires on activation
             await effector.click(aim[0], aim[1])
