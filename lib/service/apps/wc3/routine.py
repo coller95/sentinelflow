@@ -109,8 +109,8 @@ class RoutineConfig:
     """
     hero: str
     host_row: int = 3
-    gold_clicks: int = 20
-    gold_cooldown: float = 60.0
+    gold_clicks: int = 12         # +100/click; fewer clicks -> a shorter F11 freeze
+    gold_cooldown: float = 20.0   # sped up 60->20: send_money drains ~3x more often
     upskill_cooldown: float = 120.0
     lane: str = "1"
 
@@ -137,9 +137,9 @@ def config_for(hero: str, *, host_row: int | None = None,
         hero=hero,
         host_row=host_row if host_row is not None else _int_env("SF_ROUTINE_HOST_ROW", 3),
         gold_clicks=(gold_clicks if gold_clicks is not None
-                     else _int_env("SF_ROUTINE_GOLD_CLICKS", 20)),
+                     else _int_env("SF_ROUTINE_GOLD_CLICKS", 12)),
         gold_cooldown=(gold_cooldown if gold_cooldown is not None
-                       else _float_env("SF_ROUTINE_GOLD_EVERY", 60.0)),
+                       else _float_env("SF_ROUTINE_GOLD_EVERY", 20.0)),
         upskill_cooldown=(upskill_cooldown if upskill_cooldown is not None
                           else _float_env("SF_ROUTINE_UPSKILL_FALLBACK", 120.0)),
         lane=lane if lane is not None else os.environ.get("SF_ROUTINE_LANE", "1"))

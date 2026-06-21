@@ -343,8 +343,8 @@ class TestRoutineConfigAndResolve(unittest.TestCase):
         cfg = config_for("frog")
         self.assertEqual(cfg.hero, "frog")
         self.assertEqual(cfg.host_row, 3)        # the Host teal row (send-gold)
-        self.assertEqual(cfg.gold_clicks, 20)    # big blind drain (box auto-caps)
-        self.assertEqual(cfg.gold_cooldown, 60.0)
+        self.assertEqual(cfg.gold_clicks, 12)    # blind drain, box auto-caps (sped-up action)
+        self.assertEqual(cfg.gold_cooldown, 20.0)   # 60->20: send_money drains ~3x more often
         self.assertEqual(cfg.upskill_cooldown, 120.0)   # the sp-unknown fallback window
         self.assertEqual(cfg.lane, "1")
 
