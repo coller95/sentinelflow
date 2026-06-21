@@ -26,10 +26,10 @@ from core.sfctl import JSON  # noqa: E402
 # repo root holds the `sf` entrypoint (lib/service -> ../.. -> repo root).
 ROOT = os.path.dirname(os.path.dirname(_SVC))
 SF = os.path.join(ROOT, "sf")
-# Orchestration is invoked DIRECTLY (control, not `sf` verbs): both the
-# single-instance autopilot and the cross-instance recon are named PLANS run
-# through one generic runner — spawn the WC3 CLI entry (apps/wc3/run.py <plan>
-# ...). Lifecycle (up/down) still shells `sf`.
+# Orchestration is invoked DIRECTLY (control, not `sf` verbs): the single-instance
+# autopilot, the cross-instance recon, and the autonomous offline self-play are
+# named PLANS run through one generic runner — spawn the WC3 CLI entry
+# (apps/wc3/run.py <plan> ...). Lifecycle (up/down) still shells `sf`.
 PY = sys.executable
 RUN = os.path.join(_SVC, "apps", "wc3", "run.py")
 
@@ -77,6 +77,11 @@ class Controller:
     def recon(self, host: str, ho: str, join: str, jo: str) -> None:
         """A cross-instance host+join session — spawn run.py recon (detached)."""
         _spawn([PY, RUN, "recon", host, ho, join, jo])
+
+    def offline(self, host: str, ho: str, join: str, jo: str) -> None:
+        """Autonomous offline self-play — spawn run.py play (detached): the SAME
+        2-instance roster as recon, then hand the host off to the in-game routine."""
+        _spawn([PY, RUN, "play", host, ho, join, jo])
 
     def behaviour(self, name: str, b: str, goal: str | None = None) -> None:
         """Proxy a behaviour trigger to the instance's REST service via the fleet."""

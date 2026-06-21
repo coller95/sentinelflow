@@ -236,7 +236,7 @@ reports relaxed for cv2/i3ipc/Xlib).
     what `dockerd` is to `docker`: the daemon hosts everything; `sf` is the
     lifecycle/debug CLI. `core/fleet.py` `FleetClient` discovers live instances
     (the `sf-*.url` files) and fans out reads CONCURRENTLY. Routes: `GET /api/fleet`
-    (status), `GET /api/shot?name=` (frame), `POST /api/play|behaviour|recon|up|down`.
+    (status), `GET /api/shot?name=` (frame), `POST /api/play|behaviour|recon|offline|up|down`.
     App-agnostic (reads generic endpoints; orchestration spawns `apps/wc3/run.py` by
     path, lifecycle shells `sf`; the daemon never imports `apps/`).
   - `sf ctl <name> click NX NY` takes NORMALIZED coords (floats 0..1; nx=px/W,

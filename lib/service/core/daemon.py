@@ -5,7 +5,7 @@ This is what `sfd` execs. It is a stdlib ThreadingHTTPServer + request handler
 (routes) + an embedded browser page, delegating EVERY action to a module-level
 Controller (core/controller.py — the brain). The page fans out to the live fleet
 so one view shows every game's phase + a live thumbnail; control actions
-(play/recon/behaviour/up/down) call the Controller.
+(play/recon/offline/behaviour/up/down) call the Controller.
 
 Stdlib ThreadingHTTPServer (no async, no deps): a dashboard serves a handful of
 browser clients and proxies small payloads — threads are simpler than the device
@@ -23,6 +23,7 @@ Routes:
   POST /api/behaviour?name=N&b=B&goal=G  trigger one behaviour (join/share/cast/...) on N
   POST /api/act?name=N[&max_steps&settle]  start the twin actor loop (decide->enact) on N
   POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (run.py recon)
+  POST /api/offline[?host&ho&join&jo]    autonomous offline self-host + routine (run.py play)
   POST /api/up?name=N&octet=K     `sf up N K` (lifecycle, detached; boot ~18s)
   POST /api/down?name=N           `sf down N` (lifecycle)
 
@@ -73,6 +74,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
  up: <input id=upn placeholder=sf3> <input id=upo placeholder=octet size=4>
  <button onclick=up() style=flex:none;padding:4px 10px>boot</button>
  <button onclick="api('/api/recon')" style=flex:none;padding:4px 10px>recon (sf1+sf2)</button>
+ <button onclick="api('/api/offline')" style=flex:none;padding:4px 10px>offline play (self-host)</button>
  <span id=count></span>
 </div>
 <div id=grid></div>
@@ -196,6 +198,15 @@ class Handler(BaseHTTPRequestHandler):
             join = self._qs1(qs, "join") or "sf2"
             jo = self._qs1(qs, "jo") or "12"
             _CTL.recon(host, ho, join, jo)
+            self._json(200, {"ok": True})
+            return
+        # offline self-play: the SAME 2-instance roster as recon, then routine.
+        if u.path == "/api/offline":
+            host = self._qs1(qs, "host") or "sf1"
+            ho = self._qs1(qs, "ho") or "11"
+            join = self._qs1(qs, "join") or "sf2"
+            jo = self._qs1(qs, "jo") or "12"
+            _CTL.offline(host, ho, join, jo)
             self._json(200, {"ok": True})
             return
         # per-instance actions.
