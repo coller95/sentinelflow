@@ -10,13 +10,17 @@ this; `sf` may too.
   run.py recon [host ho join jo]    -> roster {"host": (h, ho), "join": (j, jo)}
                                        (defaults sf1 11 sf2 12)
   run.py play  [host ho join jo]    -> SAME roster as recon (the autonomous offline
-                                       self-host + in-game routine; defaults sf1 11 sf2 12)
+                                       self-host + in-game routine; defaults sf1 11 sf2 12).
+                                       LOOPS: re-hosts a fresh game each time a side is
+                                       wiped (routine hits `defeat`). SF_PLAY_MAX_GAMES
+                                       caps it (0 == forever).
 
 Exit code is the runner's (0 ok, 1 aborted, 2 usage).
 """
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
 
 # add lib/service (the package root) so `from core.*` / `from apps.*` resolve.
@@ -27,6 +31,39 @@ if _SVC not in sys.path:
 from core.runner import run_plan  # noqa: E402
 
 from apps.wc3.plans import get_plan  # noqa: E402
+
+# the repo root holds the `sf` lifecycle CLI (lib/service -> ../.. -> root).
+_SF = os.path.join(os.path.dirname(os.path.dirname(_SVC)), "sf")
+# How many games the offline `play` loop runs before stopping. 0 == forever (the
+# autonomous-offline default — the daemon/Ctrl-C bounds it); a positive N caps it.
+_PLAY_MAX_GAMES = int(os.environ.get("SF_PLAY_MAX_GAMES", "0"))
+
+
+def _down(name: str) -> None:
+    """Lifecycle `sf down <name>` (kill the stack, keep the prefix) — the between-
+    games RESET so the next play boots from a clean main_menu."""
+    subprocess.run([_SF, "down", name], check=False, timeout=60,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _play_loop(roster: dict[str, tuple[str, int]]) -> int:
+    """Autonomous OFFLINE self-play, looped. Run the play plan (self-host -> both
+    in_game -> routine on the host); when the routine RETURNS the game is over (it
+    hit a stop_tag — `defeat` when the side is wiped, now a real detected phase), so
+    DOWN both instances and re-run from a fresh boot. Reboot is deterministic — it
+    sidesteps any defeat->score->lan navigation and the question of where each
+    instance landed at game-end. Loops _PLAY_MAX_GAMES times (0 == forever)."""
+    plan = get_plan("play")
+    game = 0
+    while True:
+        game += 1
+        print(f">> [play-loop] game {game} starting", flush=True)
+        rc = run_plan(plan, roster)
+        print(f">> [play-loop] game {game} ended (rc={rc}); resetting instances", flush=True)
+        if _PLAY_MAX_GAMES and game >= _PLAY_MAX_GAMES:
+            return rc
+        for name, _octet in roster.values():
+            _down(name)                       # clean slate -> the next boot starts at main_menu
 
 
 def main(argv: list[str]) -> int:
@@ -56,6 +93,11 @@ def main(argv: list[str]) -> int:
             print(f"usage: run.py {plan_name} <name>", file=sys.stderr)
             return 2
         roster = {"self": (args[0], 0)}
+
+    if plan_name == "play":
+        # the offline self-play LOOP: re-host a fresh game each time the routine
+        # ends (the side was wiped -> `defeat`). recon/game run ONCE (below).
+        return _play_loop(roster)
 
     plan = get_plan(plan_name)
     return run_plan(plan, roster)

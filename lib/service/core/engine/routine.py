@@ -186,9 +186,11 @@ Settle = Callable[[float], Awaitable[None]]
 
 # Tags that END the routine (game over / left the game): the loop returns. The app
 # passes its own. `lobby` is included: the routine runs in_game, so a drop back to
-# the lobby (a Dark-map wipe, a kick) means we left the game -> end promptly. (Note
-# `defeat` is aspirational — detect emits no `defeat` phase yet, CLAUDE.md — but
-# main_menu/lan/lobby still catch every real exit.)
+# the lobby (a Dark-map wipe, a kick) means we left the game -> end promptly.
+# `defeat` is now a REAL detected phase (assets/anchors/defeat.png — the lost-game
+# "Quit Campaign" popup), so a wiped side ends the routine PROMPTLY here instead of
+# spinning on `unknown` (which it did before the anchor existed: defeat read unknown,
+# a WAIT_TAG, so the loop never stopped). main_menu/lan/lobby also catch every exit.
 STOP_TAGS = frozenset({"defeat", "main_menu", "lan", "lobby"})
 # Transient tags: settle + re-read, never dispatch a rule on them.
 WAIT_TAGS = frozenset({"loading", "unknown"})
