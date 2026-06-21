@@ -133,8 +133,14 @@ _LEARN_CELL: tuple[int, int] = _learn_cell_env()
 # a point waits; floor 0.015 sits cleanly between 0.0 and 0.034. Env-overridable
 # (SF_SKILL_POINT_FLOOR). Characterising the NO-POINT state (white==0) and firing when
 # DIFFERENT is robust to the digit value (1/2/3...).
+# RE-TUNED LIVE 2026-06-21: the old x-window 623-634 was 1px TOO FAR RIGHT — the white
+# "1" digit actually sits at x=622 (a "1" is only ~1px wide at 640), so the window
+# MISSED it entirely (white-frac 0.0000 -> skill_point False -> upskill never fired
+# despite a point waiting). Shifted LEFT to 617-629 (covers x=622 with margin for wider
+# digits); now reads ~0.037 with a point, still 0.0 on the no-point box (gold border +
+# sunburst aren't white).
 _LEARN_BADGE: tuple[float, float, float, float] = (
-    623 / 640, 431 / 480, 634 / 640, 439 / 480)               # the badge digit corner
+    617 / 640, 431 / 480, 629 / 640, 440 / 480)               # the badge digit corner
 _LEARN_GOLD_BGR: tuple[int, int, int] = (230, 230, 230)       # the WHITE digit (B,G,R)
 _SKILL_POINT_TOL: int = int(os.environ.get("SF_SKILL_POINT_TOL", "55"))
 _SKILL_POINT_FLOOR: float = float(os.environ.get("SF_SKILL_POINT_FLOOR", "0.015"))
