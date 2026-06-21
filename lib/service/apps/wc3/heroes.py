@@ -270,6 +270,25 @@ def is_pick_ready(hero: str) -> bool:
     return barracks_of(hero) is not None and has_pick_cell(hero)
 
 
+def pickable_heroes() -> list[str]:
+    """The DISTINCT pick-ready hero names — the fleet's selectable roster for the
+    simple/pick flow (e.g. the dashboard hero dropdown). Aliases are collapsed by
+    canonical key (the FIRST alias seen wins, so the int_top hero shows as "frog",
+    not its canonical "clawed"); registry order is preserved. Currently the 6
+    live-verified picks: frog, admiral, thief, lord, assassin, child."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for h in HEROES:
+        if not is_pick_ready(h):
+            continue
+        canon = _HERO_CANON.get(h, h)
+        if canon in seen:
+            continue
+        seen.add(canon)
+        out.append(h)
+    return out
+
+
 # --- LANES: minimap push targets ---------------------------------------------
 # ABSORBED: lane-push minimap points (normalized; they fall INSIDE our minimap
 # region 0.0125..0.1875 / 0.7875..0.9604, so plausibly compatible) + the shared

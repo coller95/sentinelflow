@@ -837,3 +837,9 @@ class WC3Coupler:
         here); raises on an unknown hero."""
         rules, cfg = routine.simple_routine_rules(spec)
         return rules, cfg.hero
+
+    def pickable_heroes(self) -> list[str]:
+        """The selectable hero roster for the dashboard dropdown — the distinct
+        pick-ready heroes (alias-collapsed; first entry is the default). Currently
+        frog, admiral, thief, lord, assassin, child."""
+        return heroes.pickable_heroes()

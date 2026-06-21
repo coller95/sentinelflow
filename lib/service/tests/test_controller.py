@@ -172,6 +172,11 @@ class IntentFanoutTest(unittest.TestCase):
         self.assertEqual(fleet.client("sf2").posts,
                          [("/intents", {"name": "share", "enabled": True})])
 
+    def test_set_hero_proxies_post_hero(self) -> None:
+        ctl, fleet = self._ctl(["sf1"])
+        ctl.set_hero("sf1", "admiral")
+        self.assertEqual(fleet.client("sf1").posts, [("/hero", {"hero": "admiral"})])
+
     def test_simple_proxies_behaviour_simple(self) -> None:
         ctl, fleet = self._ctl(["sf1"])
         ctl.simple("sf1")

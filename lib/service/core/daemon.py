@@ -27,6 +27,7 @@ Routes:
   GET  /api/intents?name=N        one instance's IntentBoard (simple-routine intent status)
   POST /api/intents?name=N&intent=I&enabled=B  flip one intent on/off on N (next cycle)
   POST /api/intents/all?intent=I&enabled=B     flip one intent on/off on EVERY live instance
+  POST /api/hero?name=N&hero=H    set the per-instance SIMPLE hero on N (the per-card dropdown)
   POST /api/simple?name=N         fire the simple routine on N (tolerates 409 already-running)
   POST /api/simple/all            fire the simple routine on EVERY live instance ("start simple (all)")
   POST /api/up?name=N&octet=K     `sf up N K` (lifecycle, detached; boot ~18s)
@@ -74,6 +75,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
  .intents .row{display:flex;align-items:center;gap:6px;padding:1px 0}
  .intents .row label{flex:1;display:flex;align-items:center;gap:5px;cursor:pointer;color:#9aa6b8}
  .intents .row input{margin:0;cursor:pointer}
+ .intents .herosel{background:#11141a;color:#cdd3de;border:1px solid #2a313d;border-radius:4px;font-size:11px;padding:1px 4px;cursor:pointer}
  .badge{font-size:10px;padding:1px 6px;border-radius:8px;background:#2a313d;color:#9aa6b8}
  .badge.done{background:#1d4d2b;color:#9be8af}.badge.active{background:#1d3a4d;color:#9bd0e8}
  .badge.pending{background:#2a313d;color:#9aa6b8}.badge.disabled{background:#15181f;color:#5a626e}
@@ -162,6 +164,9 @@ function toggleAll(intent,on){
 function toggleIntent(name,intent,on){
  fetch('/api/intents?name='+name+'&intent='+intent+'&enabled='+on,{method:'POST'});setTimeout(tick,400);
 }
+function setHero(name,hero){
+ fetch('/api/hero?name='+name+'&hero='+encodeURIComponent(hero),{method:'POST'});setTimeout(tick,400);
+}
 // poll one instance's IntentBoard + render a checkbox+badge row per intent. The
 // board is PERSISTENT per-instance (always seeded server-side), so the 3 checkboxes
 // ALWAYS render — settable independently before/during/after a run. A small header
@@ -173,8 +178,14 @@ async function refreshIntents(name){
  try{
   const r=await(await fetch('/api/intents?name='+name)).json();
   const ins=(r&&r.intents)||[];
-  if(!ins.length){el.innerHTML=hdr;return;}
-  el.innerHTML=hdr+ins.map(it=>{
+  // the per-instance HERO dropdown (which hero this instance's pick intent spawns):
+  // options = the pickable roster, selected = the current per-instance hero.
+  const heroes=(r&&r.heroes)||[],cur=(r&&r.hero)||'';
+  const heroSel=heroes.length?`<div class=row><label>hero</label>`+
+   `<select class=herosel onchange="setHero('${name}',this.value)">`+
+   heroes.map(h=>`<option ${h===cur?'selected':''}>${h}</option>`).join('')+
+   `</select></div>`:'';
+  el.innerHTML=hdr+heroSel+ins.map(it=>{
    const st=it.status||'pending';
    const ck=it.enabled?'checked':'';
    return `<div class=row><label><input type=checkbox ${ck}`+
@@ -356,6 +367,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             try:
                 _CTL.toggle(name, intent, en)
+            except Exception as e:
+                self._json(502, {"error": str(e)})
+                return
+        elif u.path == "/api/hero":
+            # set the per-instance SIMPLE hero (the per-card dropdown). Validated
+            # server-side against the pickable roster (a bad hero -> 502 here).
+            hero = self._qs1(qs, "hero")
+            if not hero:
+                self._json(400, {"error": "hero required"})
+                return
+            try:
+                _CTL.set_hero(name, hero)
             except Exception as e:
                 self._json(502, {"error": str(e)})
                 return

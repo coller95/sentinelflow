@@ -157,6 +157,24 @@ class PickHeroVerifyTest(unittest.TestCase):
         self.assertIsNone(p.next(s))            # done even with no spawn anchor
 
 
+class PickableHeroesTest(unittest.TestCase):
+    """heroes.pickable_heroes() = the distinct pick-ready roster (the dashboard
+    dropdown). Aliases collapse (frog/clawed -> one entry, shown as 'frog')."""
+
+    def test_returns_the_six_distinct_picks(self) -> None:
+        roster = heroes.pickable_heroes()
+        self.assertEqual(roster, ["frog", "admiral", "thief", "lord", "assassin", "child"])
+
+    def test_collapses_frog_clawed_alias(self) -> None:
+        roster = heroes.pickable_heroes()
+        self.assertIn("frog", roster)
+        self.assertNotIn("clawed", roster)          # the canonical alias is not double-listed
+
+    def test_all_entries_are_pick_ready(self) -> None:
+        for h in heroes.pickable_heroes():
+            self.assertTrue(heroes.is_pick_ready(h))
+
+
 class PickHeroResetTest(unittest.TestCase):
     """The camera reset step: a reset coord => move_minimap FIRST, then the normal
     select/pick; no reset coord => straight to select (raw-spec path)."""

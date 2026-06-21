@@ -128,6 +128,13 @@ class Controller:
         self._fleet.client(name).post("/intents", {"name": intent, "enabled": enabled},
                                       timeout=10)
 
+    def set_hero(self, name: str, hero: str) -> None:
+        """Set the per-instance SIMPLE hero on one instance (proxy POST /hero {hero};
+        validated server-side against the pickable roster). Takes effect on the next
+        'start simple'; the pickable list + the current selection come back on GET
+        /intents (hero/heroes)."""
+        self._fleet.client(name).post("/hero", {"hero": hero}, timeout=10)
+
     def toggle_all(self, intent: str, enabled: bool) -> None:
         """Fan a single-intent toggle out to EVERY live instance, CONCURRENTLY. Per-
         instance errors are SWALLOWED (a down/unreachable instance must not 500 the

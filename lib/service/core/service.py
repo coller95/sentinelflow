@@ -52,6 +52,8 @@ Routes:
   POST /act     {max_steps?,settle?}   start the twin actor loop (decide->enact); status at /behaviour
   POST /simple  {goal?,max_cycles?}    fire the SIMPLE routine (sugar for /behaviour {name:"simple"})
   POST /intents {name,enabled}         flip one IntentBoard intent on/off (effect next cycle)
+  GET  /intents  (also returns)        hero: the selected simple hero; heroes: the pickable roster
+  POST /hero {hero}                    set the per-instance hero the SIMPLE routine picks (validated)
 """
 from __future__ import annotations
 
@@ -562,6 +564,11 @@ _behaviour_done: asyncio.Event | None = None
 # but never touches the board) — no lock.
 SIMPLE_DEFAULT_HERO = os.environ.get("SF_SIMPLE_HERO", "frog")
 
+# The per-instance hero the SIMPLE routine picks — set live from the dashboard
+# (POST /hero), persists like the IntentBoard. _start_simple reads it (when no
+# explicit goal is passed); a running routine keeps its hero until restarted.
+_simple_hero: str = SIMPLE_DEFAULT_HERO
+
 
 def _simple_intent_names() -> list[str]:
     """The SIMPLE intent names (share/pick/send_money) to seed the board from —
@@ -817,7 +824,7 @@ def _start_simple(b: JSON) -> tuple[int, JSON]:
     if _behaviour is not None and _behaviour["state"] == "running":
         return 409, {"error": "a behaviour is already running",
                      "job": _behaviour["id"], "name": _behaviour["name"]}
-    spec = str(b.get("goal", "")) or SIMPLE_DEFAULT_HERO
+    spec = str(b.get("goal", "")) or _simple_hero   # the dashboard-selected per-instance hero
     max_cycles = int(b.get("max_cycles", routine.MAX_CYCLES))
     rules, hero = _coupler.simple_routine_rules(spec)
     # Reset STATUS/meta for the compiled rule names on the PERSISTENT board (drops
@@ -870,7 +877,21 @@ def _intents_payload() -> JSON:
                      "status": board.status.get(name, "pending"),
                      "last_fired": m["last_fired"], "count": m["count"],
                      "detail": m["detail"]})
-    return {"intents": rows, "running": _routine_running()}
+    return {"intents": rows, "running": _routine_running(),
+            "hero": _simple_hero, "heroes": _coupler.pickable_heroes()}
+
+
+def _hero_post(b: JSON) -> tuple[int, JSON]:
+    """POST /hero {hero}: set the per-instance hero the SIMPLE routine picks.
+    Validated against the coupler's pickable roster (400 on unknown). Persists; the
+    NEXT 'start simple' uses it (a live routine keeps its hero until restarted)."""
+    global _simple_hero
+    hero = str(b.get("hero", ""))
+    avail = _coupler.pickable_heroes()
+    if hero not in avail:
+        return 400, {"error": f"unknown hero {hero!r} (have: {avail})"}
+    _simple_hero = hero
+    return 200, {"ok": True, "hero": hero}
 
 
 def _intents_get() -> tuple[int, JSON]:
@@ -1085,6 +1106,10 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             if path == "/intents":
                 # flip one intent's board.enabled — pure module state, ON THE LOOP.
                 code, payload = _intents_post(b)
+                return _json_response(code, payload)
+            if path == "/hero":
+                # set the per-instance simple hero — pure module state, ON THE LOOP.
+                code, payload = _hero_post(b)
                 return _json_response(code, payload)
             if path == "/record":
                 return _json_response(200, await run_device(lambda: _record(b)))

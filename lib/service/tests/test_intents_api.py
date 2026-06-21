@@ -169,5 +169,42 @@ class IntentsApiTest(unittest.TestCase):
         self.assertFalse(board.enabled["send_money"])
 
 
+def _hero_post(body: JSON) -> tuple[int, JSON]:
+    return cast("tuple[int, JSON]", _g("_hero_post")(body))
+
+
+class HeroApiTest(unittest.TestCase):
+    """POST /hero sets the persistent per-instance SIMPLE hero (validated against the
+    coupler's pickable roster); GET /intents reports the selection + the roster."""
+
+    def setUp(self) -> None:
+        self._hero = _g("_simple_hero")
+        self._board = _g("_intent_board")
+        self.addCleanup(lambda: (_s("_simple_hero", self._hero),
+                                 _s("_intent_board", self._board)))
+        _s("_intent_board", IntentBoard.seed(_NAMES))
+
+    def test_get_reports_hero_and_roster(self) -> None:
+        _s("_simple_hero", "frog")
+        _, body = _get()
+        self.assertEqual(body["hero"], "frog")
+        self.assertIn("admiral", body["heroes"])     # the pickable roster is surfaced
+
+    def test_post_sets_a_valid_hero(self) -> None:
+        code, body = _hero_post({"hero": "admiral"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["hero"], "admiral")
+        self.assertEqual(_g("_simple_hero"), "admiral")
+        # and it shows on the next GET
+        _, view = _get()
+        self.assertEqual(view["hero"], "admiral")
+
+    def test_post_rejects_unknown_hero(self) -> None:
+        _s("_simple_hero", "frog")
+        code, _body = _hero_post({"hero": "nobody"})
+        self.assertEqual(code, 400)
+        self.assertEqual(_g("_simple_hero"), "frog")  # unchanged on a bad hero
+
+
 if __name__ == "__main__":
     unittest.main()

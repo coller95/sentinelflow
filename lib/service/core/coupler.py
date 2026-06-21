@@ -93,6 +93,12 @@ class Coupler(Protocol):
         runtime. core/ stays app-agnostic — the ruleset DATA lives in the coupler."""
         ...
 
+    def pickable_heroes(self) -> list[str]:
+        """The app's selectable hero roster (distinct pick-ready names) — the
+        dashboard hero dropdown reads this so the daemon stays app-agnostic. The
+        first entry is the default. Empty for an app with no hero concept."""
+        ...
+
     async def enact(self, decision: Decision, effector: Effector) -> None:
         """Execute ONE Decision on the device — the actor's act seam (core.actor's
         loop injects this so the engine stays app-agnostic; the app owns the
