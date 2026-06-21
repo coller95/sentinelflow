@@ -36,7 +36,7 @@ MINIMAP_REGION = (0.0125, 0.7875, 0.1875, 0.9604)   # apps/wc3/coupler._MINIMAP_
 _STACK_SPEC = heroes.find_ability("frog", "stack_buff")
 assert _STACK_SPEC is not None
 STACK_ACTIVATE = heroes.ability_activate(_STACK_SPEC)   # stack_buff icon (DERIVED from its cell)
-STACK_AIM = (0.461, 0.406)                              # ... and its cast aim
+STACK_AIM = (0.284, 0.900)                              # the hero PORTRAIT (camera-independent cast aim)
 HERO_PORTRAIT = (0.284, 0.900)                          # apps/wc3/coupler._HERO_PORTRAIT (portrait-locate)
 
 

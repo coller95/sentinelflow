@@ -74,7 +74,7 @@ class TestAbilityRegistry(unittest.TestCase):
         # the ONLY positional datum is the card cell; everything else derives.
         self.assertEqual(spec["cell"], (2, 3))
         self.assertTrue(spec["targeted"])
-        self.assertEqual(spec["target"], (0.461, 0.406))
+        self.assertEqual(spec["target"], (0.284, 0.900))   # the hero PORTRAIT (camera-independent aim)
         # the frog alias resolves to the same spec.
         self.assertEqual(find_ability("frog", "stack_buff"), spec)
 
@@ -211,7 +211,7 @@ class TestCastDecision(unittest.TestCase):
         ab = find_ability("frog", "stack_buff")
         assert ab is not None
         # activate = the DERIVED card-cell coord, then the aim target.
-        self.assertEqual(clicks, [ability_activate(ab), (0.461, 0.406)])
+        self.assertEqual(clicks, [ability_activate(ab), (0.284, 0.900)])
         # the hero was selected with F1 twice (select + camera-centre) before casting.
         self.assertEqual(eff.keys()[:2], ["F1", "F1"])
 

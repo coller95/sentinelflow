@@ -109,7 +109,7 @@ class TestPolicyDecide(unittest.TestCase):
         self.assertEqual(casts[0]["ability"], "stack_buff")
         self.assertEqual(casts[0]["target"], STACK_TARGET)
         # the cast carries a DISTINCT aim_target (where it lands) vs target (icon)
-        self.assertEqual(casts[0].get("aim_target"), (0.461, 0.406))
+        self.assertEqual(casts[0].get("aim_target"), (0.284, 0.900))
         self.assertNotEqual(casts[0].get("aim_target"), casts[0]["target"])
 
     def test_enemy_near_base_retreats_first(self) -> None:

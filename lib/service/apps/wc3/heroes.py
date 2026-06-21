@@ -162,8 +162,14 @@ class AbilitySpec(TypedDict):
 # ready floor is now the GENERIC card READY_FLOOR (40), not the old per-ability 44:
 # policy.decide already keyed readiness off the twin's cell.ready (READY_FLOOR=40),
 # so consolidating drops a redundant 2nd threshold rather than changing policy.
-# targeted=True (an aim click follows); target (0.461,0.406) lands on the hero after
-# F1+F1 centres the camera. hotkey=None (it was activated by clicking the cell).
+# targeted=True (an aim click follows); hotkey=None (the Dark map binds NO in-game
+# cast hotkey to stack_buff — live-verified keys w/x do nothing; "w" is the LEARN
+# key — so it's activated by clicking the cell). target = the HERO PORTRAIT
+# (0.284,0.900) beside the minimap: VERIFIED LIVE 2026-06-21 as a valid cast target
+# (arm via the cell, then click the portrait -> ability_used slot 2,3, slot ready->
+# cooldown, mana drop). This is CAMERA-INDEPENDENT — a fixed UI element — replacing
+# the old battlefield aim (0.461,0.406) that only landed if the F1+portrait centring
+# framed the hero exactly (a missed centre cast on empty ground / the wrong unit).
 # LIVE CALIBRATION (frog, joined a real host game, this session): the learn menu
 # (select hero F1, press `o`) shows the skills with hotkeys + tooltips. Read with a
 # TALLER tip region than the in-game default — SF_TIP_REGION="330 150 640 345" (the
@@ -184,7 +190,7 @@ ABILITIES: dict[tuple[str, str], AbilitySpec] = {
         "cell": (2, 3),
         "hotkey": None,
         "targeted": True,
-        "target": (0.461, 0.406),
+        "target": (0.284, 0.900),   # the hero PORTRAIT beside the minimap (camera-independent)
     },
 }
 
