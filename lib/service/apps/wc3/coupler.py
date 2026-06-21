@@ -827,3 +827,13 @@ class WC3Coupler:
         (coupler.decide(twin, hero)). Raises on an unknown hero."""
         rules, cfg = routine.routine_rules(spec)
         return rules, cfg.hero
+
+    def simple_routine_rules(self, spec: str) -> tuple[list[Rule], str]:
+        """A routine `spec` -> (the WC3 SIMPLE rule list, the resolved hero). The
+        sibling of routine_rules for the Stage-1 dashboard mode: the three reliable
+        in-game intents only (share/pick/send_money from SIMPLE_RULESET), each
+        runtime-toggleable via the IntentBoard the service seeds from these rule
+        names. Same seam discipline (core/ asks the coupler; the rule data lives
+        here); raises on an unknown hero."""
+        rules, cfg = routine.simple_routine_rules(spec)
+        return rules, cfg.hero

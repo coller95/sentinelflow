@@ -24,6 +24,11 @@ Routes:
   POST /api/act?name=N[&max_steps&settle]  start the twin actor loop (decide->enact) on N
   POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (run.py recon)
   POST /api/offline[?host&ho&join&jo]    autonomous offline self-host + routine (run.py play)
+  GET  /api/intents?name=N        one instance's IntentBoard (simple-routine intent status)
+  POST /api/intents?name=N&intent=I&enabled=B  flip one intent on/off on N (next cycle)
+  POST /api/intents/all?intent=I&enabled=B     flip one intent on/off on EVERY live instance
+  POST /api/simple?name=N         fire the simple routine on N (tolerates 409 already-running)
+  POST /api/simple/all            fire the simple routine on EVERY live instance ("start simple (all)")
   POST /api/up?name=N&octet=K     `sf up N K` (lifecycle, detached; boot ~18s)
   POST /api/down?name=N           `sf down N` (lifecycle)
 
@@ -64,10 +69,20 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
  .decide{padding:0 10px 6px;font-size:11px;color:#9be8af;min-height:14px}
  .event{padding:0 10px 6px;font-size:11px;color:#e8b89b;min-height:0}
  .event.alert{color:#e89b9b;font-weight:600}
+ .intents{padding:0 10px 6px;font-size:11px}
+ .intents .row{display:flex;align-items:center;gap:6px;padding:1px 0}
+ .intents .row label{flex:1;display:flex;align-items:center;gap:5px;cursor:pointer;color:#9aa6b8}
+ .intents .row input{margin:0;cursor:pointer}
+ .badge{font-size:10px;padding:1px 6px;border-radius:8px;background:#2a313d;color:#9aa6b8}
+ .badge.done{background:#1d4d2b;color:#9be8af}.badge.active{background:#1d3a4d;color:#9bd0e8}
+ .badge.pending{background:#2a313d;color:#9aa6b8}.badge.disabled{background:#15181f;color:#5a626e}
+ .badge.error{background:#4d1d1d;color:#e89b9b}
  .btns{display:flex;gap:6px;padding:8px 10px;border-top:1px solid #2a313d}
  button{flex:1;background:#2a313d;color:#cdd3de;border:0;border-radius:5px;padding:6px;cursor:pointer;font-size:12px}
  button:hover{background:#36404f}button.play{background:#1d4d2b;color:#9be8af}button.down{background:#4d1d1d;color:#e89b9b}
- #bar{margin-bottom:12px;color:#7b8494}#bar input{background:#1a1f29;border:1px solid #2a313d;color:#cdd3de;border-radius:4px;padding:4px;width:70px}
+ #bar{margin-bottom:12px;color:#7b8494}#bar input[type=text],#bar input:not([type]){background:#1a1f29;border:1px solid #2a313d;color:#cdd3de;border-radius:4px;padding:4px;width:70px}
+ #fleetbar{margin-bottom:12px;color:#7b8494;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+ #fleetbar label{display:flex;align-items:center;gap:4px;cursor:pointer}
 </style></head><body>
 <h1>SentinelFlow — fleet</h1>
 <div id=bar>
@@ -76,6 +91,18 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
  <button onclick="api('/api/recon')" style=flex:none;padding:4px 10px>recon (sf1+sf2)</button>
  <button onclick="api('/api/offline')" style=flex:none;padding:4px 10px>offline play (self-host)</button>
  <span id=count></span>
+</div>
+<!-- The fleet bar is a WRITE-ONLY command row: each checkbox FIRES a fleet-wide
+     toggle on change, it does NOT mirror live per-instance state (per-instance
+     state is shown + driven on each card's own intents panel below). Its checked
+     attr is just the default command (on); toggling it sends that command to every
+     instance. The "(write-only)" label says so to the operator. -->
+<div id=fleetbar>
+ simple intents (all, write-only):
+ <label><input type=checkbox checked onchange="toggleAll('share',this.checked)">share</label>
+ <label><input type=checkbox checked onchange="toggleAll('pick',this.checked)">pick</label>
+ <label><input type=checkbox checked onchange="toggleAll('send_money',this.checked)">send_money</label>
+ <button onclick="api('/api/simple/all')" style=flex:none;padding:4px 10px>start simple (all)</button>
 </div>
 <div id=grid></div>
 <script>
@@ -96,13 +123,15 @@ async function tick(){
    <div class=twin id="twin-${i.name}"></div>
    <div class=event id="event-${i.name}"></div>
    <div class=decide id="decide-${i.name}"></div>
+   <div class=intents id="intents-${i.name}"></div>
    <div class=btns>
     <button class=play onclick="api('/api/play?name=${i.name}')">play</button>
+    <button class=play onclick="api('/api/simple?name=${i.name}')">simple</button>
     <button class=act onclick="api('/api/act?name=${i.name}')">act</button>
     <button class=down onclick="api('/api/down?name=${i.name}')">down</button>
    </div>`;
   G.appendChild(c);
-  if(i.up)refreshTwin(i.name);
+  if(i.up){refreshTwin(i.name);refreshIntents(i.name);}
  }
 }
 const ALERT=new Set(['hp_dropped','defeat']);
@@ -126,6 +155,29 @@ async function refreshTwin(name){
   if(de)de.textContent=top?('→ '+top.action+(top.ability?' '+top.ability:'')):'';
  }catch(e){if(el)el.textContent='';if(de)de.textContent='';if(ev)ev.textContent='';}
 }
+function toggleAll(intent,on){
+ fetch('/api/intents/all?intent='+intent+'&enabled='+on,{method:'POST'});setTimeout(tick,400);
+}
+function toggleIntent(name,intent,on){
+ fetch('/api/intents?name='+name+'&intent='+intent+'&enabled='+on,{method:'POST'});setTimeout(tick,400);
+}
+// poll one instance's IntentBoard + render a checkbox+badge row per intent.
+async function refreshIntents(name){
+ const el=document.getElementById('intents-'+name);
+ if(!el)return;
+ try{
+  const r=await(await fetch('/api/intents?name='+name)).json();
+  const ins=(r&&r.intents)||[];
+  if(!ins.length){el.innerHTML='';return;}
+  el.innerHTML=ins.map(it=>{
+   const st=it.status||'pending';
+   const ck=it.enabled?'checked':'';
+   return `<div class=row><label><input type=checkbox ${ck}`+
+    ` onchange="toggleIntent('${name}','${it.name}',this.checked)">${it.name}</label>`+
+    `<span class="badge ${st}">${st}</span></div>`;
+  }).join('');
+ }catch(e){el.innerHTML='';}
+}
 tick();setInterval(tick,2500);
 </script></body></html>"""
 
@@ -147,6 +199,22 @@ class Handler(BaseHTTPRequestHandler):
     def _qs1(self, qs: dict[str, list[str]], key: str) -> str | None:
         v = qs.get(key)
         return v[0] if v else None
+
+    def _parse_enabled(self, qs: dict[str, list[str]]) -> bool | None:
+        """Parse the `enabled` query param to a real bool, or None when it is MISSING
+        or an unrecognized token. A missing `enabled` must NOT silently mean False (the
+        old `not in (...,None)` test disabled the intent on a typo'd/absent param) — the
+        caller returns 400 on None. Accepts true/1/yes/on and false/0/no/off (case-
+        insensitive); anything else is None (rejected)."""
+        raw = self._qs1(qs, "enabled")
+        if raw is None:
+            return None
+        low = raw.lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+        return None
 
     def do_GET(self) -> None:
         u = urlparse(self.path)
@@ -186,6 +254,17 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(502, {"error": str(e)})
             return
+        if u.path == "/api/intents":
+            # one instance's IntentBoard (the simple routine's live intent status).
+            name = self._qs1(parse_qs(u.query), "name")
+            if not name:
+                self._json(400, {"error": "name required"})
+                return
+            try:
+                self._json(200, _CTL.intents(name))
+            except Exception as e:
+                self._json(502, {"error": str(e)})
+            return
         self._json(404, {"error": "no route"})
 
     def do_POST(self) -> None:
@@ -207,6 +286,26 @@ class Handler(BaseHTTPRequestHandler):
             join = self._qs1(qs, "join") or "sf2"
             jo = self._qs1(qs, "jo") or "12"
             _CTL.offline(host, ho, join, jo)
+            self._json(200, {"ok": True})
+            return
+        # fleet-wide simple-intent toggle: flip ONE intent on EVERY live instance.
+        # `enabled` is a query-string ('false' is a truthy string!) — parse it
+        # explicitly to a real bool before proxying.
+        if u.path == "/api/intents/all":
+            intent = self._qs1(qs, "intent")
+            if not intent:
+                self._json(400, {"error": "intent required"})
+                return
+            en = self._parse_enabled(qs)
+            if en is None:                           # missing/invalid -> explicit 400
+                self._json(400, {"error": "enabled required (true|false)"})
+                return
+            _CTL.toggle_all(intent, en)
+            self._json(200, {"ok": True})
+            return
+        # fleet-wide "start simple (all)": fire the simple routine everywhere.
+        if u.path == "/api/simple/all":
+            _CTL.simple_all()
             self._json(200, {"ok": True})
             return
         # per-instance actions.
@@ -238,6 +337,25 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(502, {"error": str(e)})
             return
+        elif u.path == "/api/intents":
+            # flip one intent on/off for one instance. `enabled` is a query-string
+            # ('false' is a truthy string) — parse to a real bool before proxying, and
+            # reject a missing/invalid value (a typo must not silently disable).
+            intent = self._qs1(qs, "intent")
+            if not intent:
+                self._json(400, {"error": "intent required"})
+                return
+            en = self._parse_enabled(qs)
+            if en is None:
+                self._json(400, {"error": "enabled required (true|false)"})
+                return
+            try:
+                _CTL.toggle(name, intent, en)
+            except Exception as e:
+                self._json(502, {"error": str(e)})
+                return
+        elif u.path == "/api/simple":
+            _CTL.simple(name)                    # fire the simple routine (tolerates 409)
         elif u.path == "/api/down":
             _CTL.down(name)                      # lifecycle -> sf
         elif u.path == "/api/up":

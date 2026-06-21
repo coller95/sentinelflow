@@ -46,9 +46,11 @@ if _SVC not in sys.path:
 from apps.wc3.routine import (  # noqa: E402
     PICKED,
     SHARED,
+    SIMPLE_RULESET,
     config_for,
     make_common_rules,
     routine_rules,
+    simple_routine_rules,
 )
 from core.engine.model import GameState, MinimapState, Selection  # noqa: E402
 from core.engine.routine import RoutineMemory, Rule, select_rule  # noqa: E402
@@ -381,6 +383,68 @@ class TestRoutineConfigAndResolve(unittest.TestCase):
         self.assertEqual(send.flow, ("send_resource", "gold 3 7"))
         self.assertIsNone(send.once_key)              # repeats (no once_key)
         self.assertEqual(send.cooldown_secs, cfg.gold_cooldown)  # cooldown-fired drain
+
+
+class TestSimpleRuleset(unittest.TestCase):
+    """The Stage-1 SIMPLE ruleset: the three reliable in-game intents only
+    (share -> pick -> send_money), with send_money an ALIAS of the send_gold builder
+    (same when/flow/cooldown, public name "send_money")."""
+
+    def test_simple_ruleset_names_and_order(self) -> None:
+        self.assertEqual([s["name"] for s in SIMPLE_RULESET],
+                         ["share", "pick", "send_money"])
+        self.assertTrue(all(s["enabled"] for s in SIMPLE_RULESET))   # all on
+
+    def test_simple_rules_compile_in_order(self) -> None:
+        rules = make_common_rules(config_for("frog"), SIMPLE_RULESET)
+        self.assertEqual([r.name for r in rules], ["share", "pick", "send_money"])
+        # no upskill/react/go_lane in the simple set.
+        self.assertNotIn("upskill", [r.name for r in rules])
+        self.assertNotIn("react", [r.name for r in rules])
+
+    def test_send_money_aliases_send_gold(self) -> None:
+        # send_money reuses the send_gold builder: same flow (host row + clicks) and
+        # cooldown, no once_key; ONLY the name differs (so the cooldown/status/board
+        # all key off "send_money").
+        cfg = config_for("frog", host_row=3, gold_clicks=20)
+        rules = make_common_rules(cfg, SIMPLE_RULESET)
+        sm = next(r for r in rules if r.name == "send_money")
+        self.assertEqual(sm.name, "send_money")
+        self.assertEqual(sm.flow, ("send_resource", "gold 3 20"))
+        self.assertIsNone(sm.once_key)                # recurring (never 'done')
+        self.assertEqual(sm.cooldown_secs, cfg.gold_cooldown)
+
+    def test_send_money_gates_like_send_gold(self) -> None:
+        # the send_money predicate is when_send_gold: fires on gold_zero False, skips on
+        # True/None. Drop nothing (the simple set has no react above it).
+        rules = make_common_rules(config_for("frog"), SIMPLE_RULESET)
+        mem: RoutineMemory = {SHARED: True, PICKED: True}
+        nonzero = _twin(present=True, is_hero=True, hero_present=True, gold_zero=False)
+        self.assertEqual(_pick(nonzero, rules, mem, now=0.0), "send_money")
+        empty = _twin(present=True, is_hero=True, hero_present=True, gold_zero=True)
+        self.assertIsNone(_pick(empty, rules, mem, now=0.0))   # gold 0 -> skip
+
+    def test_default_ruleset_still_uses_send_gold_not_send_money(self) -> None:
+        # the FULL routine is unchanged: send_gold (not send_money) under the default.
+        names = [r.name for r in make_common_rules(config_for("frog"))]
+        self.assertIn("send_gold", names)
+        self.assertNotIn("send_money", names)
+
+    def test_simple_routine_rules_resolves_hero(self) -> None:
+        rules, cfg = simple_routine_rules("frog 2")
+        self.assertEqual(cfg.hero, "frog")
+        self.assertEqual(cfg.lane, "2")
+        self.assertEqual([r.name for r in rules], ["share", "pick", "send_money"])
+        pick = next(r for r in rules if r.name == "pick")
+        self.assertEqual(pick.flow, ("pick_hero", "frog"))
+
+    def test_simple_routine_rules_unknown_hero_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            simple_routine_rules("notahero")
+
+    def test_simple_routine_rules_empty_spec_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            simple_routine_rules("")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,9 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import urllib.error
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 _SVC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # lib/service
 if _SVC not in sys.path:
@@ -45,6 +48,18 @@ def _run_sf(args: list[str]) -> None:
     """A quick lifecycle `sf` call (up/down), waited (bounded)."""
     subprocess.run([SF, *args], check=False,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+
+
+def _fanout(names: list[str], fn: Callable[[str], None]) -> None:
+    """Run `fn(name)` for every name CONCURRENTLY (one worker per name), the same
+    discipline FleetClient.status() uses. For the fire-and-forget fleet toggles
+    (toggle_all / simple_all): a single hung/slow instance must not serialize behind
+    the others and stall the whole dashboard click. `fn` MUST swallow its own per-
+    instance errors (these are best-effort fleet writes); _fanout only parallelizes."""
+    if not names:
+        return
+    with ThreadPoolExecutor(max_workers=len(names)) as ex:
+        list(ex.map(fn, names))
 
 
 class Controller:
@@ -100,6 +115,59 @@ class Controller:
         if settle is not None:
             body["settle"] = settle
         return self._fleet.client(name).post("/act", body, timeout=10)
+
+    # ---- the SIMPLE routine + IntentBoard (Stage-1 runtime-toggleable intents) ----
+    def intents(self, name: str) -> JSON:
+        """One instance's IntentBoard view (proxy its GET /intents via the fleet):
+        {intents:[{name,enabled,status,last_fired,count,detail}], running}."""
+        return self._fleet.client(name).get_json("/intents", timeout=10)
+
+    def toggle(self, name: str, intent: str, enabled: bool) -> None:
+        """Flip one intent on/off on one instance (proxy POST /intents {name,enabled};
+        takes effect next routine cycle)."""
+        self._fleet.client(name).post("/intents", {"name": intent, "enabled": enabled},
+                                      timeout=10)
+
+    def toggle_all(self, intent: str, enabled: bool) -> None:
+        """Fan a single-intent toggle out to EVERY live instance, CONCURRENTLY. Per-
+        instance errors are SWALLOWED (a down/unreachable instance must not 500 the
+        fleet-wide call) — the same robustness FleetClient.status() relies on. Fanned
+        out via _fanout (a worker per instance) so one hung instance's 10s timeout
+        can't serialize behind the others and stall the dashboard's fleet-bar click."""
+        def flip(n: str) -> None:
+            try:
+                self.toggle(n, intent, enabled)
+            except Exception:                        # down / unreachable / no board
+                pass
+        _fanout(self._fleet.names(), flip)
+
+    def simple(self, name: str) -> None:
+        """Fire the SIMPLE routine on one instance (proxy POST /behaviour
+        {name:"simple"}). ONLY a 409 (a routine already running) is tolerated — it
+        means simple is already live, not an error. Any OTHER failure (a down instance,
+        a 5xx, a genuine 4xx) PROPAGATES so the single-instance /api/simple?name=N
+        surfaces it (the daemon turns the raise into a 502). simple_all() — the
+        fleet-wide fire — swallows everything instead (one down instance must not fail
+        the whole click); this narrow path keeps the single-instance call honest."""
+        try:
+            self._fleet.client(name).post("/behaviour", {"name": "simple"}, timeout=10)
+        except urllib.error.HTTPError as e:
+            if e.code != 409:                        # only already-running is benign
+                raise
+
+    def simple_all(self) -> None:
+        """Fire the SIMPLE routine on EVERY live instance ("start simple (all)").
+        ALL per-instance errors are swallowed here (one down instance must not fail the
+        fleet click); a 409 just means that instance is already running simple. (simple()
+        itself only swallows 409 so the single-instance call stays honest — so we wrap
+        each call to swallow the rest at the fleet level.) Fanned out CONCURRENTLY so a
+        hung instance can't stall the click — see _fanout."""
+        def fire(n: str) -> None:
+            try:
+                self.simple(n)
+            except Exception:                        # down / 5xx / genuine 4xx
+                pass
+        _fanout(self._fleet.names(), fire)
 
     def up(self, name: str, octet: str) -> None:
         """Lifecycle: `sf up N K` (slow boot), detached."""

@@ -208,6 +208,134 @@ class RoutineOutcome:
     fired: list[str] = field(default_factory=lambda: [])   # the dispatched rule names, in order
 
 
+# ---- the IntentBoard: per-instance, MUTABLE runtime toggle + status ----------
+# The dashboard writes `enabled` (an intent on/off checkbox); the routine writes
+# `status` + `meta` each cycle. It is the SEPARATE namespace from RoutineMemory:
+# memory holds once_key flags + cooldown stamps (the rule engine's bookkeeping);
+# the board holds the operator-facing on/off + the live status of each named rule.
+# Mixing them would corrupt the once/cooldown namespaces, so they stay disjoint —
+# the board is a pure runtime overlay keyed by rule NAME.
+#
+# Status values (per the spec):
+#   disabled — board.enabled[name] is False (toggled off; the rule is filtered out
+#              of the candidate list this cycle, so select_rule never sees it).
+#   active   — the rule was DISPATCHED this cycle (it is the one fireable rule).
+#   done     — a once_key rule whose once_key has latched True in memory (spent).
+#   pending  — enabled, not done, not dispatched (when() not yet true / cooling down).
+#   error    — its last flow run returned not-ok (a failed dispatch).
+#
+# Mutated ONLY on the asyncio event loop (single device worker; pure dict writes),
+# so no lock is needed. Seeded from the compiled rule-name list at routine start.
+IntentStatus = Literal["disabled", "pending", "active", "done", "error"]
+
+
+class IntentMeta(TypedDict):
+    """Per-intent run metadata the routine stamps: the monotonic time of the last
+    fire (None before any), the cumulative fire count, and a free-form detail string
+    (Stage 3 fills it — gold sent / hero name; "" for now)."""
+    last_fired: float | None
+    count: int
+    detail: str
+
+
+def _fresh_meta() -> IntentMeta:
+    return {"last_fired": None, "count": 0, "detail": ""}
+
+
+@dataclass
+class IntentBoard:
+    """The per-instance runtime toggle + status surface for a routine's rules.
+
+    enabled — intent NAME -> on/off (the dashboard writes this; the routine reads
+              it each cycle to gate dispatch).
+    status  — intent NAME -> the live IntentStatus the routine writes each cycle.
+    meta    — intent NAME -> IntentMeta; the routine stamps last_fired (monotonic)
+              + bumps count on each fire.
+
+    seed(names) builds all three dicts for a fresh rule-name list (every name
+    enabled True, status pending, zeroed meta) — the only constructor the service
+    uses. The board is otherwise mutated in place by the routine + the toggle API."""
+    enabled: dict[str, bool] = field(default_factory=lambda: {})
+    status: dict[str, str] = field(default_factory=lambda: {})
+    meta: dict[str, IntentMeta] = field(default_factory=lambda: {})
+
+    @classmethod
+    def seed(cls, names: Sequence[str]) -> "IntentBoard":
+        """A fresh board for the given rule names: all enabled True, status pending,
+        meta zeroed. Names are the COMPILED rule names (data handed in by the app),
+        so core/ never imports the app's ruleset."""
+        return cls(
+            enabled={n: True for n in names},
+            status={n: "pending" for n in names},
+            meta={n: _fresh_meta() for n in names},
+        )
+
+    def is_enabled(self, name: str) -> bool:
+        """Whether `name` is toggled on (default True for an unseeded name, so a
+        rule absent from the board still runs — the board only ever DISABLES)."""
+        return self.enabled.get(name, True)
+
+    def set_enabled(self, name: str, on: bool) -> None:
+        """Flip one intent's enabled flag (the POST /intents write). Takes effect on
+        the NEXT routine cycle (the loop re-reads the board each cycle)."""
+        self.enabled[name] = on
+
+    def mark_fired(self, name: str, now: float) -> None:
+        """Record a DISPATCH of `name`: status active + last_fired/count meta. Called
+        by run_routine the moment a rule is selected to dispatch — BEFORE the flow runs
+        — so `count` is the number of DISPATCH ATTEMPTS, not of successful fires (a flow
+        that returns not-ok still counted, then overwrites status to `error`). This is
+        intentional: the dashboard's `count`/`last_fired` reflect "how often the engine
+        tried this intent", and the `error` badge separately signals the last attempt
+        failed. (Move the bump into the flow-ok branch if it should mean successes.)"""
+        self.status[name] = "active"
+        m = self.meta.setdefault(name, _fresh_meta())
+        m["last_fired"] = now
+        m["count"] += 1
+
+
+def _rule_done(rule: Rule, memory: RoutineMemory) -> bool:
+    """A once_key rule whose key has latched True in memory is DONE (spent). Reads
+    memory — NOT a 'did we dispatch it this session' counter — so a mid-game resume
+    (when_share/when_pick LATCH the once_key when hero_present reads True, without
+    running the flow) correctly reports `done`. A rule with no once_key (send_money)
+    is NEVER done — its status is active/pending only."""
+    return rule.once_key is not None and memory.get(rule.once_key) is True
+
+
+def _board_refresh(board: IntentBoard, rules: list[Rule], memory: RoutineMemory) -> list[Rule]:
+    """Reconcile the board against the live rules + memory, and return the ENABLED,
+    not-yet-done candidate list select_rule should see this cycle. PURE bookkeeping
+    (no device): for every rule the board tracks it writes a baseline status —
+    `disabled` (toggled off) / `done` (once_key latched) / `pending` (enabled, not
+    done) — and the loop later overwrites the chosen rule to `active`. A disabled or
+    done rule is FILTERED OUT of the candidate list so select_rule (kept pure) never
+    sees it, and its cooldown/once memory is left untouched (re-enabling resumes it
+    cleanly next cycle). Rules absent from the board default to enabled.
+
+    STICKY ERROR: an existing `error` on an enabled, not-done rule is PRESERVED (not
+    reset to `pending`) so a failed flow's status survives until the rule next
+    DISPATCHES — `mark_fired` overwrites it to `active` on the next dispatch, and a
+    re-run that succeeds leaves it `active` (the flow-ok path never re-writes error).
+    Without this the badge flickered error->pending on the very next cycle, before any
+    re-attempt, hiding the failure from the dashboard's ~2.5s poll."""
+    candidates: list[Rule] = []
+    for rule in rules:
+        if not board.is_enabled(rule.name):
+            board.status[rule.name] = "disabled"
+            continue
+        if _rule_done(rule, memory):
+            board.status[rule.name] = "done"
+            continue
+        # enabled + not-done: keep a prior `error` sticky (it clears on the next
+        # dispatch via mark_fired -> active); else baseline pending (the loop
+        # overwrites the dispatched rule to active, or a failed flow to error).
+        board.status[rule.name] = (
+            "error" if board.status.get(rule.name) == "error" else "pending")
+        candidates.append(rule)
+    return candidates
+
+
 async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
                       enact_react: EnactReact, rules: list[Rule], memory: RoutineMemory,
                       *, settle: Settle, idle_settle: float = 2.0,
@@ -215,6 +343,7 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
                       max_cycles: int = MAX_CYCLES,
                       stop_tags: frozenset[str] = STOP_TAGS,
                       wait_tags: frozenset[str] = WAIT_TAGS,
+                      board: IntentBoard | None = None,
                       now: Callable[[], float] = time.monotonic) -> RoutineOutcome:
     """Drive the routine: each cycle read a FRESH twin, dispatch the top fireable
     rule, update the one-time memory; until a stop_tag ends it or the cap is hit.
@@ -238,6 +367,14 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
     signal, so a react rule's cooldown_secs is left unstamped (gating still applies
     on any pre-seeded stamp, but the loop never re-arms it).
 
+    `board` (an optional IntentBoard) is the runtime toggle + status overlay: each
+    cycle it gates dispatch (a board-disabled rule is filtered out of select_rule's
+    candidate list — so a dashboard checkbox takes effect NEXT cycle without touching
+    the once/cooldown memory) and records each rule's live status (disabled/pending/
+    active/done/error) + meta (last_fired/count). board None (the default) leaves the
+    loop byte-for-byte identical — select over the full rule list, no status writes —
+    so the existing full routine + all current tests are unchanged.
+
     Bounded by max_cycles (hitting it returns "max_cycles" — the normal end of a
     maintain loop, not a failure). Only the injected callables touch the world; the
     loop itself is pure control flow."""
@@ -252,12 +389,21 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
             await settle(wait_settle)
             continue
 
-        rule = select_rule(twin, rules, memory, now=now)
+        # The IntentBoard (when present) is the runtime toggle + status overlay: each
+        # cycle it writes a baseline status for every tracked rule (disabled/done/
+        # pending) and hands back ONLY the enabled, not-done candidates — so a toggled-
+        # off rule is filtered out of select_rule (kept pure) without disturbing its
+        # once/cooldown memory. board None -> unchanged: select over the full list, no
+        # status writes (full back-compat for the existing routine + tests).
+        candidates = _board_refresh(board, rules, memory) if board is not None else rules
+        rule = select_rule(twin, candidates, memory, now=now)
         if rule is None:
             await settle(idle_settle)
             continue
 
         fired.append(rule.name)
+        if board is not None:
+            board.mark_fired(rule.name, now())   # status active + meta last_fired/count
         # Explicit dispatch on KIND (never infer from flow presence): a misconfigured
         # flow rule with no payload raises loudly rather than silently reacting.
         if rule.kind == "react":
@@ -272,6 +418,8 @@ async def run_routine(read_twin: ReadTwin, run_flow: RunFlow,
                     memory[rule.once_key] = True
                 if rule.cooldown_secs is not None:
                     memory[_cooldown_key(rule)] = now()
+            elif board is not None:
+                board.status[rule.name] = "error"   # the flow run returned not-ok
         else:
             raise ValueError(f"flow rule {rule.name!r} has no flow payload")
     return RoutineOutcome("max_cycles", max_cycles, tag, fired)

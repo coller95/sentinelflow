@@ -85,6 +85,14 @@ class Coupler(Protocol):
         live in the app coupler) — and threads the hero into the react path."""
         ...
 
+    def simple_routine_rules(self, spec: str) -> tuple[list[Rule], str]:
+        """A routine `spec` -> (the app's SIMPLE, runtime-toggleable Rule list, the
+        resolved hero). The sibling of routine_rules for the dashboard `simple` mode:
+        a smaller, reliability-first ruleset the service drives with an IntentBoard
+        (seeded from these rule names) so each intent is on/off + status-tracked at
+        runtime. core/ stays app-agnostic — the ruleset DATA lives in the coupler."""
+        ...
+
     async def enact(self, decision: Decision, effector: Effector) -> None:
         """Execute ONE Decision on the device — the actor's act seam (core.actor's
         loop injects this so the engine stays app-agnostic; the app owns the

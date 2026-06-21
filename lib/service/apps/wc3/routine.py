@@ -173,6 +173,21 @@ DEFAULT_RULESET: list[RuleSpec] = [
 ]
 
 
+# ---- the SIMPLE routine POLICY (data) — the stripped-down dashboard mode -----
+# A SEPARATE, reliability-first ruleset beside DEFAULT_RULESET: only the three
+# proven IN-GAME intents (share -> pick -> send_money), each runtime-toggleable +
+# status-tracked via the IntentBoard. Drops upskill/cast/retreat/go_lane (less
+# reliable, not wanted here). send_money is an ALIAS of the send_gold builder
+# (same when/flow/cooldown) under the public name "send_money" — so the cooldown
+# stamp, the once_key/status key, and the IntentBoard.enabled key all agree on
+# "send_money". Stage 1 (the in-game intents) only; join/set_race are Stage 2.
+SIMPLE_RULESET: list[RuleSpec] = [
+    {"name": "share", "enabled": True},
+    {"name": "pick", "enabled": True},
+    {"name": "send_money", "enabled": True},
+]
+
+
 def _env_set(name: str) -> frozenset[str]:
     """Comma/space-split os.environ[name] -> a frozenset of rule names (unset/empty ->
     empty set). Feeds SF_ROUTINE_ENABLE / SF_ROUTINE_DISABLE into apply_toggles."""
@@ -190,7 +205,8 @@ def _has_hero(twin: GameState) -> bool:
     return sel["is_hero"] is True or sel["present"]
 
 
-def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
+def make_common_rules(cfg: RoutineConfig,
+                      ruleset: list[RuleSpec] = DEFAULT_RULESET) -> list[Rule]:
     """The WC3 common routine, compiled from the POLICY (data) + the rule LIBRARY.
 
     POLICY-AS-DATA: the rule library (`builders`) holds every rule we know how to
@@ -360,11 +376,22 @@ def make_common_rules(cfg: RoutineConfig) -> list[Rule]:
             name="send_gold", kind="flow", when=when_send_gold,
             flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}"),
             cooldown_secs=cfg.gold_cooldown),
+        # send_money: the PUBLIC (dashboard) alias of send_gold — SAME predicate
+        # (when_send_gold, gated on gold_zero False), SAME flow (send_resource to the
+        # host row) and cooldown; ONLY the name differs. name="send_money" so the
+        # cooldown stamp (__cooldown__:send_money), the status key, and the
+        # IntentBoard.enabled key all key off "send_money". Lives in the registry
+        # alongside send_gold (the full routine still uses send_gold); SIMPLE_RULESET
+        # selects this one.
+        "send_money": lambda: Rule(
+            name="send_money", kind="flow", when=when_send_gold,
+            flow=("send_resource", f"gold {cfg.host_row} {cfg.gold_clicks}"),
+            cooldown_secs=cfg.gold_cooldown),
         "go_lane": lambda: Rule(name="go_lane", kind="flow", when=when_go_lane,
                                flow=("go_lane", cfg.lane)),
     }
 
-    policy_specs = apply_toggles(DEFAULT_RULESET,
+    policy_specs = apply_toggles(ruleset,
                                  enable=_env_set("SF_ROUTINE_ENABLE"),
                                  disable=_env_set("SF_ROUTINE_DISABLE"))
     return compile_ruleset(policy_specs, builders)
@@ -384,3 +411,20 @@ def routine_rules(spec: str) -> tuple[list[Rule], RoutineConfig]:
     lane = parts[1] if len(parts) > 1 else None
     cfg = config_for(hero, lane=lane)
     return make_common_rules(cfg), cfg
+
+
+def simple_routine_rules(spec: str) -> tuple[list[Rule], RoutineConfig]:
+    """Resolve a routine `spec` -> (the SIMPLE rule list, the config). The Stage-1
+    dashboard mode: the same hero parse + validation as routine_rules, but compiled
+    from SIMPLE_RULESET ([share, pick, send_money]) — the three reliable in-game
+    intents only, each runtime-toggleable via the IntentBoard. No upskill/cast/
+    retreat/go_lane. Mirrors routine_rules so the coupler resolves it the same way."""
+    parts = spec.split()
+    if not parts:
+        raise ValueError("routine spec = '<hero> [lane]' (e.g. 'frog' or 'frog 2')")
+    hero = parts[0].lower()
+    if heroes.HEROES.get(hero) is None:
+        raise ValueError(f"unknown hero {hero!r} (known: {sorted(heroes.HEROES)})")
+    lane = parts[1] if len(parts) > 1 else None
+    cfg = config_for(hero, lane=lane)
+    return make_common_rules(cfg, SIMPLE_RULESET), cfg

@@ -33,6 +33,7 @@ Routes:
   GET  /state[?fresh=1]                the maintained stateful twin (current GameState + recent events); ?fresh forces a fresh read
   GET  /decide                         the twin -> recommended actions (situation->decision)
   GET  /behaviour[?wait=1]             current/last behaviour status (long-poll)
+  GET  /intents                        the SIMPLE routine's IntentBoard: {intents:[{name,enabled,status,last_fired,count,detail}], running}
   GET  /shot[?path=...]                 image/png bytes (capture)
   GET  /grid[?x0&y0&x1&y1&step]         image/png: frame upscaled + labeled native-px grid (locate)
   GET  /brightness?x0&y0&x1&y1          {mean} mean grayscale brightness of a NORMALIZED region (state sensor)
@@ -45,8 +46,12 @@ Routes:
   POST /record  {action:"start",file}  start/stop the macro input-tap (JSONL)
   POST /behaviour {name,goal?}         start a behaviour (202 + job id; 409 if one runs).
                                        name=="routine" runs the run_routine loop over the
-                                       coupler's common rule list (goal="<hero> [lane]").
+                                       coupler's common rule list (goal="<hero> [lane]");
+                                       name=="simple" runs the SIMPLE (share/pick/send_money)
+                                       ruleset with a seeded IntentBoard (runtime toggle + status).
   POST /act     {max_steps?,settle?}   start the twin actor loop (decide->enact); status at /behaviour
+  POST /simple  {goal?,max_cycles?}    fire the SIMPLE routine (sugar for /behaviour {name:"simple"})
+  POST /intents {name,enabled}         flip one IntentBoard intent on/off (effect next cycle)
 """
 from __future__ import annotations
 
@@ -544,6 +549,17 @@ _behaviour: BehaviourJob | None = None
 _behaviour_task: asyncio.Task[None] | None = None
 _behaviour_done: asyncio.Event | None = None
 
+# The per-instance IntentBoard for the running SIMPLE routine (the dashboard's
+# runtime toggle + status surface). ONE object shared between the routine loop
+# (which writes status/meta each cycle) and the GET/POST /intents handlers (which
+# read status + flip enabled). Promoted to a MODULE GLOBAL (not a _run_routine_task
+# local like RoutineMemory) so a GET /intents right after the 202 sees the seeded
+# board — and seeded in _start_simple (before the task is created) so there is no
+# window where the task exists but the board is still None. Mutated ONLY on the
+# event-loop thread (the handlers + the loop's board writes are pure dict ops on the
+# loop; device work hops to the worker but never touches the board) — no lock.
+_intent_board: routine.IntentBoard | None = None
+
 
 def _make_planner(name: str, goal: str) -> tuple[Planner, str, GuardFn]:
     """Build the (planner, goal, guard_fn) for a named behaviour — routed through
@@ -591,6 +607,15 @@ def _start_behaviour(b: JSON) -> tuple[int, JSON]:
     # shares the single behaviour slot + status endpoint).
     if name == "routine":
         return _start_routine(b)
+    # "simple" is the Stage-1 dashboard mode: the SIMPLE rule list driven with a
+    # seeded IntentBoard (runtime toggle + status). Shares the behaviour slot.
+    if name == "simple":
+        return _start_simple(b)
+    # A NON-simple behaviour takes the slot: drop any prior simple IntentBoard so
+    # GET /intents stops reporting a stale board (it belonged to a now-superseded
+    # routine). _start_simple re-seeds a fresh one when simple is fired again.
+    global _intent_board
+    _intent_board = None
     planner, g, gd = _make_planner(name, goal)
     job_id = f"{name}-{int(time.time() * 1000)}"
     job: BehaviourJob = {"id": job_id, "name": name, "state": "running", "outcome": None}
@@ -635,10 +660,11 @@ def _start_actor(b: JSON) -> tuple[int, JSON]:
     """POST /act: start the twin actor loop as a supervisor Task (202 + a job id,
     or 409 if a behaviour/actor already runs — one driver per instance). Body:
     {max_steps?, settle?}. Status polls the shared /behaviour endpoint."""
-    global _behaviour, _behaviour_task, _behaviour_done
+    global _behaviour, _behaviour_task, _behaviour_done, _intent_board
     if _behaviour is not None and _behaviour["state"] == "running":
         return 409, {"error": "a behaviour is already running",
                      "job": _behaviour["id"], "name": _behaviour["name"]}
+    _intent_board = None                             # actor supersedes any simple board
     max_steps = int(b.get("max_steps", actor.MAX_STEPS))
     settle = float(b.get("settle", 2.0))
     job_id = f"act-{int(time.time() * 1000)}"
@@ -693,31 +719,55 @@ async def _routine_settle(seconds: float) -> None:
 
 
 async def _run_routine_task(job: BehaviourJob, done: asyncio.Event,
-                            spec: str, max_cycles: int) -> None:
-    """The routine supervisor (sibling of _run_behaviour_task/_run_actor_task): ask
-    the coupler for the rule list, then drive run_routine over it with the three
-    ports bound to this service. Reuses the single behaviour slot (one driver per
-    instance). Every device touch inside the injected callables is its own short
-    run_device job; settles sleep on the loop."""
+                            spec: str, max_cycles: int,
+                            rules: list[routine.Rule], hero: str,
+                            board: routine.IntentBoard | None = None) -> None:
+    """The routine supervisor (sibling of _run_behaviour_task/_run_actor_task): drive
+    run_routine over the (already-resolved) rule list with the three ports bound to
+    this service. Reuses the single behaviour slot (one driver per instance). Every
+    device touch inside the injected callables is its own short run_device job;
+    settles sleep on the loop. `board` (the simple routine's IntentBoard, else None)
+    is threaded straight into run_routine so its toggle/status overlay is live."""
     global _behaviour
+    label = job["name"]
     try:
-        rules, hero = _coupler.routine_rules(spec)
         memory: routine.RoutineMemory = {}
         outcome = await routine.run_routine(
             lambda: run_device(_job_state_raw), _routine_run_flow,
             lambda twin: _routine_enact_react(twin, hero), rules, memory,
             settle=_routine_settle, max_cycles=max_cycles,
-            wait_tags=_coupler.wait_tags)
+            board=board, wait_tags=_coupler.wait_tags)
         job["state"] = "done"
-        job["outcome"] = {"ok": True, "goal": f"routine {spec}", "tag": outcome.tag,
+        job["outcome"] = {"ok": True, "goal": f"{label} {spec}", "tag": outcome.tag,
                           "steps_done": outcome.cycles,
                           "reason": f"{outcome.ended_reason}; fired {outcome.fired}"}
     except Exception as e:                          # a device/engine/spec failure
         job["state"] = "failed"
-        job["outcome"] = {"ok": False, "goal": f"routine {spec}", "tag": "",
+        job["outcome"] = {"ok": False, "goal": f"{label} {spec}", "tag": "",
                           "steps_done": 0, "reason": f"error: {e}"}
     finally:
         done.set()
+
+
+SIMPLE_DEFAULT_HERO = os.environ.get("SF_SIMPLE_HERO", "frog")
+
+
+def _launch_routine(label: str, spec: str, max_cycles: int,
+                    rules: list[routine.Rule], hero: str,
+                    board: routine.IntentBoard | None) -> tuple[int, JSON]:
+    """Shared launcher for the routine + simple drivers: stamp the behaviour slot and
+    spawn the supervisor Task. Caller has already resolved (rules, hero) + seeded the
+    board, and checked the 409 (so the board is seeded before the slot is taken).
+    `label` is the job name ("routine" | "simple") the /behaviour status reports."""
+    global _behaviour, _behaviour_task, _behaviour_done
+    job_id = f"{label}-{int(time.time() * 1000)}"
+    job: BehaviourJob = {"id": job_id, "name": label, "state": "running", "outcome": None}
+    done = asyncio.Event()
+    _behaviour = job
+    _behaviour_done = done
+    _behaviour_task = asyncio.create_task(
+        _run_routine_task(job, done, spec, max_cycles, rules, hero, board))
+    return 202, {"job": job_id, "name": label, "state": "running"}
 
 
 def _start_routine(b: JSON) -> tuple[int, JSON]:
@@ -725,19 +775,35 @@ def _start_routine(b: JSON) -> tuple[int, JSON]:
     coupler's common rule list. 202 + a job id, or 409 if a driver already runs (one
     per instance). Body: {goal: "<hero> [lane]", max_cycles?}. Shares the behaviour
     slot + status endpoint. Reached from POST /behaviour {name:"routine", goal:...}."""
-    global _behaviour, _behaviour_task, _behaviour_done
+    global _intent_board
     if _behaviour is not None and _behaviour["state"] == "running":
         return 409, {"error": "a behaviour is already running",
                      "job": _behaviour["id"], "name": _behaviour["name"]}
+    _intent_board = None                             # the full routine has no board
     spec = str(b.get("goal", ""))
     max_cycles = int(b.get("max_cycles", routine.MAX_CYCLES))
-    job_id = f"routine-{int(time.time() * 1000)}"
-    job: BehaviourJob = {"id": job_id, "name": "routine", "state": "running", "outcome": None}
-    done = asyncio.Event()
-    _behaviour = job
-    _behaviour_done = done
-    _behaviour_task = asyncio.create_task(_run_routine_task(job, done, spec, max_cycles))
-    return 202, {"job": job_id, "name": "routine", "state": "running"}
+    rules, hero = _coupler.routine_rules(spec)
+    return _launch_routine("routine", spec, max_cycles, rules, hero, None)
+
+
+def _start_simple(b: JSON) -> tuple[int, JSON]:
+    """Start the SIMPLE routine driver: the run_routine loop over the coupler's SIMPLE
+    rule list, with a seeded IntentBoard (the dashboard's live toggle + status). 202 +
+    a job id, or 409 if a driver already runs (one per instance). Body: {goal? (defaults
+    to the SIMPLE hero), max_cycles?}. The board is SEEDED HERE (before the slot is
+    taken) into the module global _intent_board, so a GET /intents right after the 202
+    sees it. Reached from POST /behaviour {name:"simple"} (or POST /simple)."""
+    global _intent_board
+    if _behaviour is not None and _behaviour["state"] == "running":
+        return 409, {"error": "a behaviour is already running",
+                     "job": _behaviour["id"], "name": _behaviour["name"]}
+    spec = str(b.get("goal", "")) or SIMPLE_DEFAULT_HERO
+    max_cycles = int(b.get("max_cycles", routine.MAX_CYCLES))
+    rules, hero = _coupler.simple_routine_rules(spec)
+    # Seed the board from the COMPILED rule names (data) — so its enabled/status keys
+    # are exactly the intents the simple ruleset exposes (share/pick/send_money).
+    _intent_board = routine.IntentBoard.seed([r.name for r in rules])
+    return _launch_routine("simple", spec, max_cycles, rules, hero, _intent_board)
 
 
 async def _behaviour_status(qs: dict[str, list[str]]) -> tuple[int, JSON]:
@@ -754,6 +820,61 @@ async def _behaviour_status(qs: dict[str, list[str]]) -> tuple[int, JSON]:
 
 
 BEHAVIOUR_WAIT_CAP = 60.0    # ?wait long-poll cap, well under sfctl's 90s timeout
+
+
+# ---- the IntentBoard API (GET/POST /intents) --------------------------------
+# Pure in-memory module state, read/written ON THE EVENT LOOP (never run_device):
+# the board is not a device resource, so routing it through the single worker would
+# needlessly serialize it behind capture/click jobs. The handlers are plain dict ops.
+
+def _routine_running() -> bool:
+    """Whether the simple routine driver is live now — derived from the shared
+    behaviour slot (the SAME check used everywhere), not a separate flag."""
+    return (_behaviour is not None and _behaviour["state"] == "running"
+            and _behaviour["name"] == "simple")
+
+
+def _intents_payload() -> JSON:
+    """GET /intents body: the per-intent rows (name/enabled/status/last_fired/count/
+    detail) in board order, plus `running`. Empty intents list when no simple routine
+    has been started yet (the board is None)."""
+    board = _intent_board
+    rows: list[JSON] = []
+    if board is not None:
+        for name in board.enabled:
+            m = board.meta.get(name, {"last_fired": None, "count": 0, "detail": ""})
+            rows.append({"name": name, "enabled": board.enabled[name],
+                         "status": board.status.get(name, "pending"),
+                         "last_fired": m["last_fired"], "count": m["count"],
+                         "detail": m["detail"]})
+    return {"intents": rows, "running": _routine_running()}
+
+
+def _intents_get() -> tuple[int, JSON]:
+    """GET /intents: the live IntentBoard view (200, always — an unstarted board is
+    an empty intents list + running:false, never a 404, so the dashboard renders an
+    empty panel cleanly)."""
+    return 200, _intents_payload()
+
+
+def _intents_post(b: JSON) -> tuple[int, JSON]:
+    """POST /intents {name, enabled}: flip ONE intent's board.enabled (takes effect
+    next routine cycle). 400 if no board yet (no simple routine started) or the name
+    is unknown to the board. 409 if a board exists but the simple routine is NOT live
+    (stopped/finished) — the toggle would reach no loop, so we reject it rather than
+    silently 'succeed' (matching the existing 409 semantics for a dead driver). `enabled`
+    is coerced to a real bool (the daemon already parses the query-string 'false' ->
+    False; here we accept a JSON bool)."""
+    if _intent_board is None:
+        return 400, {"error": "no simple routine running (board not seeded)"}
+    if not _routine_running():
+        return 409, {"error": "no live simple routine (it has stopped/finished)"}
+    name = str(b.get("name", ""))
+    if name not in _intent_board.enabled:
+        return 400, {"error": f"unknown intent {name!r} "
+                              f"(have: {sorted(_intent_board.enabled)})"}
+    _intent_board.set_enabled(name, bool(b.get("enabled", True)))
+    return 200, {"ok": True, "name": name, "enabled": _intent_board.enabled[name]}
 
 
 def _eth0_ip() -> str:
@@ -884,6 +1005,11 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
         if path == "/behaviour":
             code, payload = await _behaviour_status(qs)
             return _json_response(code, payload)
+        if path == "/intents":
+            # the IntentBoard view — pure module state, read ON THE LOOP (not the
+            # worker): the board is not a device resource.
+            code, payload = _intents_get()
+            return _json_response(code, payload)
         if path == "/shot":
             out = qs.get("path", [control.scratch(f"{NAME}.png")])[0]
             png = await run_device(lambda: _job_shot(out))
@@ -931,6 +1057,15 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
                 # the twin actor loop (decide->enact); shares the behaviour slot +
                 # status endpoint. On the event loop, like /behaviour.
                 code, payload = _start_actor(b)
+                return _json_response(code, payload)
+            if path == "/simple":
+                # fire the SIMPLE routine (sugar for POST /behaviour {name:"simple"}).
+                # On the event loop (creates the Task + seeds the board), not the worker.
+                code, payload = _start_simple(b)
+                return _json_response(code, payload)
+            if path == "/intents":
+                # flip one intent's board.enabled — pure module state, ON THE LOOP.
+                code, payload = _intents_post(b)
                 return _json_response(code, payload)
             if path == "/record":
                 return _json_response(200, await run_device(lambda: _record(b)))
