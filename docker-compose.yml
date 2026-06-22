@@ -1,0 +1,113 @@
+# SentinelFlow fleet on Docker. Container-per-instance: Docker supplies each
+# instance its own netns + veth, so net.sh's host bridge/netns is GONE — the
+# user-defined `sf-net` bridge IS the L2 domain WC3 LAN discovery floods across.
+#
+# Subnet is 10.88.0.0/24 (NOT 10.0.0.0/24 — that collides with the bare-metal
+# net.sh br-sf bridge on a host running both, breaking docker's port routing).
+# Each service's eth0 gets 10.88.0.<octet>, which the service advertises verbatim
+# (core/service.py _eth0_ip takes eth0's IP) — the daemon then reaches every
+# instance over sf-net by its URL file.
+#
+# GPU: /dev/dri passed to each instance (Intel iGPU or Arc A770 — same Mesa/ANV
+# Vulkan path; NOT nvidia). WC3 is bind-mounted, never baked in: set SF_GOLDEN to
+# your golden WINEPREFIX. See docker/README.md.
+#
+#   SF_GOLDEN=~/.wine docker compose up -d --build     # build + run fleet
+#   docker compose logs -f sf1                          # watch an instance
+#   curl http://localhost:9000/api/fleet                # daemon: fleet status
+name: sentinelflow
+
+networks:
+  sf-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.88.0.0/24
+          gateway: 10.88.0.1
+
+volumes:
+  sf-run: {}        # shared sf-<name>.url discovery dir (daemon <- instances)
+  sf1-prefix: {}    # per-instance WINEPREFIX copies (persist across restarts)
+  sf2-prefix: {}
+
+# Common instance build/runtime bits. env/network/volumes are per-service below
+# (a YAML merge does NOT deep-merge those maps).
+x-instance: &instance
+  image: sentinelflow:latest
+  build:
+    context: .
+    dockerfile: Dockerfile
+    # Fast LOCAL build from an existing /opt/wine:
+    #   tar -C /opt -I 'zstd -10' -cf wine-opt.tar.zst wine
+    # then uncomment:
+    # args: { WINE_STAGE: wine-prebuilt }
+  devices:
+    - /dev/dri:/dev/dri          # Intel GPU (iGPU or A770) — render node + card
+  cap_add:
+    - NET_ADMIN                   # the 255.255.255.255 LAN-discovery route
+  security_opt:
+    - seccomp=unconfined         # wine/Xwayland syscalls
+  shm_size: "512m"               # cv2/grim scratch (default 64m is too small)
+  restart: unless-stopped
+  # Containers run as root, so /dev/dri is accessible regardless of the host's
+  # render gid. To run non-root instead, drop this note and add e.g.:
+  #   group_add: ["${RENDER_GID:-render}"]
+
+services:
+  sfd:
+    <<: *instance
+    container_name: sf-daemon
+    devices: []                  # the daemon doesn't render
+    cap_add: []
+    hostname: sfd
+    environment:
+      SF_ROLE: daemon
+      SFD_PORT: "9000"
+      SF_URL_DIR: /run/sf
+      SF_NO_LIFECYCLE: "1"        # docker owns instance lifecycle, not the daemon
+                                  # (recon/play boot steps skip `sf up`)
+    volumes:
+      - sf-run:/run/sf:ro        # read instance URL files to discover the fleet
+    networks:
+      sf-net:
+        ipv4_address: 10.88.0.2
+    ports:
+      - "${SFD_PORT:-9000}:9000" # dashboard + REST on the host
+
+  sf1:
+    <<: *instance
+    container_name: sf1
+    hostname: sf1
+    environment:
+      SF_ROLE: instance
+      SF_NAME: sf1
+      TWIN_INTERVAL: ${TWIN_INTERVAL:-3}
+      SF_URL_DIR: /run/sf
+      DRM_NODE: ${DRM_NODE:-/dev/dri/renderD128}
+      SF_AUTOPLAY: ${SF_AUTOPLAY:-}
+    volumes:
+      - ${SF_GOLDEN:-/home/ubuntu/.wine}:/golden:ro
+      - sf-run:/run/sf
+      - sf1-prefix:/prefixes
+    networks:
+      sf-net:
+        ipv4_address: 10.88.0.11
+
+  sf2:
+    <<: *instance
+    container_name: sf2
+    hostname: sf2
+    environment:
+      SF_ROLE: instance
+      SF_NAME: sf2
+      TWIN_INTERVAL: ${TWIN_INTERVAL:-3}
+      SF_URL_DIR: /run/sf
+      DRM_NODE: ${DRM_NODE:-/dev/dri/renderD128}
+      SF_AUTOPLAY: ${SF_AUTOPLAY:-}
+    volumes:
+      - ${SF_GOLDEN:-/home/ubuntu/.wine}:/golden:ro
+      - sf-run:/run/sf
+      - sf2-prefix:/prefixes
+    networks:
+      sf-net:
+        ipv4_address: 10.88.0.12

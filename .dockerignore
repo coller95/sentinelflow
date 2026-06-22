@@ -1,0 +1,15 @@
+# Keep the build context tiny: the image holds CODE + a from-source wine build.
+# WC3 itself (the prefix / snapshot) is COPYRIGHTED + huge — it is never baked in;
+# it is bind-mounted at runtime (see docker/README.md). The host .venv is rebuilt
+# inside the image.
+.git
+.venv
+war3-prefix.tar.zst
+orchestrator_state.json
+**/__pycache__
+.ruff_cache
+*.log
+docs
+# the optional prebuilt-wine fast path tarball (only used by --build-arg
+# WINE_STAGE=wine-prebuilt); NOT excluded so a local build can pick it up:
+!wine-opt.tar.zst

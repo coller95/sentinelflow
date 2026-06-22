@@ -76,7 +76,7 @@ cleanup() {
   WINEPREFIX="$PREFIX" "$WINESERVER" -k 2>/dev/null || true
   # shellcheck disable=SC2015
   [ -n "$SVC_PID" ] && kill "$SVC_PID" 2>/dev/null || true
-  rm -f "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" 2>/dev/null || true
+  rm -f "${SF_URL_DIR:-$XDG_RUNTIME_DIR}/sf-$SF_NAME.url" 2>/dev/null || true
   # shellcheck disable=SC2015
   [ -n "$SWAY_PID" ] && kill "$SWAY_PID" 2>/dev/null || true
   # shellcheck disable=SC2015
@@ -168,8 +168,8 @@ EOF
     # service itself is app-agnostic (core/). Defaults to wc3.
     SF_NAME="$SF_NAME" SF_APP="${SF_APP:-wc3}" "$VENV" "$LIBROOT/service/core/service.py" >"$STATE_DIR/$SF_NAME.svc.log" 2>&1 &
     SVC_PID=$!
-    for _ in $(seq 1 40); do [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] && break; sleep 0.25; done
-    [ -s "$XDG_RUNTIME_DIR/sf-$SF_NAME.url" ] \
+    for _ in $(seq 1 40); do [ -s "${SF_URL_DIR:-$XDG_RUNTIME_DIR}/sf-$SF_NAME.url" ] && break; sleep 0.25; done
+    [ -s "${SF_URL_DIR:-$XDG_RUNTIME_DIR}/sf-$SF_NAME.url" ] \
       || { echo "!! control service failed to start:" >&2; cat "$STATE_DIR/$SF_NAME.svc.log" >&2; exit 1; }
     # Autopilot: SF_AUTOPLAY=<plan> self-drives the instance on boot — no daemon
     # or human trigger. The plan (apps/wc3/plans.py) is phase-gated, so it waits

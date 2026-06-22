@@ -918,12 +918,15 @@ def _intents_post(b: JSON) -> tuple[int, JSON]:
 
 
 def _eth0_ip() -> str:
-    """The netns eth0 address (10.0.0.<octet>) the host reaches us by, else
-    localhost (non-netns / debug)."""
+    """The eth0 address peers reach us by — the netns eth0 (bare-metal br-sf,
+    10.0.0.<octet>) OR the container eth0 (any docker subnet). We take the FIRST
+    IPv4 on eth0 rather than pinning the 10.0.0.0/24 range, so the docker network
+    can use a non-colliding subnet without breaking discovery. Falls back to
+    localhost (no eth0 / debug)."""
     try:
         out = subprocess.run(["ip", "-4", "-o", "addr", "show", "eth0"],
                              capture_output=True, text=True).stdout
-        m = re.search(r"inet (10\.0\.0\.\d+)", out)
+        m = re.search(r"inet (\d+\.\d+\.\d+\.\d+)", out)
         if m:
             return m.group(1)
     except Exception:
@@ -1184,7 +1187,8 @@ async def _serve() -> None:
     port = int(os.environ.get("SVC_PORT", "8080"))
     ip = _eth0_ip()
     url = f"http://{ip}:{port}"
-    url_file = os.path.join(os.environ["XDG_RUNTIME_DIR"], f"sf-{NAME}.url")
+    url_dir = os.environ.get("SF_URL_DIR", os.environ["XDG_RUNTIME_DIR"])
+    url_file = os.path.join(url_dir, f"sf-{NAME}.url")
     with open(url_file, "w") as fh:
         fh.write(url)
     app = os.environ.get("SF_APP", "wc3")

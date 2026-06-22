@@ -18,7 +18,7 @@ import glob
 import os
 from concurrent.futures import ThreadPoolExecutor
 
-from core.sfctl import JSON, XDG, InstanceClient
+from core.sfctl import JSON, URL_DIR, InstanceClient
 
 
 def discover() -> list[str]:
@@ -28,7 +28,7 @@ def discover() -> list[str]:
     those, but the live fleet is exactly the ones answering.)"""
     out: list[str] = []
     prefix, suffix = "sf-", ".url"
-    for f in sorted(glob.glob(os.path.join(XDG, f"{prefix}*{suffix}"))):
+    for f in sorted(glob.glob(os.path.join(URL_DIR, f"{prefix}*{suffix}"))):
         b = os.path.basename(f)
         out.append(b[len(prefix):-len(suffix)])
     return out

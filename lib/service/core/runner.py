@@ -90,7 +90,15 @@ def _log(msg: str) -> None:
 def sh_up(name: str, octet: int) -> None:
     """Provision + launch one instance — stays SHELL (instance.sh), it is infra.
     `sf up` is idempotent-ish and detached; the boot gate waits for main_menu.
-    Module-level (not private) so a test can stub it without reportPrivateUsage."""
+    Module-level (not private) so a test can stub it without reportPrivateUsage.
+
+    SF_NO_LIFECYCLE=1 skips the shell-out entirely: under Docker the lifecycle is
+    owned by the container runtime (compose), not the daemon — instances are
+    already up, so `sf up` (netns/prefix) would both fail and be wrong. The boot
+    step's `until main_menu` gate still confirms the instance is actually live."""
+    if os.environ.get("SF_NO_LIFECYCLE") == "1":
+        _log(f">> [{name}] SF_NO_LIFECYCLE=1 — skip `sf up` (docker owns lifecycle)")
+        return
     subprocess.run([SF, "up", name, str(octet)], check=True)
 
 

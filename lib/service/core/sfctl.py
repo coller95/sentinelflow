@@ -44,6 +44,12 @@ from typing import Any, cast
 NAME = os.environ.get("SF_NAME", "sf")
 STATE_DIR = os.environ.get("SF_STATE_DIR", os.path.expanduser("~/.local/state/sentinelflow"))
 XDG = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
+# Where the sf-<name>.url discovery files live. Defaults to XDG_RUNTIME_DIR (the
+# single-host model: every service + the daemon share one runtime dir). Override
+# with SF_URL_DIR to point at a SHARED dir so a daemon can discover instances
+# that run in OTHER containers/hosts (each mounts the same dir) — the URL files
+# carry the reachable IP, so cross-container fan-out just works.
+URL_DIR = os.environ.get("SF_URL_DIR", XDG)
 
 # Parsed JSON object from a service response.
 JSON = dict[str, Any]
@@ -57,7 +63,7 @@ def _resolve_url(name: str) -> str:
     it as an ordinary Exception and retries until the boot gate passes."""
     if os.environ.get("SVC_URL"):
         return os.environ["SVC_URL"].rstrip("/")
-    f = os.path.join(XDG, f"sf-{name}.url")
+    f = os.path.join(URL_DIR, f"sf-{name}.url")
     if not os.path.exists(f):
         raise FileNotFoundError(f"!! no service for {name} at {f} (is it up? launch.sh starts it)")
     return open(f).read().strip().rstrip("/")

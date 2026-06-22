@@ -42,3 +42,6 @@ war3-prefix.tar.*
 .claude/worktrees/
 .claude/scheduled_tasks.lock
 orchestrator_state.json
+
+# docker prebuilt-wine fast-path build artifact (do not commit)
+wine-opt.tar.zst
