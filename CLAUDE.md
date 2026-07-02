@@ -232,9 +232,12 @@ reports relaxed for cv2/i3ipc/Xlib).
     HTTP/UI + `core/controller.py` brain): run `sfd` to host the system — the fleet
     REST API + browser UI above the per-instance services. Orchestration is the
     generic `core/runner.py` driving Plans-as-data (`apps/wc3/plans.py`) via the WC3
-    CLI entry `apps/wc3/run.py` (the controller spawns it by path). `sfd` is to `sf`
-    what `dockerd` is to `docker`: the daemon hosts everything; `sf` is the
-    lifecycle/debug CLI. `core/fleet.py` `FleetClient` discovers live instances
+    CLI entry `apps/wc3/run.py` (the controller spawns it by path). The relationship
+    is NOT dockerd/docker (a client of a self-sufficient daemon): `sfd` spawns
+    orchestration directly but shells out to `sf` for privileged lifecycle
+    (up/down) — the daemon depends on the CLI, not the reverse — and `sf ctl`
+    talks straight to a per-instance REST service, never through `sfd`. `sf` works
+    standalone with or without `sfd` running. `core/fleet.py` `FleetClient` discovers live instances
     (the `sf-*.url` files) and fans out reads CONCURRENTLY. Routes: `GET /api/fleet`
     (status), `GET /api/shot?name=` (frame), `POST /api/play|behaviour|recon|offline|up|down`.
     App-agnostic (reads generic endpoints; orchestration spawns `apps/wc3/run.py` by
@@ -296,9 +299,15 @@ reports relaxed for cv2/i3ipc/Xlib).
     instead of raw `dt` timing (robust to load times); a `null`/`unknown` recorded
     phase isn't waited on. `/click` takes normalized floats; the ONLY pixel
     conversion in the system is the `_job_click`/`_job_move` denorm seam.
-- `lib/scripts/` (shell — **pure infra only**, no game logic) — `bootstrap.sh`,
-  `launch.sh`, `net.sh`, `prefix.sh`, `instance.sh`, `view.sh`. All control, phase
-  detection, behaviour, and multi-instance orchestration live in `lib/service/`.
+- `lib/scripts/` (shell — infra/lifecycle, no *in-game* control logic) —
+  `bootstrap.sh`, `launch.sh`, `net.sh`, `prefix.sh`, `instance.sh`, `view.sh`.
+  All control, phase detection, behaviour, and multi-instance orchestration live
+  in `lib/service/`. The boot layer itself is **not yet app-agnostic**: `launch.sh`
+  hardcodes the WC3 exe path + launch line (currently around lines 36, 124-125,
+  200) and `prefix.sh` is WINEPREFIX-only — both are wine/WC3-coupled today. That's
+  deliberate, not an oversight: extracting an app-boot seam is deferred until a
+  concrete app #2 exists to design it against, same as the `core`/`apps` split was
+  cut only once WC3 specifics needed separating out.
 - `lib/service/core/` (python control plane, **app-agnostic** — never statically
   imports `apps/`; the one allowed seam is the lazy `load_coupler` in
   `core/coupler.py`):

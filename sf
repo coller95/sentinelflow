@@ -4,15 +4,19 @@
 #
 # Responsibility split (see CLAUDE.md). `sf` creates and manages instances and
 # launches the control plane; it is NOT the control surface:
-#   sfd      = the control DAEMON / system front door. Run `sfd` to host the
-#              dashboard + control REST; create/drive everything from there.
-#   sf       = lifecycle CLI (create/up/down/destroy/list; needs root/netns) — the
-#              plumbing the daemon calls. Infra, not game-driving.
+#   sfd      = the control DAEMON / system front door. Hosts the dashboard +
+#              control REST; spawns orchestration directly, but shells out to
+#              `sf` for privileged lifecycle (up/down) — sfd depends on sf, not
+#              the other way round.
+#   sf       = standalone lifecycle CLI (create/up/down/destroy/list; needs
+#              root/netns) — works fully with or without sfd running. Infra,
+#              not game-driving.
 #   control  = REST. Each instance's service answers at 10.0.0.<octet>:8080
 #              (/phase /click /key /see /behaviour ...); the dashboard (sfd)
 #              aggregates + drives many (UI + REST API). Drive games there.
-#   sf ctl <name> <verb> ... = a thin DEBUG client over ONE instance's REST. Debug
-#              only — the blessed control path is the dashboard (sfd) / REST.
+#   sf ctl <name> <verb> ... = a thin DEBUG client straight to ONE instance's
+#              REST — never proxied through sfd. Debug/standalone; the dashboard
+#              is the blessed aggregated path for driving the fleet.
 #
 #   sf bootstrap               one-time host setup (build wine, deps, golden)
 #   sf up <name> <octet>       create + launch an instance (gpu, netns)
@@ -51,7 +55,7 @@ case "$cmd" in
   ctl)
     name="${1:?usage: sf ctl <name> <verb> ... (debug client; verbs: phase|shot|click|key|see|behaviour|cast|pick-hero|...)}"; shift
     exec env SF_NAME="$name" "$PY" "$SERVICE/core/sfctl.py" "$@" ;;
-  ""|-h|--help|help)     sed -n '2,32p' "$0" | sed 's/^#\s\?//' ;;
+  ""|-h|--help|help)     sed -n '2,37p' "$0" | sed 's/^#\s\?//' ;;
   *) echo "sf: unknown command '$cmd'. Lifecycle: up|down|destroy|list|reload|view. \
 Run the system with 'sfd' (dashboard); per-instance debug via 'sf ctl <name> <verb>'. Try: sf help" >&2; exit 1 ;;
 esac

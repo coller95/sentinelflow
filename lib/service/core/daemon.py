@@ -22,8 +22,13 @@ Routes:
   POST /api/play?name=N           the autopilot (runs run.py game, detached)
   POST /api/behaviour?name=N&b=B&goal=G  trigger one behaviour (join/share/cast/...) on N
   POST /api/act?name=N[&max_steps&settle]  start the twin actor loop (decide->enact) on N
-  POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (run.py recon)
-  POST /api/offline[?host&ho&join&jo]    autonomous offline self-host + routine (run.py play)
+  POST /api/recon[?host&ho&join&jo]      orchestrate a host+join session (run.py recon).
+                                          Params are a CONTIGUOUS positional prefix (any
+                                          omitted from the tail fall through to run.py's
+                                          own sf1/11/sf2/12 defaults — not duplicated here);
+                                          a gap (e.g. jo without join) is a 400.
+  POST /api/offline[?host&ho&join&jo]    autonomous offline self-host + routine (run.py
+                                          play) — same contiguous-prefix param rule as recon.
   GET  /api/intents?name=N        one instance's IntentBoard (simple-routine intent status)
   POST /api/intents?name=N&intent=I&enabled=B  flip one intent on/off on N (next cycle)
   POST /api/intents/all?intent=I&enabled=B     flip one intent on/off on EVERY live instance
@@ -51,6 +56,16 @@ if _SVC not in sys.path:
 from core.controller import Controller  # noqa: E402
 
 _CTL = Controller()
+
+# recon/offline's roster query params, in the SAME order as run.py's own argv
+# (recon/play [host ho join jo]) — the daemon must not duplicate run.py's
+# sf1/11/sf2/12 defaults, so a missing param is simply OMITTED from the spawned
+# argv and run.py's own default fills it in.
+_ROSTER_KEYS = ("host", "ho", "join", "jo")
+_ROSTER_PREFIX_ERR = ("host/ho/join/jo must be given as a contiguous prefix "
+                      "(e.g. host+ho, or host+ho+join+jo) — a later param can't "
+                      "be set without the earlier ones; omit a trailing param to "
+                      "use run.py's own default instead")
 
 
 _PAGE = """<!doctype html><html><head><meta charset=utf-8>
@@ -91,7 +106,7 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
 <div id=bar>
  up: <input id=upn placeholder=sf3> <input id=upo placeholder=octet size=4>
  <button onclick=up() style=flex:none;padding:4px 10px>boot</button>
- <button onclick="api('/api/recon')" style=flex:none;padding:4px 10px>recon (sf1+sf2)</button>
+ <button onclick="api('/api/recon')" style=flex:none;padding:4px 10px>recon (self-host)</button>
  <button onclick="api('/api/offline')" style=flex:none;padding:4px 10px>offline play (self-host)</button>
  <span id=count></span>
 </div>
@@ -99,12 +114,14 @@ _PAGE = """<!doctype html><html><head><meta charset=utf-8>
      toggle on change, it does NOT mirror live per-instance state (per-instance
      state is shown + driven on each card's own intents panel below). Its checked
      attr is just the default command (on); toggling it sends that command to every
-     instance. The "(write-only)" label says so to the operator. -->
+     instance. The "(write-only)" label says so to the operator. The checkbox SET
+     itself is DATA-DRIVEN, not hardcoded: it is the union of intent names seen
+     across each live instance's own GET /api/intents (the same source the
+     per-instance panel below already fetches) — see noteFleetIntents() in the
+     script. Zero instances up -> the empty-state span below, never a crash. -->
 <div id=fleetbar>
  simple intents (all, write-only):
- <label><input type=checkbox checked onchange="toggleAll('share',this.checked)">share</label>
- <label><input type=checkbox checked onchange="toggleAll('pick',this.checked)">pick</label>
- <label><input type=checkbox checked onchange="toggleAll('send_money',this.checked)">send_money</label>
+ <span id=fleetIntents><span style=color:#5a626e>no live instances yet</span></span>
  <button onclick="api('/api/simple/all')" style=flex:none;padding:4px 10px>start simple (all)</button>
 </div>
 <div id=grid></div>
@@ -161,6 +178,24 @@ async function refreshTwin(name){
 function toggleAll(intent,on){
  fetch('/api/intents/all?intent='+intent+'&enabled='+on,{method:'POST'});setTimeout(tick,400);
 }
+// the fleet-wide checkbox row is DATA-DRIVEN off the same GET /api/intents each
+// live instance's own panel already fetches (refreshIntents below) — no separate
+// server route, no hardcoded intent-name list. fleetIntentNames is the UNION seen
+// so far across the fleet; only re-render when it actually grows (so mid-poll
+// checkbox state isn't clobbered every tick).
+let fleetIntentNames=[];
+function noteFleetIntents(names){
+ let changed=false;
+ for(const n of names){if(!fleetIntentNames.includes(n)){fleetIntentNames.push(n);changed=true;}}
+ if(changed)renderFleetIntents();
+}
+function renderFleetIntents(){
+ const el=document.getElementById('fleetIntents');
+ if(!el)return;
+ el.innerHTML=fleetIntentNames.length
+  ?fleetIntentNames.map(n=>`<label><input type=checkbox checked onchange="toggleAll('${n}',this.checked)">${n}</label>`).join('')
+  :'<span style=color:#5a626e>no live instances yet</span>';
+}
 function toggleIntent(name,intent,on){
  fetch('/api/intents?name='+name+'&intent='+intent+'&enabled='+on,{method:'POST'});setTimeout(tick,400);
 }
@@ -178,6 +213,7 @@ async function refreshIntents(name){
  try{
   const r=await(await fetch('/api/intents?name='+name)).json();
   const ins=(r&&r.intents)||[];
+  noteFleetIntents(ins.map(it=>it.name));   // feed the fleet-wide row's union
   // the per-instance HERO dropdown (which hero this instance's pick intent spawns):
   // options = the pickable roster, selected = the current per-instance hero.
   const heroes=(r&&r.heroes)||[],cur=(r&&r.hero)||'';
@@ -231,6 +267,24 @@ class Handler(BaseHTTPRequestHandler):
         if low in ("0", "false", "no", "off"):
             return False
         return None
+
+    def _roster_argv(self, qs: dict[str, list[str]]) -> list[str] | None:
+        """Pull host/ho/join/jo into a CONTIGUOUS positional prefix matching run.py's
+        own argv order (recon/play [host ho join jo]). A query param is only omittable
+        from the TAIL — run.py's own defaults (sf1 11 sf2 12) fill in whatever's left
+        off, so the daemon never hardcodes them. A GAP (e.g. `jo` given without `join`)
+        can't be expressed positionally, so that returns None (caller -> 400)."""
+        argv: list[str] = []
+        gap = False
+        for key in _ROSTER_KEYS:
+            v = self._qs1(qs, key)
+            if v is None:
+                gap = True
+                continue
+            if gap:
+                return None                          # a later param set, an earlier one missing
+            argv.append(v)
+        return argv
 
     def do_GET(self) -> None:
         u = urlparse(self.path)
@@ -288,20 +342,20 @@ class Handler(BaseHTTPRequestHandler):
         qs = parse_qs(u.query)
         # fleet-level (no name): recon orchestrates a whole host+join session.
         if u.path == "/api/recon":
-            host = self._qs1(qs, "host") or "sf1"
-            ho = self._qs1(qs, "ho") or "11"
-            join = self._qs1(qs, "join") or "sf2"
-            jo = self._qs1(qs, "jo") or "12"
-            _CTL.recon(host, ho, join, jo)
+            roster = self._roster_argv(qs)
+            if roster is None:
+                self._json(400, {"error": _ROSTER_PREFIX_ERR})
+                return
+            _CTL.recon(roster)
             self._json(200, {"ok": True})
             return
         # offline self-play: the SAME 2-instance roster as recon, then routine.
         if u.path == "/api/offline":
-            host = self._qs1(qs, "host") or "sf1"
-            ho = self._qs1(qs, "ho") or "11"
-            join = self._qs1(qs, "join") or "sf2"
-            jo = self._qs1(qs, "jo") or "12"
-            _CTL.offline(host, ho, join, jo)
+            roster = self._roster_argv(qs)
+            if roster is None:
+                self._json(400, {"error": _ROSTER_PREFIX_ERR})
+                return
+            _CTL.offline(roster)
             self._json(200, {"ok": True})
             return
         # fleet-wide simple-intent toggle: flip ONE intent on EVERY live instance.

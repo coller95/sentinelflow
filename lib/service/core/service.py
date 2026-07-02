@@ -275,7 +275,7 @@ def _job_decide() -> tuple[int, JSON]:
     f = control.scratch(f"{NAME}-decide.png")
     control.shot(f)
     st = _coupler.read_state(f, control.screen())
-    d = _coupler.decide(st)
+    d = _coupler.decide(st, SIMPLE_DEFAULT_HERO)
     return 200, {"state": cast(JSON, st), "decisions": cast(JSON, d)}
 
 
@@ -562,7 +562,22 @@ _behaviour_done: asyncio.Event | None = None
 # survive every fire. Mutated ONLY on the event-loop thread (the handlers + the
 # loop's board writes are pure dict ops on the loop; device work hops to the worker
 # but never touches the board) — no lock.
-SIMPLE_DEFAULT_HERO = os.environ.get("SF_SIMPLE_HERO", "frog")
+def _resolve_default_hero() -> str:
+    """The default hero for the SIMPLE routine (and any generic /decide|/act call
+    that needs one): SF_SIMPLE_HERO overrides when set; otherwise the coupler's
+    pickable_heroes() first entry (its docstring: "first entry is the default").
+    "" when the app has no hero concept (empty pickable_heroes()) — never invent a
+    hero string; callers already treat an unresolvable/empty hero as a graceful
+    no-op (decide() degrades to no cast decisions, simple_routine_rules/_hero_post
+    reject "" cleanly)."""
+    env = os.environ.get("SF_SIMPLE_HERO")
+    if env:
+        return env
+    heroes = _coupler.pickable_heroes()
+    return heroes[0] if heroes else ""
+
+
+SIMPLE_DEFAULT_HERO = _resolve_default_hero()
 
 # The per-instance hero the SIMPLE routine picks — set live from the dashboard
 # (POST /hero), persists like the IntentBoard. _start_simple reads it (when no
@@ -671,7 +686,8 @@ async def _run_actor_task(job: BehaviourJob, done: asyncio.Event,
     global _behaviour
     try:
         outcome = await actor.run_actor(
-            ServiceTwinSource(), ServiceEffector(), _coupler.decide, _coupler.enact,
+            ServiceTwinSource(), ServiceEffector(),
+            lambda twin: _coupler.decide(twin, SIMPLE_DEFAULT_HERO), _coupler.enact,
             max_steps=max_steps, settle=settle)
         job["state"] = "done" if outcome["ok"] else "failed"
         job["outcome"] = outcome
@@ -1042,7 +1058,8 @@ async def _dispatch(method: str, target: str, body: bytes) -> Response:
             if _twin_current is not None:
                 st = _twin_current
                 return _json_response(200, {"state": cast(JSON, st),
-                                            "decisions": cast(JSON, _coupler.decide(st))})
+                                            "decisions": cast(JSON, _coupler.decide(
+                                                st, SIMPLE_DEFAULT_HERO))})
             code, payload = await run_device(_job_decide)
             return _json_response(code, payload)
         if path == "/behaviour":

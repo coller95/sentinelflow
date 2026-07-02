@@ -29,12 +29,15 @@ from core.sfctl import JSON  # noqa: E402
 # repo root holds the `sf` entrypoint (lib/service -> ../.. -> repo root).
 ROOT = os.path.dirname(os.path.dirname(_SVC))
 SF = os.path.join(ROOT, "sf")
-# Orchestration is invoked DIRECTLY (control, not `sf` verbs): the single-instance
-# autopilot, the cross-instance recon, and the autonomous offline self-play are
-# named PLANS run through one generic runner — spawn the WC3 CLI entry
-# (apps/wc3/run.py <plan> ...). Lifecycle (up/down) still shells `sf`.
+# The split is deliberate, not a shortcut: lifecycle (up/down) needs root/netns/
+# shell plumbing (bootstrap, bridges, prefixes) that only the `sf` CLI owns, so it
+# delegates there. Orchestration (the single-instance autopilot, cross-instance
+# recon, autonomous offline self-play) is pure python with no privileged setup, so
+# it spawns the app's CLI entry directly — one generic runner driving named PLANS
+# (apps/<SF_APP>/run.py <plan> ...). SF_APP picks the app the same way service.py
+# does (default wc3); no core -> apps import, just a resolved subprocess path.
 PY = sys.executable
-RUN = os.path.join(_SVC, "apps", "wc3", "run.py")
+RUN = os.path.join(_SVC, "apps", os.environ.get("SF_APP", "wc3"), "run.py")
 
 
 def _spawn(cmd: list[str]) -> None:
@@ -89,14 +92,19 @@ class Controller:
         """The single-instance autopilot — spawn run.py game (detached)."""
         _spawn([PY, RUN, "game", name])
 
-    def recon(self, host: str, ho: str, join: str, jo: str) -> None:
-        """A cross-instance host+join session — spawn run.py recon (detached)."""
-        _spawn([PY, RUN, "recon", host, ho, join, jo])
+    def recon(self, roster: list[str]) -> None:
+        """A cross-instance host+join session — spawn run.py recon (detached).
+        `roster` is a CONTIGUOUS positional prefix of [host, ho, join, jo] (0-4
+        elements); anything omitted is left for run.py's own argv defaults (sf1 11
+        sf2 12) to fill in — the daemon does not duplicate them."""
+        _spawn([PY, RUN, "recon", *roster])
 
-    def offline(self, host: str, ho: str, join: str, jo: str) -> None:
+    def offline(self, roster: list[str]) -> None:
         """Autonomous offline self-play — spawn run.py play (detached): the SAME
-        2-instance roster as recon, then hand the host off to the in-game routine."""
-        _spawn([PY, RUN, "play", host, ho, join, jo])
+        2-instance roster shape as recon, then hand the host off to the in-game
+        routine. `roster` is the same contiguous [host, ho, join, jo] prefix as
+        recon()."""
+        _spawn([PY, RUN, "play", *roster])
 
     def behaviour(self, name: str, b: str, goal: str | None = None) -> None:
         """Proxy a behaviour trigger to the instance's REST service via the fleet."""

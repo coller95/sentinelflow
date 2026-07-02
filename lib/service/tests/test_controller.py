@@ -13,6 +13,7 @@ recon must spawn `recon`, and the single-instance autopilot must spawn `game <na
 """
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 import unittest
@@ -100,14 +101,24 @@ class SpawnCaptureTest(unittest.TestCase):
         self.ctl = Controller(fleet=None)
 
     def test_offline_spawns_play_plan(self) -> None:
-        self.ctl.offline("sf1", "11", "sf2", "12")
+        self.ctl.offline(["sf1", "11", "sf2", "12"])
         self.assertEqual(self._calls,
                          [[PY, RUN, "play", "sf1", "11", "sf2", "12"]])
 
     def test_recon_spawns_recon_plan(self) -> None:
-        self.ctl.recon("sf1", "11", "sf2", "12")
+        self.ctl.recon(["sf1", "11", "sf2", "12"])
         self.assertEqual(self._calls,
                          [[PY, RUN, "recon", "sf1", "11", "sf2", "12"]])
+
+    def test_recon_omits_missing_trailing_args(self) -> None:
+        # a partial (but contiguous) roster prefix is spawned AS GIVEN — no
+        # daemon-side sf1/11/sf2/12 defaulting; run.py's own argv defaults fill
+        # in whatever's left off.
+        self.ctl.recon(["sf1"])
+        self.assertEqual(self._calls, [[PY, RUN, "recon", "sf1"]])
+        self._calls.clear()
+        self.ctl.recon([])
+        self.assertEqual(self._calls, [[PY, RUN, "recon"]])
 
     def test_play_spawns_single_instance_game(self) -> None:
         self.ctl.play("sf3")
@@ -115,8 +126,8 @@ class SpawnCaptureTest(unittest.TestCase):
 
     def test_offline_and_recon_are_distinct_plans(self) -> None:
         # offline (self-host autonomous) must NOT collide with recon (host+join).
-        self.ctl.offline("a", "1", "b", "2")
-        self.ctl.recon("a", "1", "b", "2")
+        self.ctl.offline(["a", "1", "b", "2"])
+        self.ctl.recon(["a", "1", "b", "2"])
         plans = [c[2] for c in self._calls]
         self.assertEqual(plans, ["play", "recon"])
 
@@ -209,6 +220,33 @@ class IntentFanoutTest(unittest.TestCase):
         ctl, fleet = self._ctl(["sf1", "sf2"], down={"sf1"})
         ctl.simple_all()                             # must not raise
         self.assertEqual(fleet.client("sf2").posts, [("/behaviour", {"name": "simple"})])
+
+
+class RunPathResolutionTest(unittest.TestCase):
+    """RUN resolves the spawned CLI entry off SF_APP (default wc3) — the SAME
+    convention service.py's own SF_APP resolution uses — never hardcoded to
+    apps/wc3/run.py. RUN is computed at controller.py's import time, so exercising
+    a different SF_APP means reloading the module; tearDown always reloads back to
+    the unset-SF_APP state so later tests (which import RUN once, at file load)
+    keep seeing the module's default-app RUN."""
+
+    def tearDown(self) -> None:
+        os.environ.pop("SF_APP", None)
+        importlib.reload(ctl_mod)            # restore the default-app RUN
+
+    def test_sf_app_env_selects_the_app_dir(self) -> None:
+        os.environ["SF_APP"] = "other"
+        importlib.reload(ctl_mod)
+        self.assertTrue(
+            ctl_mod.RUN.endswith(os.path.join("apps", "other", "run.py")),
+            ctl_mod.RUN)
+
+    def test_default_sf_app_is_wc3(self) -> None:
+        os.environ.pop("SF_APP", None)
+        importlib.reload(ctl_mod)
+        self.assertTrue(
+            ctl_mod.RUN.endswith(os.path.join("apps", "wc3", "run.py")),
+            ctl_mod.RUN)
 
 
 if __name__ == "__main__":

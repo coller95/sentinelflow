@@ -68,10 +68,13 @@ class Coupler(Protocol):
         can't read stays None (honest UNKNOWN)."""
         ...
 
-    def decide(self, state: GameState, hero: str = "frog") -> list[Decision]:
+    def decide(self, state: GameState, hero: str) -> list[Decision]:
         """The twin -> the recommended actions (the situation->decision layer). The
         app owns the policy (apps/wc3/policy.decide); pure over the GameState. `hero`
-        selects which hero's ability policy applies (the routine threads its hero)."""
+        selects which hero's ability policy applies (the routine threads its hero).
+        core/ has no notion of a default hero (that's app data) — every call site
+        must resolve + pass one explicitly; an implementation may keep its own
+        default (e.g. WC3Coupler.decide's "frog") and still satisfy this Protocol."""
         ...
 
     def flow(self, name: str, goal: str) -> tuple[Planner, str, GuardFn]:

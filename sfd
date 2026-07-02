@@ -4,14 +4,19 @@
 # Run `sfd` to bring the system up: it hosts the control plane — the fleet
 # dashboard + REST API (lib/service/core/daemon.py) — and from there you
 # create/boot instances, run autopilots (play), orchestrate sessions (recon), and
-# drive games. `sfd` is to `sf` what `dockerd` is to `docker`: the daemon hosts
-# everything; `sf` is the lifecycle/debug CLI it (and you) call underneath.
+# drive games. It is NOT a dockerd-style daemon that everything else routes
+# through: `sfd` spawns orchestration (apps/<app>/run.py) directly and proxies
+# per-instance REST reads, but for privileged lifecycle (up/down) it shells out
+# to the `sf` CLI — the daemon depends on `sf`, not the other way round. `sf`
+# itself works standalone with or without `sfd` running (its `ctl` subcommand
+# talks straight to an instance's REST, never through `sfd`).
 #
 #   sfd [port]        host the control plane (default :9000, binds 0.0.0.0)
 #
 # Foreground (Ctrl-C to stop); background it with `sfd &` if you want it detached.
-# The dashboard creates instances via `sf up`, runs play.py/orchestrate.py, and
-# proxies per-instance control to each instance's REST service.
+# The dashboard creates/tears down instances by shelling `sf up`/`sf down`, spawns
+# the app's runner (apps/<app>/run.py) for autopilots/recon, and proxies
+# per-instance control to each instance's REST service.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PY="$ROOT/.venv/bin/python"

@@ -206,5 +206,57 @@ class HeroApiTest(unittest.TestCase):
         self.assertEqual(_g("_simple_hero"), "frog")  # unchanged on a bad hero
 
 
+def _resolve_default_hero() -> str:
+    return cast(str, _g("_resolve_default_hero")())
+
+
+class _FakeCoupler:
+    """A minimal stand-in exposing only what _resolve_default_hero reads (the
+    Coupler Protocol's pickable_heroes) — no anchors/device, so plain data."""
+
+    def __init__(self, heroes: list[str]) -> None:
+        self._heroes = heroes
+
+    def pickable_heroes(self) -> list[str]:
+        return self._heroes
+
+
+class DefaultHeroResolutionTest(unittest.TestCase):
+    """_resolve_default_hero (SIMPLE_DEFAULT_HERO's source, and the hero threaded
+    into /decide + /act now that core.coupler.Coupler.decide dropped its "frog"
+    Protocol default): SF_SIMPLE_HERO overrides when set; else the coupler's
+    pickable_heroes() first entry; "" (never an invented name) when the app has no
+    hero concept (empty roster) — the empty-string sentinel is what lets
+    simple_routine_rules("")/policy.decide degrade gracefully (no cast decisions)
+    instead of crashing on an unknown hero."""
+
+    def setUp(self) -> None:
+        self._coupler = _g("_coupler")
+        self._env = os.environ.get("SF_SIMPLE_HERO")
+        self.addCleanup(self._restore)
+
+    def _restore(self) -> None:
+        _s("_coupler", self._coupler)
+        if self._env is None:
+            os.environ.pop("SF_SIMPLE_HERO", None)
+        else:
+            os.environ["SF_SIMPLE_HERO"] = self._env
+
+    def test_first_pickable_hero_is_default(self) -> None:
+        os.environ.pop("SF_SIMPLE_HERO", None)
+        _s("_coupler", _FakeCoupler(["thief", "frog"]))
+        self.assertEqual(_resolve_default_hero(), "thief")
+
+    def test_empty_roster_never_invents_a_hero(self) -> None:
+        os.environ.pop("SF_SIMPLE_HERO", None)
+        _s("_coupler", _FakeCoupler([]))
+        self.assertEqual(_resolve_default_hero(), "")
+
+    def test_env_override_wins_over_roster(self) -> None:
+        os.environ["SF_SIMPLE_HERO"] = "admiral"
+        _s("_coupler", _FakeCoupler(["thief", "frog"]))
+        self.assertEqual(_resolve_default_hero(), "admiral")
+
+
 if __name__ == "__main__":
     unittest.main()
